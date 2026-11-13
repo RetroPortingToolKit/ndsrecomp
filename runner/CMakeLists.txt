@@ -1428,6 +1428,12 @@ ndsrecomp_link_tomlpp(frontend_config_test)
     target_link_libraries(frontend_window_pair_test PRIVATE SDL3::SDL3)
     add_test(NAME frontend_window_pair_test COMMAND frontend_window_pair_test)
     set_tests_properties(frontend_window_pair_test PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(compute_dispatch_test tests/compute_dispatch_test.cpp vendor/melonds/glad/glad.c)
+    target_include_directories(compute_dispatch_test PRIVATE vendor/melonds)
+    target_link_libraries(compute_dispatch_test PRIVATE SDL3::SDL3)
+    add_test(NAME compute_dispatch_test COMMAND compute_dispatch_test)
+    set_tests_properties(compute_dispatch_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 
   add_executable(hle_mkds_test tests/hle_mkds_test.cpp src/hle_mkds.cpp)
