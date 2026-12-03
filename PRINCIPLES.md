@@ -2,7 +2,7 @@
 
 Platform-specific specialization of the cross-project recomp
 principles. The platform-agnostic rules (no stubs, fix-the-source,
-no edit generated C, always-on rings, disasm-is-not-an-oracle) still
+no edit generated C, development rings, disasm-is-not-an-oracle) still
 apply; this file adds the DS detail and, above all, the **dual-CPU**
 detail that has no precedent in the other projects.
 
@@ -17,89 +17,54 @@ detail that has no precedent in the other projects.
   register layouts, and the firmware-header/boot format. They are
   reference, **not** an execution oracle. The emulator is.
 
-## Firmware menu must be flawless before any game (HARD GATE)
+## Player execution contract
 
-No cartridge, no commercial game, no "load a ROM real quick" happens
-until the console boots to the **interactive firmware menu** and
-matches the melonDS oracle:
+Supported native services are the default. Keep one deliberate LLE reference
+build; reference firmware/menu execution is its own title and does not gate
+cartridge startup. BIOS services and direct boot must implement their real
+caller-visible effects. Fabricated success and unimplemented service stubs
+are never acceptable.
 
-1. **Visually** — both 256×192 framebuffers (engine A top, engine B
-   bottom) match the oracle at every frame from power-on through the
-   Health & Safety screen into the main menu.
-2. **In-memory** — main RAM, VRAM, palette, OAM byte-identical to the
-   oracle at every frame checkpoint. I/O may have documented
-   write-only / open-bus jitter, nothing else.
-3. **Interactively** — a touch (mouse on the bottom screen) drives the
-   TSC sample on the ARM7, the menu reacts, and settings navigate.
+Every player build must link the ARM9 and ARM7 interpreter floor. A missing
+translated body executes the guest's bytes through that floor, is counted
+and reported, and does not stop the game merely because translation is
+missing. There is no player switch to disable fallback. Stop-on-miss belongs
+only to a named QA build. Unmapped/invalid guest accesses retain their real
+fault semantics; an instruction coverage miss is a different condition.
 
-**Why:** the BIOS + firmware boot is the simplest thing the console
-runs and needs no per-game anything. If it isn't right, every higher
-layer is built on a foundation we don't trust. "Close enough" here
-compounds into invisible bugs the instant a game loads.
+The current dispatcher still restricts fallback to written RAM in some paths.
+That is an implementation gap to remove, not an exception to this contract.
+Report native and interpreted guest instructions separately for each CPU;
+dispatch counts and native-service call counts are different units.
 
-## BIOS + firmware are recompiled, not interpreted (SHOWSTOPPER)
+Keep original on-disk images read-only. Guarded writes to guest RAM and the
+loaded cartridge image, runtime hooks and content overlays are supported mod
+operations. Preserve identity, expected-byte checks, conflicts and rollback;
+those checks must not become blanket bans on valid writes.
 
-Both BIOSes **and** the firmware-resident ARM9/ARM7 boot+menu code are
-recompiled and executed via the dispatch tables — not stubbed, not
-HLE'd, not fast-forwarded, and **not interpreted on any runtime hot
-path**. Power-on enters the ARM7 BIOS reset (`0x00000000`) and ARM9
-BIOS reset (`0xFFFF0000`); the BIOS reads the firmware header, copies
-the parts into RAM, and jumps. Our builds do the same, through
-recompiled code, from the first PC.
+Development diagnostic rings are queried without an arming step. Player
+builds keep rings and listeners off through the shared build policy.
+Current-build snapshots may change format between versions; reject older
+snapshots cleanly while preserving native battery/flash save data.
 
-- SWIs land at the BIOS SWI vector and the recompiled BIOS handles
-  them. There is no `if (swi == X) hle_...()`.
-- IRQs land at the BIOS IRQ vector; the recompiled BIOS dispatcher
-  reads `IF`, routes to the registered handler, returns through the
-  real epilogue. Per-CPU (`0x04000208` IME etc.) on each side.
-- The firmware boot copy is **LLE**: we execute the BIOS code that
-  parses the header and copies/relocates the parts. We do not
-  hand-wave a "direct boot" that places code and jumps.
+## HLE boundaries and reference evidence
 
-**Why:** stubbed SWIs / skipped boots are HLE-by-accident, and a
-load-bearing interpreter is the same debt in disguise — it hides every
-codegen bug until the day it comes out, then they all fire at once.
-PSX/SNES/Genesis/GBA use the same model.
+The implementation contract is in `HLE_ARCHITECTURE.md`. Native services bind
+to content/bank identity, not a bare address, and retain the observations the
+caller actually consumes. Same-build peers must agree on simulation results.
+Exact cycles, PCs, internal RAM bytes and matching reference traffic are not
+universal HLE acceptance gates.
 
-## Interpreter is informative, never load-bearing (SHOWSTOPPER)
+Reuse existing accepted evidence. Routine consolidation requires the scoped
+build and one hidden, muted run through launcher Play, followed by owner
+review. If Play cannot be driven without desktop automation, report that
+limitation. Do not replace it with direct runner startup, comparison suites,
+soaks or a new verification framework. Reference-debugging instructions are
+for an explicitly requested investigation, not additional routine gates.
 
-An ARM interpreter exists for **one** purpose: an offline oracle to
-diff recompiled output against. It is never on a runtime exec path.
-
-**Permitted:** decode-trace diff harnesses, per-IrOp semantic
-reference, instruction unit tests, offline smoke oracles.
-
-**Forbidden (means the recompiler is broken, fix it first):** any
-runner calling `Interpreter::step` on live state; any "fall back to
-interpreter on unknown op"; any "interpret now, recomp later"
-milestone; any hybrid where some PCs are recompiled and others
-interpreted.
-
-### The one exception: the dirty-RAM interpreter (bounded, intentional)
-
-The firmware copies code into main RAM at boot and executes it. Until
-each such region is itself recompiled as a bank, a **small ARM
-interpreter runs the guest's own bytes in dirty RAM** — exactly as
-`psxrecomp` does. This is not load-bearing HLE: it executes the real
-copied instructions, never a hand model of them, and every dirty
-region is a candidate to be promoted to a recompiled bank. Track these
-regions; shrink the interpreted set over time. It is the *guest's*
-code either way.
-
-## Performance HLE is layered above the proven floor
-
-The boot, BIOS, firmware, recompiled CPU, and software-renderer paths above are
-the accuracy floor. Once that floor passes the independent-oracle gates, a
-measured subsystem or title routine may receive an optimized/HLE replacement.
-That replacement may become the normal path, but the original implementation
-stays linked, forceable, and authoritative for differential verification and
-fallback. An HLE miss returns to the recompiled LLE body, never to Tier-3.
-
-The implementation and promotion contract is in `HLE_ARCHITECTURE.md`. In
-particular, replacements are keyed by content/bank identity rather than bare
-addresses, begin forced/off-default, prove mixed-tier and whole-workload
-behavior, and earn default-on status one item at a time. Accuracy-affecting
-items require an explicit measured error contract and user approval.
+New optimization investigation and qualification require their own approved
+scope. Moving an existing qualified mechanism into the shared engine is
+consolidation; it does not authorize promoting an unqualified experiment.
 
 ## Dual-CPU semantics (DS-specific, no precedent in sibling projects)
 

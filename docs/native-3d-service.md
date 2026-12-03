@@ -1,8 +1,8 @@
 # Native 3D service
 
 `NDS_3D_GEOMETRY=NATIVE` selects a host geometry service in place of the
-cycle-scheduled geometry engine. The default remains `REFERENCE`; select that
-option for the separate reference build. The raster backends and their licenses
+cycle-scheduled geometry engine. The default is `NATIVE`; select `REFERENCE`
+for the separate reference build. The raster backends and their licenses
 remain unchanged.
 
 The native service consumes complete command-memory DMA submissions as jobs,
