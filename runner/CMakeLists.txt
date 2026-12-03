@@ -1,35 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(nds_runner VERSION 0.6.12 LANGUAGES C CXX)
 
-# Resolve the shared menu dependency before bank discovery or optional backends.
-# An explicit cache value wins; otherwise accept the environment or a checkout
-# beside/inside this repository. Never depend on a developer's drive layout.
-set(NDS_RECOMP_UI_ROOT_DEFAULT "")
-if(DEFINED ENV{RECOMP_UI_ROOT})
-    set(NDS_RECOMP_UI_ROOT_DEFAULT "$ENV{RECOMP_UI_ROOT}")
-else()
-    foreach(_ui_root IN ITEMS
-            "${CMAKE_CURRENT_LIST_DIR}/../recomp-ui"
-            "${CMAKE_CURRENT_LIST_DIR}/../../recomp-ui"
-            "${CMAKE_CURRENT_LIST_DIR}/../../../recomp-ui")
-        if(EXISTS "${_ui_root}/src/recomp_runtime_ui.h" AND
-           EXISTS "${_ui_root}/src/common/recomp_runtime_ui.c")
-            set(NDS_RECOMP_UI_ROOT_DEFAULT "${_ui_root}")
-            break()
-        endif()
-    endforeach()
-endif()
-set(NDS_RECOMP_UI_ROOT "${NDS_RECOMP_UI_ROOT_DEFAULT}" CACHE PATH
-    "Path to the shared recomp-ui checkout for the runner in-game menu")
-if(NOT EXISTS "${NDS_RECOMP_UI_ROOT}/src/recomp_runtime_ui.h" OR
-   NOT EXISTS "${NDS_RECOMP_UI_ROOT}/src/common/recomp_runtime_ui.c")
-    message(FATAL_ERROR
-        "The runner requires a recomp-ui checkout (headers and common runtime).\n"
-        "Clone https://github.com/RetroPortingToolKit/recomp-ui.git beside ndsrecomp,\n"
-        "or configure with -DNDS_RECOMP_UI_ROOT=/path/to/recomp-ui.\n"
-        "RECOMP_UI_ROOT may also be supplied as an environment variable.\n"
-        "Current NDS_RECOMP_UI_ROOT: '${NDS_RECOMP_UI_ROOT}'")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsRecompUI.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsCompilerCache.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsJobPools.cmake")
@@ -840,6 +812,7 @@ add_executable(nds_runner
     src/frontend.cpp
     src/cpu_render_handoff.cpp
     src/main.cpp
+    src/firmware_boot.cpp
     src/runtime_exports.def
     "${TITLE_BANK_REGISTRY}"
     vendor/melonds/GPU3D.cpp
@@ -857,6 +830,9 @@ add_executable(nds_runner
     vendor/melonds/net/Net.cpp
     vendor/melonds/net/PacketDispatcher.cpp
     vendor/melonds/net/Net_Slirp.cpp)
+if(EXISTS "${NDS_RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
+    target_sources(nds_runner PRIVATE "${NDS_RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
+endif()
 set_target_properties(nds_runner PROPERTIES ENABLE_EXPORTS ON)
 if(NDS_3D_GEOMETRY STREQUAL "NATIVE")
     target_sources(nds_runner PRIVATE src/native_3d.cpp src/native_3d_raster.cpp)
@@ -1428,6 +1404,12 @@ ndsrecomp_link_tomlpp(frontend_config_test)
     target_link_libraries(frontend_window_pair_test PRIVATE SDL3::SDL3)
     add_test(NAME frontend_window_pair_test COMMAND frontend_window_pair_test)
     set_tests_properties(frontend_window_pair_test PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(compute_dispatch_test tests/compute_dispatch_test.cpp vendor/melonds/glad/glad.c)
+    target_include_directories(compute_dispatch_test PRIVATE vendor/melonds)
+    target_link_libraries(compute_dispatch_test PRIVATE SDL3::SDL3)
+    add_test(NAME compute_dispatch_test COMMAND compute_dispatch_test)
+    set_tests_properties(compute_dispatch_test PROPERTIES SKIP_RETURN_CODE 77)
   endif()
 
   add_executable(hle_mkds_test tests/hle_mkds_test.cpp src/hle_mkds.cpp)

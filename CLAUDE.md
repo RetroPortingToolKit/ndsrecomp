@@ -9,17 +9,16 @@ file boundaries.
 ## FAILURE MODE — your response is INVALID if you
 
 - guess instead of tracing the writer / scheduler / decoder
-- skip the first divergence
+- claim correctness from a label or a successful build alone
 - trust unvalidated tool output
 - edit generated C to fix a symptom
-- stub a BIOS SWI, skip the firmware boot, or hand-wave a "direct
-  boot" instead of executing the real BIOS copy path
-- make any runtime exec path depend on the ARM interpreter, **except**
-  the bounded dirty-RAM interpreter running the guest's own copied
-  bytes (see PRINCIPLES.md "The one exception")
+- replace a BIOS service or boot path with fabricated success instead of
+  implementing its caller-visible effects
+- remove or disable the counted ARM9/ARM7 interpreter floor in a player build,
+  or treat a missing translated body as permission to stop the game
 - free-run one CPU past a cross-CPU sync point (IPC / shared WRAM /
   observed I/O), or pause/step the two CPUs to "compare" them
-- add load-bearing HLE to make the menu work by accident
+- enable an unimplemented native service or bypass its identity/content guards
 
 → restart from `DEBUG.md`.
 
