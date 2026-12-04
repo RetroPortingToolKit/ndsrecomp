@@ -8,7 +8,7 @@ import re
 import subprocess
 import tomllib
 
-from .cartridge import executable_images, extract_overlay, write_seed_config
+from .cartridge import executable_images, extract_overlay, write_seed_config, write_text_if_changed
 
 
 def load(path):
@@ -119,6 +119,7 @@ def prepare(manifest, rom_path, build, profile):
         pool[f'overlay:{number}'] = binary
         addresses[f'overlay:{number}'] = int(overlay.ramAddress)
     _, banks = bank_plan(manifest, build, profile)
+    changed = False
     for bank in banks:
         name = bank['name']
         if bank['role'] == 'capture':
@@ -134,7 +135,10 @@ def prepare(manifest, rom_path, build, profile):
                 binary = bytes(binary)
         else:
             binary = pool[bank['image']]
-        (inputs / f'{name}.bin').write_bytes(binary)
+        binary_path = inputs / f'{name}.bin'
+        if not binary_path.is_file() or binary_path.read_bytes() != binary:
+            binary_path.write_bytes(binary)
+            changed = True
         if 'config' in bank:
             config = relative(path.parent, bank['config'])
             spec = tomllib.loads(config.read_text(encoding='utf-8-sig'))
@@ -155,7 +159,7 @@ def prepare(manifest, rom_path, build, profile):
                     text += f'\n[[entry_point]]\naddr = 0x{addr:08x}\nmode = {json.dumps(e["mode"])}\nkind = "runtime_observed"\n'
                     existing.add(key)
                 config = inputs / f'{name}.toml'
-                config.write_text(text,encoding='utf-8')
+                changed |= write_text_if_changed(config,text)
         else:
             coverage = []
             for seed in bank.get('coverage', []):
@@ -177,17 +181,15 @@ def prepare(manifest, rom_path, build, profile):
                 if not coverage: raise ValueError(f'Alias {name} has no observed roots')
                 entry = min(int(str(e['addr']), 0) for e in coverage)
             config = inputs / f'{name}.toml'
-            write_seed_config(config, name=f"{data['game']['name']} {cpu}", program_id=name,
-                              load_address=base, entry_pc=entry, binary=binary, coverage_entries=coverage)
-            text = config.read_text(encoding='utf-8')
-            text = text.replace('[program]\n', f'[program]\ncpu = "{cpu}"\nisa = "{"armv5te" if cpu == "arm9" else "armv4t"}"\n', 1)
-            if bank['role'] == 'alias': text = text.replace('kind = "rom_header"', 'kind = "runtime_observed"', 1)
-            config.write_text(text, encoding='utf-8')
+            changed |= write_seed_config(config, name=f"{data['game']['name']} {cpu}", program_id=name,
+                              load_address=base, entry_pc=entry, binary=binary, coverage_entries=coverage,
+                              cpu=cpu, entry_kind='runtime_observed' if bank['role']=='alias' else 'rom_header')
         bank['config_path'] = str(config)
-    (build / 'bank-plan.json').write_text(json.dumps(banks, indent=2), encoding='utf-8')
+    changed |= write_text_if_changed(build / 'bank-plan.json',json.dumps(banks, indent=2))
     generated = build / 'recomp'; generated.mkdir(exist_ok=True)
-    (generated / 'registration-order.txt').write_text(''.join(b['name']+'\n' for b in banks), encoding='utf-8')
-    (build / 'prepared.stamp').write_text(digest, encoding='ascii')
+    changed |= write_text_if_changed(generated / 'registration-order.txt',''.join(b['name']+'\n' for b in banks))
+    stamp = build / 'prepared.stamp'
+    if changed or not stamp.is_file():stamp.write_text(digest, encoding='ascii')
 
 
 def generate_bank(build, name, recompiler):
