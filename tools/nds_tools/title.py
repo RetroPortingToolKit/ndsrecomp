@@ -8,7 +8,7 @@ import re
 import subprocess
 import tomllib
 
-from .cartridge import arm_images, extract_overlay, write_seed_config
+from .cartridge import executable_images, extract_overlay, write_seed_config
 
 
 def load(path):
@@ -36,6 +36,7 @@ def launcher_header(manifest, output):
     if adaptive not in {'none', 'top', 'bottom', 'both'}:
         raise ValueError('Unsupported adaptive screen declaration')
     strings = dict(NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
+                   GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
                    ROM_NAME=game['rom'], ROM_SHA1=game['sha1'],
                    RENDERER=ui.get('renderer', 'compute'), ADAPTIVE=adaptive, WADAPTIVE=adaptive,
@@ -51,7 +52,7 @@ def launcher_header(manifest, output):
                   INTERNAL_RESOLUTION=ui.get('internal_resolution', 1),
                   TEXTURE_UPSCALE=ui.get('texture_upscale', 1),
                   ANTIALIASING=ui.get('antialiasing', 0))
-    values['NATIVE_HOST'] = data.get('build',{}).get('native_cpu',False)
+    values['NATIVE_HOST'] = False  # Execution defaults belong to the runner build.
     values['NATIVE_GL'] = data.get('build',{}).get('renderer','COMPUTE') == 'OPENGL'
     lines = ['// Generated from title data; do not commit.', '#pragma once']
     for key, value in strings.items():
@@ -88,7 +89,10 @@ def bank_plan(manifest, build, profile):
         if bank['role'] not in {'main', 'alias', 'overlay', 'capture'}:
             raise ValueError(f'Unknown bank role for {name}')
         if bank['role'] == 'capture' and 'recipe' not in bank:
-            raise ValueError(f'{name} needs an original-cartridge reconstruction recipe; the declared bank set is incomplete')
+            if profile == 'release':
+                raise ValueError(f'{name} needs an original-cartridge reconstruction recipe for release')
+            print(f'[banks] {name}: no cartridge recipe; execution remains on the counted floor', flush=True)
+            continue
         bank.setdefault('shards', 1)
         bank.setdefault('priority', 100)
         banks.append(bank)
@@ -107,12 +111,12 @@ def prepare(manifest, rom_path, build, profile):
     import ndspy.rom
     rom = ndspy.rom.NintendoDSRom(image)
     build = Path(build).resolve(); inputs = build / 'inputs'; inputs.mkdir(parents=True, exist_ok=True)
-    arm9, arm7 = arm_images(rom)
-    pool = {'arm9': arm9, 'arm7': arm7, 'rom': image}
+    pool, addresses = executable_images(rom)
     overlays = inputs / 'overlays'; overlays.mkdir(exist_ok=True)
     for number, overlay in sorted(rom.loadArm9Overlays().items()):
         binary, _ = extract_overlay(number, overlay, overlays)
         pool[f'overlay:{number}'] = binary
+        addresses[f'overlay:{number}'] = int(overlay.ramAddress)
     _, banks = bank_plan(manifest, build, profile)
     for bank in banks:
         name = bank['name']
@@ -135,6 +139,22 @@ def prepare(manifest, rom_path, build, profile):
             spec = tomllib.loads(config.read_text(encoding='utf-8-sig'))
             if spec.get('identity', {}).get('sha1') != hashlib.sha1(binary).hexdigest():
                 raise ValueError(f'Original-image recipe identity mismatch for {name}')
+            additional = []
+            for seed in bank.get('coverage', []):
+                source = json.loads(relative(path.parent, seed['file']).read_text(encoding='utf-8'))
+                if source.get('game_sha1') != digest: raise ValueError(f'Coverage identity mismatch for {name}')
+                additional += source['entry_points'][seed['key']]
+            if additional:
+                base = int(spec['program']['load_address'])
+                existing = {(int(str(e['addr']),0),e['mode']) for e in spec.get('entry_point',[])}
+                text = config.read_text(encoding='utf-8-sig')
+                for e in additional:
+                    addr=int(str(e['addr']),0);key=(addr,e['mode'])
+                    if key in existing or not base<=addr<base+len(binary):continue
+                    text += f'\n[[entry_point]]\naddr = 0x{addr:08x}\nmode = {json.dumps(e["mode"])}\nkind = "runtime_observed"\n'
+                    existing.add(key)
+                config = inputs / f'{name}.toml'
+                config.write_text(text,encoding='utf-8')
         else:
             coverage = []
             for seed in bank.get('coverage', []):
@@ -142,9 +162,17 @@ def prepare(manifest, rom_path, build, profile):
                 if source.get('game_sha1', digest) != digest:
                     raise ValueError(f'Coverage identity mismatch for {name}')
                 coverage += source.get('entry_points', {})[seed['key']]
-            cpu = bank['cpu']; base = bank.get('load_address', int(rom.arm9RamAddress if cpu == 'arm9' else rom.arm7RamAddress))
+            cpu = bank['cpu']; base = bank.get('load_address', addresses.get(bank.get('image'), int(rom.arm9RamAddress if cpu == 'arm9' else rom.arm7RamAddress)))
+            for source in bank.get('entry_configs', []):
+                spec = tomllib.loads(relative(path.parent, source).read_text(encoding='utf-8-sig'))
+                coverage += spec.get('entry_point', [])
+            # Roots are addresses/modes only; each bank derives its immutable
+            # expected code from the original executable unit at this address.
+            # A historical captured identity is never a build input or a guard.
+            coverage = [e for e in coverage if base <= int(str(e['addr']), 0) < base + len(binary)]
+            coverage = list({(int(str(e['addr']),0), e['mode']): e for e in coverage}.values())
             entry = bank.get('entry_pc', int(rom.arm9EntryAddress if cpu == 'arm9' else rom.arm7EntryAddress))
-            if bank['role'] == 'alias':
+            if bank['role'] in {'alias', 'overlay'}:
                 if not coverage: raise ValueError(f'Alias {name} has no observed roots')
                 entry = min(int(str(e['addr']), 0) for e in coverage)
             config = inputs / f'{name}.toml'
@@ -186,6 +214,7 @@ def cmake_plan(manifest, build, profile, python, driver, rom, output):
     prepare_deps = [manifest, rom, driver, Path(__file__), Path(__file__).with_name('cartridge.py')]
     for bank in banks:
         prepare_deps += [relative(manifest.parent, seed['file']) for seed in bank.get('coverage', [])]
+        prepare_deps += [relative(manifest.parent, source) for source in bank.get('entry_configs', [])]
         if 'config' in bank: prepare_deps.append(relative(manifest.parent, bank['config']))
         if 'fixture' in bank: prepare_deps.append(relative(manifest.parent, bank['fixture']))
     lines = [f'add_custom_command(OUTPUT {q(build/"prepared.stamp")} COMMAND {args}',

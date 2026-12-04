@@ -5,6 +5,7 @@
 #include "nds_input_bindings.h"
 #include "nds_screen_layout_settings.h"
 #include "sha1.h"
+#include "recomp_mod.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -59,41 +60,13 @@ constexpr bool kNativePerformance = NDS_TITLE_NATIVE_HOST;
 // the same native profile. The runner itself keeps the original ARM7 wireless
 // driver whenever --network/--wfc is on (framework nds_service_profile_select).
 const char* runner_execution_model_arg() {
-    return kNativePerformance ? "performance" : "faithful";
+    return "default";
 }
-
-#ifdef _WIN32
-// Fix the qualified host profile only while creating the child process, then
-// restore the launcher's environment. Portable builds do not import an SDK or
-// request a native execution model; no player-facing backend switch is needed.
-struct ScopedNativeEnv {
-    struct Previous {std::wstring name,value;bool present;};
-    std::vector<Previous> previous;
-    explicit ScopedNativeEnv(bool enabled) {
-        if(!kNativePerformance || !enabled)return;
-        for(const auto& setting:std::initializer_list<std::pair<const wchar_t*,const wchar_t*>>{
-            {L"NDS_ARM9_DIRECT_READS",L"1"},{L"NDS_ARM9_BATCH_WRITES",L"1"},
-            {L"NDS_ARM9_LONG_BLOCKS",L"0"},{L"NDS_ARM9_DATA_HANDOFFS",L"0"},
-            {L"NDS_ARM9_GX_BATCH",L"0"},{L"NDS_ARM9_EVENT_WINDOWS",L"0"}}) {
-            SetLastError(ERROR_SUCCESS);
-            const DWORD size=GetEnvironmentVariableW(setting.first,nullptr,0);
-            const bool present=size||GetLastError()!=ERROR_ENVVAR_NOT_FOUND;
-            std::wstring value(size,L'\0');
-            if(size)value.resize(GetEnvironmentVariableW(setting.first,value.data(),size));
-            previous.push_back({setting.first,std::move(value),present});
-            SetEnvironmentVariableW(setting.first,setting.second);
-        }
-    }
-    ~ScopedNativeEnv() {
-        for(const auto& old:previous)
-            SetEnvironmentVariableW(old.name.c_str(),old.present?old.value.c_str():nullptr);
-    }
-};
-#endif
 
 constexpr bool kNativeGlPreview = NDS_TITLE_NATIVE_GL;
 
 struct ModState {
+    rmod_context* catalog = nullptr;
     bool adaptive_widescreen = NDS_TITLE_WIDESCREEN;
     std::string widescreen_mode = "adaptive";
     // Owner-selected HD default. internal_resolution
@@ -177,7 +150,7 @@ struct RunnerLaunchProfile {
 };
 RunnerLaunchProfile runner_launch_profile(const ModState&) {
     return {runner_filename_arg(), runner_execution_model_arg(), kNativePerformance,
-            "on", "on", "wiimmfi"};
+            NDS_TITLE_ONLINE ? "on" : "off", NDS_TITLE_ONLINE ? "on" : "off", "wiimmfi"};
 }
 
 const char* runner_files_error(const std::filesystem::path& directory) {
@@ -826,13 +799,23 @@ const std::vector<int>& visible_features() {
     }();
     return features;
 }
-int mod_feature_count(void*) {
-    return static_cast<int>(visible_features().size());
+int mod_feature_count(void* context) {
+    auto* state=static_cast<ModState*>(context);
+    return static_cast<int>(visible_features().size()+(state&&state->catalog?rmod_feature_count(state->catalog):0));
 }
 
 int mod_feature_get(void* context, int index,
                     RecompLauncherCModFeature* output) {
     if (!context || !output || index < 0 || index >= mod_feature_count(context)) return 0;
+    if(static_cast<size_t>(index)>=visible_features().size()) {
+        auto* state=static_cast<ModState*>(context);rmod_feature_info info{};
+        if(!rmod_feature_at(state->catalog,index-visible_features().size(),&info))return 0;
+        std::memset(output,0,sizeof(*output));
+        copy_text(output->id,info.feature_id);copy_text(output->package_id,info.package_id);
+        copy_text(output->package_name,info.package_id);copy_text(output->name,info.name);
+        copy_text(output->description,info.description);copy_text(output->group,"Installed mods");
+        output->enabled=info.enabled;return 1;
+    }
     index = visible_features()[index];
     const auto* state = static_cast<const ModState*>(context);
     std::memset(output, 0, sizeof(*output));
@@ -1366,8 +1349,28 @@ int mod_feature_set_option(void* context, const char* package_id,
     return 0;
 }
 
-int mod_commit(void* context, const char*) {
-    return context && save_mod_state(*static_cast<ModState*>(context));
+int mod_commit(void* context, const char* image) {
+    if(!context)return 0;
+    auto& state=*static_cast<ModState*>(context);
+    if(!save_mod_state(state))return 0;
+    if(!image||!*image)return 1;
+    if(!rmod_commit(state.catalog,image)){state.last_error=rmod_error(state.catalog);return 0;}
+    return 1;
+}
+
+int mod_install(void* context,const char* archive) {
+    auto& state=*static_cast<ModState*>(context);
+    const int ok=rmod_install(state.catalog,archive);
+    if(!ok)state.last_error=rmod_error(state.catalog);
+    return ok;
+}
+
+int mod_enable_with_catalog(void* context,const char* package,const char* feature,int enabled) {
+    if(mod_feature_enable(context,package,feature,enabled))return 1;
+    auto& state=*static_cast<ModState*>(context);
+    const int ok=rmod_enable(state.catalog,package,feature,enabled);
+    if(!ok)state.last_error=rmod_error(state.catalog);
+    return ok;
 }
 
 const char* mod_last_error(void* context) {
@@ -1378,12 +1381,14 @@ RecompLauncherCModProvider make_mod_provider(ModState* state) {
     RecompLauncherCModProvider provider{};
     provider.ctx = state;
     provider.commit = mod_commit;
+    provider.commit_netplay = mod_commit;
+    provider.install_archive = mod_install;
     provider.last_error = mod_last_error;
     provider.feature_count = mod_feature_count;
     provider.feature_get = mod_feature_get;
     provider.feature_option_get = mod_feature_option_get;
     provider.feature_choice_get = mod_feature_choice_get;
-    provider.feature_enable = mod_feature_enable;
+    provider.feature_enable = mod_enable_with_catalog;
     provider.feature_set_option = mod_feature_set_option;
     provider.archive_extension = ".ndsmod";
     provider.archive_description = "Nintendo DS mod package";
@@ -1907,19 +1912,37 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_live_overlay_args(command, game_dir);
 
     ScopedRendererEnv renderer_env(runner_renderer_policy_arg(mods));
-    ScopedNativeEnv native_env(profile.native_host_profile);
+    // Keep the normal child launch's startup/exit diagnostics available even
+    // though the launcher closes and the game has no console window.
+    std::error_code log_error;
+    std::filesystem::create_directories(diagnostics_dir,log_error);
+    const auto log_path=diagnostics_dir/(
+        "runner-"+std::to_string(GetCurrentProcessId())+"-"+
+        std::to_string(GetTickCount64())+".log");
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
+    HANDLE log=CreateFileW(log_path.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
+                          &security,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
+    if(log!=INVALID_HANDLE_VALUE) {
+        startup.dwFlags|=STARTF_USESTDHANDLES;
+        startup.hStdOutput=log;startup.hStdError=log;
+        startup.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    }
     PROCESS_INFORMATION process{};
     const BOOL ok = CreateProcessW(
-        runner.c_str(), command.data(), nullptr, nullptr, FALSE,
+        runner.c_str(), command.data(), nullptr, nullptr, log!=INVALID_HANDLE_VALUE,
         CREATE_NO_WINDOW, nullptr, game_dir.c_str(), &startup, &process);
+    const DWORD launch_error=ok?0:GetLastError();
+    if(log!=INVALID_HANDLE_VALUE)CloseHandle(log);
     if (!ok) {
         std::fprintf(stderr, "CreateProcessW failed: %lu\n",
-                     static_cast<unsigned long>(GetLastError()));
+                     static_cast<unsigned long>(launch_error));
         return false;
     }
     CloseHandle(process.hThread);
+    std::fprintf(stderr,"Game started (process %lu); log: %s\n",
+                 static_cast<unsigned long>(process.dwProcessId),log_path.string().c_str());
     CloseHandle(process.hProcess);
     return true;
 
@@ -2108,6 +2131,13 @@ int main(int argc, char** argv) {
 
     ModState mod_state{};
     mod_state.settings_path = mod_settings_path();
+    mod_state.catalog=rmod_create();
+    const auto catalog_root=mod_state.settings_path.parent_path()/"mods";
+    if(!mod_state.catalog ||
+       !rmod_initialize(mod_state.catalog,catalog_root.string().c_str(),NDS_TITLE_GAME_ID,NDS_TITLE_ROM_SHA256)||
+       !rmod_register_plugin(mod_state.catalog,"nds.memory-plan","",+[]{})) {
+        std::fprintf(stderr,"Cannot open mods: %s\n",rmod_error(mod_state.catalog));return 3;
+    }
     mod_state.default_bios_dir = data_dir / "bios";
     load_mod_state(mod_state);
     if (!NDS_TITLE_WIDESCREEN) mod_state.adaptive_widescreen = false;

@@ -16,6 +16,16 @@ NdsExecutionModel selected = NdsExecutionModel::Faithful;
 }
 bool nds_execution_model_select(const std::string& name, const std::string& sha1,
                                 std::string& error) {
+    if (name == "default") {
+#if defined(NDS_NATIVE_CPU) && defined(NDS_ARM9_DYNARMIC)
+        if (sha1 == NDS_NATIVE_ROM_SHA1 && nds_arm9_native_supported()) {
+            selected = NdsExecutionModel::Performance;
+            return true;
+        }
+#endif
+        selected = NdsExecutionModel::Faithful;
+        return true;
+    }
     if (name == "faithful") {
         selected = NdsExecutionModel::Faithful;
         return true;

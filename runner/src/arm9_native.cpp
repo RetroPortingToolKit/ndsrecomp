@@ -79,8 +79,7 @@ namespace {
 constexpr uint64_t cycles_per_instruction=2;
 bool diagnostic() {static const bool on=std::getenv("NDS_ARM9_NATIVE_DIAGNOSTIC")!=nullptr;return on;}
 bool batched_writes() {
-    static const bool enabled=[] {const char* value=std::getenv("NDS_ARM9_BATCH_WRITES");return value&&std::strcmp(value,"1")==0;}();
-    return enabled;
+    return true;
 }
 bool ram_transactions() {
     static const bool enabled=[] {

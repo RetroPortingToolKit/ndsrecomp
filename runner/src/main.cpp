@@ -72,6 +72,7 @@
 #include "sha1.h"
 #include "title_banks.h"
 #include "execution_model.h"
+#include "mod_runtime.h"
 #include "coverage_manifest.h"
 #include "title_patches.h"
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -447,7 +448,7 @@ int main(int argc, char** argv) {
     bool cli_freebios = false;
     std::string cli_instance_index;
     std::string cli_save_path;
-    std::string cli_execution_model = "faithful";
+    std::string cli_execution_model = "default";
     std::string cli_diagnostics;
     std::string cli_diagnostics_dir;
     std::string cli_diagnostics_interval_ms;
@@ -1809,6 +1810,14 @@ int main(int argc, char** argv) {
         }
     }
     std::string execution_error;
+    if(!rom.empty()) {
+        const auto catalog=cli_runtime_settings_path.empty()
+            ? std::filesystem::path("mods")
+            : std::filesystem::path(cli_runtime_settings_path).parent_path()/"mods";
+        if(!nds_mods_initialize(catalog,rom_path,rom,execution_error)) {
+            std::fprintf(stderr,"refusing to start: mods: %s\n",execution_error.c_str());return 1;
+        }
+    }
     if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
         std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
         return 1;
@@ -2425,6 +2434,11 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "[boot] direct boot (opt-in): cartridge "
                                  "entry state established, firmware not "
                                  "executed\n");
+        }
+        std::string mod_error;
+        if(!nds_mods_activate(mod_error)) {
+            std::fprintf(stderr,"refusing to boot: mods: %s\n",mod_error.c_str());
+            std::exit(1);
         }
         nds_gpu3d_set_threaded(gpu3d_threaded);
         nds_gpu2d_set_threaded(gpu2d_threaded, gpu2d_workers);

@@ -22,3 +22,6 @@
 [submodule "external/recomp-mod-core"]
 	path = external/recomp-mod-core
 	url = https://github.com/mstan/recomp-mod-core.git
+[submodule "external/dynarmic"]
+	path = external/dynarmic
+	url = https://github.com/RetroPortingToolKit/nds-dynarmic.git

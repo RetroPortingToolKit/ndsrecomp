@@ -1,0 +1,70 @@
+# Shared Nintendo DS application
+
+A title supplies `game.toml`, original-image identity, artwork, coverage addresses,
+and its own hook bodies. The engine owns generation, CPU coverage fallback,
+startup, recomp-ui, settings, controls, Mods and packaging.
+
+From a recursive source checkout with Python and the declared MinGW toolchain:
+
+```sh
+python ndsrecomp/tools/nds.py --title game.toml --rom original.nds --build-dir build --toolchain-bin /path/to/mingw/bin build
+python ndsrecomp/tools/nds.py --title game.toml --build-dir build --toolchain-bin /path/to/mingw/bin stage
+```
+
+Build output includes the shared `nds-recomp` application and `nds_runner`.
+Original images are opened for reading only. The player chooses the cartridge
+once in the launcher; extraction and caches are automatic. Normal cartridge
+startup uses the engine's FreeBIOS and generated console identity.
+
+`quick` is the default development profile. `release` selects optimization and
+compiles diagnostic rings and the listener out. `lle` is a deliberate reference
+build; `qa-stop-on-miss` is a development coverage stop. A player build always
+links the counted ARM9/ARM7 interpreter floor. Uncovered mapped code continues
+there without a player setting. Exit lines report native versus interpreted
+guest instruction counts separately for each processor, across resets and
+current-build state loads. Whole services that replace execution do not invent
+guest instruction counts from host calls or approximate cycle charges.
+
+Executable inputs come from cartridge headers, decompressed overlays and
+autoload-table copies. Coverage supplies addresses and modes, never runtime
+snapshot bytes. Missing capture recipes are reported and use the counted floor
+in quick builds; a release refuses a declared capture without a recipe.
+Native-code guards own immutable expected bytes derived from the original
+executable input, independently of writable guest RAM and the loaded cartridge.
+
+The shared Mods page combines built-in capabilities with the pinned mod core's
+installed catalog. That core owns import containment, target identity, saved
+selection, expected-byte checking, conflicts, plan identity and rollback.
+Mods are committed for online launches too. Recording is a visible, saved mod
+and defaults on. Unsupported presentation features are absent from title data.
+
+An `.ndsmod` uses the shared format-version-1 manifest. Its enabled feature can
+select the statically trusted `nds.memory-plan` plugin, with `patches.toml` as a
+package asset. The NDS adapter understands:
+
+```toml
+[[write]]
+space = "ram9"
+address = 0x02000000
+expected = "00000000"
+value = "01000000"
+```
+
+`ram9` and `ram7` use guest virtual addresses; they normalize to physical
+regions before conflict checking. Physical spaces include `mainram`, `wram7`,
+`wramshared`, `itcm`, `dtcm` and the video regions. `cartridge` addresses offsets
+in the loaded image. Both code and data are writable. Writes publish existing
+code/texture invalidation; no mod operation writes the original file. Trusted
+title hooks can also participate in the same transaction. Hook failure must
+leave no private mutation, and rollback must restore hook-owned state.
+Activation runs after boot preparation and before the first guest instruction.
+
+The shared UI's existing `LNG_SCRIPT=wait-ready;play` and
+`LNG_TEST_HIDDEN=1` use the normal Play handler without desktop automation.
+Unattended game windows also use `NDS_FRONTEND_HIDDEN=1` and
+`NDS_FRONTEND_AUDIO_MUTE=1`. Owner review uses normal windows and audio.
+
+The engine's `package` command accepts only release-profile output and clean
+source on default-branch history. It stages pinned live-provider tools, licenses
+and source identities, and uses the shared archive/import-closure checks. A
+quick application cannot be labelled as a release.

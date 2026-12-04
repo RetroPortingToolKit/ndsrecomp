@@ -3,8 +3,8 @@
 #include <cstdlib>
 #include <cstring>
 
-// Process-fixed investigation switches. Default builds and the faithful model
-// retain their original behavior. The optional translator is Windows/x64 gated.
+// The qualified source profile is an engine default. Elective investigation
+// switches remain development-only; titles and launchers never set them.
 struct NdsNativeOptions {
     bool reads=false, blocks=false, data=false, gx=false, events=false;
 };
@@ -12,10 +12,13 @@ inline const NdsNativeOptions& nds_native_options() {
     static const NdsNativeOptions options=[] {
         NdsNativeOptions o;
 #if defined(NDS_ARM9_DYNARMIC)
+        o.reads=true;
+#if NDS_DIAGNOSTIC_RINGS
         const auto on=[](const char* name) {const char* v=std::getenv(name);return v&&std::strcmp(v,"1")==0;};
-        o.reads=on("NDS_ARM9_DIRECT_READS");o.blocks=on("NDS_ARM9_LONG_BLOCKS");
+        o.blocks=on("NDS_ARM9_LONG_BLOCKS");
         o.data=on("NDS_ARM9_DATA_HANDOFFS");o.gx=on("NDS_ARM9_GX_BATCH");
         o.events=on("NDS_ARM9_EVENT_WINDOWS");
+#endif
 #endif
         return o;
     }();

@@ -2199,6 +2199,15 @@ bool nds_io_flush_firmware_save() {
 const uint8_t* nds_firmware_bytes() { return g_fw.empty() ? nullptr : g_fw.data(); }
 uint32_t       nds_firmware_size()  { return static_cast<uint32_t>(g_fw.size()); }
 
+bool nds_io_mod_cartridge_read(uint32_t offset, uint8_t* out, uint32_t size) {
+    if(!out||offset>g_card_rom.size()||size>g_card_rom.size()-offset)return false;
+    std::memcpy(out,g_card_rom.data()+offset,size);return true;
+}
+bool nds_io_mod_cartridge_write(uint32_t offset,const uint8_t* data,uint32_t size) {
+    if(!data||offset>g_card_rom.size()||size>g_card_rom.size()-offset)return false;
+    std::memcpy(g_card_rom.data()+offset,data,size);return true;
+}
+
 bool nds_io_load_cartridge(const uint8_t* rom, uint32_t rom_size,
                            const uint8_t* arm7_bios, uint32_t bios_size) {
     constexpr uint32_t kKeyOffset = 0x30u;

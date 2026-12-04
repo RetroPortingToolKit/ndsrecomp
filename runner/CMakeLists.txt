@@ -39,8 +39,8 @@ endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsSharedRuntime.cmake")
 
-arm_recomp_core_sources(NDS_ARM_RECOMP_SOURCES armv4t)
-arm_recomp_core_include_dirs(NDS_ARM_RECOMP_INCLUDE_DIRS armv4t)
+arm_recomp_core_sources(NDS_ARM_RECOMP_SOURCES armv5te_nds)
+arm_recomp_core_include_dirs(NDS_ARM_RECOMP_INCLUDE_DIRS armv5te_nds)
 
 option(NDS_BOOTSTRAP_FIRMWARE
     "Build with BIOS banks only so guest-produced firmware RAM can be captured"
@@ -97,25 +97,11 @@ if(NDS_ARM9_DYNARMIC_ROOT)
             message(FATAL_ERROR "ARM9 native execution requires a supported title performance model")
         endif()
         file(READ "${NDS_ARM9_DYNARMIC_ROOT}/src/dynarmic/interface/A32/config.h" _nds_dynarmic_config)
-        if(NOT _nds_dynarmic_config MATCHES "NDS_READONLY_PAGE_TABLE_V1")
-            message(FATAL_ERROR "Pinned Dynarmic needs runner/cmake/dynarmic-readonly-pages.patch; see docs/mkds-boundary-consolidation.md")
-        endif()
-        if(NDS_ARM9_OBSERVATION_SERVICE AND NOT _nds_dynarmic_config MATCHES "NDS_OBSERVATION_CALLBACKS_V1")
-            message(FATAL_ERROR "Native ARM9 observation service requires the observation-callback SDK patch")
-        endif()
         if(NDS_NATIVE_PUBLISHED_STORES)
             if(NOT NDS_NATIVE_PRECISE_WRITES OR NOT _nds_dynarmic_config MATCHES "NDS_PUBLISHED_STORES_V1")
                 message(FATAL_ERROR "Published native stores need physical-page watches and the published-store SDK patch")
             endif()
             set_property(SOURCE src/arm9_native.cpp APPEND PROPERTY COMPILE_DEFINITIONS NDS_NATIVE_PUBLISHED_STORES=1)
-        endif()
-        file(READ "${NDS_ARM9_DYNARMIC_ROOT}/src/dynarmic/backend/x64/reg_alloc.h" _nds_dynarmic_allocator)
-        if(NOT _nds_dynarmic_allocator MATCHES "NDS_COLD_REGISTER_ALLOCATION_V1")
-            message(FATAL_ERROR "Pinned Dynarmic needs runner/cmake/dynarmic-cold-register-allocation.patch; see docs/loading-hitches-20261027.md")
-        endif()
-        file(READ "${NDS_ARM9_DYNARMIC_ROOT}/src/dynarmic/interface/A32/a32.h" _nds_dynarmic_preparation)
-        if(NOT _nds_dynarmic_preparation MATCHES "NDS_PREPARED_BLOCKS_V1")
-            message(FATAL_ERROR "Pinned Dynarmic needs runner/cmake/dynarmic-prepared-blocks.patch; see docs/loading-hitches-20261027.md")
         endif()
         set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
         set(DYNARMIC_FRONTENDS A32 CACHE STRING "" FORCE)
@@ -591,11 +577,9 @@ if(NDS_MKDS_PERFORMANCE AND NOT NDS_ARM9_DYNARMIC_ENABLED)
 endif()
 
 if(NDS_ARM9_DYNARMIC_ENABLED)
-    string(APPEND NDS_BUILD_VARIANT "-arm9-native-v2-timing2-dynarmica41c380-narrow-reads-v1")
+    string(APPEND NDS_BUILD_VARIANT "-arm9-native-v2-timing2-nds-sdk-edc803ba-narrow-reads-v1")
     if(NDS_ARM9_OBSERVATION_SERVICE)
-        file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/dynarmic-observation-callbacks.patch" _nds_observation_patch_sha)
-        string(SUBSTRING "${_nds_observation_patch_sha}" 0 12 _nds_observation_patch_short)
-        string(APPEND NDS_BUILD_VARIANT "-observation-v1-sdk${_nds_observation_patch_short}")
+        string(APPEND NDS_BUILD_VARIANT "-observation-v1")
     endif()
     if(NDS_OFFLINE_ARM7)
         string(APPEND NDS_BUILD_VARIANT "-offline-arm7-v1")
@@ -615,15 +599,6 @@ if(NDS_ARM9_DYNARMIC_ENABLED)
     if(NDS_MPH_PERFORMANCE)
         string(APPEND NDS_BUILD_VARIANT "-mph-native-services-v1")
     endif()
-    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/dynarmic-readonly-pages.patch" _nds_read_patch_sha)
-    string(SUBSTRING "${_nds_read_patch_sha}" 0 12 _nds_read_patch_short)
-    string(APPEND NDS_BUILD_VARIANT "-pages${_nds_read_patch_short}")
-    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/dynarmic-cold-register-allocation.patch" _nds_alloc_patch_sha)
-    string(SUBSTRING "${_nds_alloc_patch_sha}" 0 12 _nds_alloc_patch_short)
-    string(APPEND NDS_BUILD_VARIANT "-alloc${_nds_alloc_patch_short}")
-    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/dynarmic-prepared-blocks.patch" _nds_prepare_patch_sha)
-    string(SUBSTRING "${_nds_prepare_patch_sha}" 0 12 _nds_prepare_patch_short)
-    string(APPEND NDS_BUILD_VARIANT "-prepare${_nds_prepare_patch_short}")
     if(NDS_NATIVE_PUBLISHED_STORES)
         file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/cmake/dynarmic-published-stores.patch" _nds_store_patch_sha)
         string(SUBSTRING "${_nds_store_patch_sha}" 0 12 _nds_store_patch_short)
@@ -810,6 +785,7 @@ add_executable(nds_runner
     src/guest_job_profile.cpp
     src/host_info.cpp
     src/profile_report.cpp
+    src/mod_runtime.cpp
     src/scheduler.cpp
     src/debug_server.cpp
     src/frontend_config.cpp
@@ -838,6 +814,8 @@ add_executable(nds_runner
     vendor/melonds/net/PacketDispatcher.cpp
     vendor/melonds/net/Net_Slirp.cpp)
 set_target_properties(nds_runner PROPERTIES ENABLE_EXPORTS ON)
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsMods.cmake")
+ndsrecomp_link_mods(nds_runner)
 target_compile_definitions(nds_runner PRIVATE
     NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>)
 if(NDS_NATIVE_CPU AND NDS_ARM9_DYNARMIC_ENABLED)

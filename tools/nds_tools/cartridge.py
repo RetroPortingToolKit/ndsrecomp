@@ -132,6 +132,28 @@ def arm_images(rom):
     return (arm9 if len(arm9) >= len(compressed) else compressed), bytes(rom.arm7)
 
 
+def executable_images(rom):
+    """Original executable bytes, including header-described autoload copies.
+
+    The autoload table describes source sizes and resident addresses. Never
+    discover a source by searching a runtime snapshot for matching byte slices.
+    Returned immutable bytes also own the generated live-code guard baseline.
+    """
+    import ndspy.code
+    arm9, arm7 = arm_images(rom)
+    images = {'arm9': arm9, 'arm7': arm7}
+    addresses = {'arm9': int(rom.arm9RamAddress), 'arm7': int(rom.arm7RamAddress)}
+    for cpu in ('arm9', 'arm7'):
+        module = ndspy.code.MainCodeFile(images[cpu], addresses[cpu])
+        for index, section in enumerate(module.sections):
+            if section.implicit or not section.data:
+                continue
+            key = f'{cpu}:autoload:{index}'
+            images[key] = bytes(section.data)
+            addresses[key] = int(section.ramAddress)
+    return images, addresses
+
+
 def extract_overlay(overlay_id, overlay, output):
     """Validate before writing; return exact bytes and the portable manifest row."""
     data = bytes(overlay.data)

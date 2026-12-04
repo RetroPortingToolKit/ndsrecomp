@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nds_tools import title
+from nds_tools import title, application, dependencies
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -31,7 +31,8 @@ def build(args):
     cmake, ninja = compiler/'cmake.exe', compiler/'ninja.exe'
     flags = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={ninja}', f'-DCMAKE_C_COMPILER={compiler/"gcc.exe"}',
              f'-DCMAKE_CXX_COMPILER={compiler/"g++.exe"}', f'-DNDS_BUILD_PROFILE={args.profile}',
-             f'-DPython3_EXECUTABLE={sys.executable}', f'-DNDSRECOMP_COMPILE_JOBS={args.jobs}', '-DNDSRECOMP_LINK_JOBS=1']
+             f'-DPython3_EXECUTABLE={sys.executable}', f'-DNDSRECOMP_COMPILE_JOBS={args.jobs}', '-DNDSRECOMP_LINK_JOBS=1',
+             '-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DCMAKE_C_FLAGS_DEBUG=-O0 -g0','-DCMAKE_CXX_FLAGS_DEBUG=-O0 -g0']
     if args.ui_root: flags.append(f'-DNDS_RECOMP_UI_ROOT={args.ui_root.resolve()}')
     # Keep compiler diagnostics useful without embedding the build machine's
     # source paths in player binaries. Generated code stays in this build tree.
@@ -56,10 +57,12 @@ def build(args):
     runtime_flags=[f'-DNDS_ACCELERATED_RENDERER={data.get("build",{}).get("renderer","COMPUTE")}']
     native=data.get('build',{}).get('native_cpu',False) and args.profile!='lle'
     if native:
+        boost=dependencies.boost_headers(out)
         sdk=args.sdk_root or ENGINE/'external'/'dynarmic'
         if not (sdk/'src'/'dynarmic'/'interface'/'A32'/'config.h').is_file():
             raise ValueError('Initialize the pinned native CPU SDK source dependency')
         runtime_flags += [f'-DNDS_ARM9_DYNARMIC_ROOT={sdk.resolve()}','-DNDS_NATIVE_CPU=ON',
+                          f'-DBOOST_ROOT={boost}','-DBoost_NO_SYSTEM_PATHS=ON',
                           '-DNDS_ARM7_NATIVE=ON','-DNDS_NATIVE_CONTROL=ON',
                           '-DNDS_ARM9_OBSERVATION_SERVICE=ON','-DNDS_OFFLINE_ARM7=ON','-DNDS_WHOLE_ASSETS=ON']
     else:
@@ -97,11 +100,15 @@ def main():
     p.add_argument('--plan-file',type=Path)
     p.add_argument('--bank')
     p.add_argument('--recompiler',type=Path)
-    p.add_argument('command',choices=['plan','prepare','bank','header','build'])
+    p.add_argument('--stage-dir',type=Path)
+    p.add_argument('--archive',type=Path)
+    p.add_argument('command',choices=['plan','prepare','bank','header','build','stage','package'])
     args=p.parse_args()
     if args.build_dir.resolve().drive.upper()=='C:': p.error('Choose a non-system build drive')
     if args.command in {'plan','prepare','build'} and not args.rom: p.error('An original cartridge is required')
     if args.jobs<1: p.error('--jobs must be positive')
+    if args.command in {'stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
+    if args.command=='package' and (args.profile!='release' or not args.archive):p.error('Packaging needs --profile release and --archive')
     args.build_dir.mkdir(parents=True,exist_ok=True)
     # Process-local output roots also cover compilers and cached dependencies.
     out=args.build_dir.resolve()
@@ -116,6 +123,8 @@ def main():
     elif args.command=='prepare': title.prepare(args.title,args.rom,args.build_dir,args.profile)
     elif args.command=='bank': title.generate_bank(args.build_dir,args.bank,args.recompiler)
     elif args.command=='plan': title.cmake_plan(args.title,args.build_dir,args.profile,sys.executable,Path(__file__).resolve(),args.rom,args.plan_file)
+    elif args.command=='stage': print(application.stage(ENGINE,args))
+    elif args.command=='package': print(application.package(ENGINE,args))
     else: build(args)
 
 
