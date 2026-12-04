@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(nds_title_banks LANGUAGES C CXX)
+set(NDS_TITLE_MANIFEST "" CACHE FILEPATH "Title game.toml")
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/NdsTitle.cmake")
+ndsrecomp_add_title("${NDS_TITLE_MANIFEST}")

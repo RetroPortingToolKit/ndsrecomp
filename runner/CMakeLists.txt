@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(nds_runner VERSION 0.6.12 LANGUAGES C CXX)
 
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsBuildProfile.cmake")
+
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsRecompUI.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsCompilerCache.cmake")
@@ -68,6 +70,7 @@ option(NDS_MKDS_PERFORMANCE
     "Include selectable portable flat-AOT MKDS execution alongside faithful banks" OFF)
 option(NDS_MPH_PERFORMANCE
     "Include experimental native ARM9 MPH execution alongside faithful banks" OFF)
+option(NDS_NATIVE_CPU "Include the qualified native CPU backend declared by title data" OFF)
 option(NDS_ARM7_NATIVE
     "Experiment: translate ARM7 ARMv4T with modeled devices in native performance builds" OFF)
 option(NDS_NATIVE_PRECISE_WRITES
@@ -90,7 +93,7 @@ set(NDS_ARM9_DYNARMIC_ROOT "" CACHE PATH "Optional pinned Dynarmic source for ex
 set(NDS_ARM9_DYNARMIC_ENABLED OFF)
 if(NDS_ARM9_DYNARMIC_ROOT)
     if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
-        if(NOT NDS_MKDS_PERFORMANCE AND NOT NDS_MPH_PERFORMANCE)
+        if(NOT NDS_MKDS_PERFORMANCE AND NOT NDS_MPH_PERFORMANCE AND NOT NDS_NATIVE_CPU)
             message(FATAL_ERROR "ARM9 native execution requires a supported title performance model")
         endif()
         file(READ "${NDS_ARM9_DYNARMIC_ROOT}/src/dynarmic/interface/A32/config.h" _nds_dynarmic_config)
@@ -287,6 +290,7 @@ present, instead of silently producing an unoptimized binary"
     ON)
 set(NDS_GENERATED_DIR "" CACHE PATH
     "Optional ignored generated directory override for worktree builds")
+option(NDS_RETAIL_BIOS_BANKS "Compile retail BIOS banks from explicitly provided dumps" ON)
 set(NDS_SM64DS_BANK_DIR "" CACHE PATH
     "Optional ignored directory containing generated sm64ds_arm7/arm9 banks")
 set(NDS_TITLE_BANK_DIR "" CACHE PATH
@@ -448,11 +452,14 @@ if(NDS_PREBUILT_BANK_ARCHIVE)
     set_target_properties(nds_banks PROPERTIES IMPORTED_LOCATION "${NDS_PREBUILT_BANK_ARCHIVE}")
     message(STATUS "Reusing bank archive ${_bank_archive_sha256}; release inventory checks remain required")
 else()
+set(NDS_RETAIL_BIOS_SOURCES)
+if(NDS_RETAIL_BIOS_BANKS)
+    list(APPEND NDS_RETAIL_BIOS_SOURCES
+        ${GEN}/arm9_bios.c ${GEN}/arm9_bios_dispatch.c
+        ${GEN}/arm7_bios.c ${GEN}/arm7_bios_dispatch.c)
+endif()
 add_library(nds_banks STATIC
-    ${GEN}/arm9_bios.c
-    ${GEN}/arm9_bios_dispatch.c
-    ${GEN}/arm7_bios.c
-    ${GEN}/arm7_bios_dispatch.c
+    ${NDS_RETAIL_BIOS_SOURCES}
     ${GEN}/freebios_arm9.c
     ${GEN}/freebios_arm9_dispatch.c
     ${GEN}/freebios_arm7.c
@@ -830,10 +837,19 @@ add_executable(nds_runner
     vendor/melonds/net/Net.cpp
     vendor/melonds/net/PacketDispatcher.cpp
     vendor/melonds/net/Net_Slirp.cpp)
-if(EXISTS "${NDS_RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
-    target_sources(nds_runner PRIVATE "${NDS_RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
-endif()
 set_target_properties(nds_runner PROPERTIES ENABLE_EXPORTS ON)
+target_compile_definitions(nds_runner PRIVATE
+    NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>)
+if(NDS_NATIVE_CPU AND NDS_ARM9_DYNARMIC_ENABLED)
+    target_compile_definitions(nds_runner PRIVATE NDS_NATIVE_CPU=1
+        NDS_NATIVE_ROM_SHA1="${NDS_TITLE_ROM_SHA1}")
+endif()
+if(NDS_RETAIL_BIOS_BANKS)
+    target_compile_definitions(nds_runner PRIVATE NDS_RETAIL_BIOS_BANKS=1)
+endif()
+if(NDS_BUILD_PROFILE STREQUAL "qa-stop-on-miss")
+    target_compile_definitions(nds_runner PRIVATE NDS_QA_STOP_ON_MISS=1)
+endif()
 if(NDS_3D_GEOMETRY STREQUAL "NATIVE")
     target_sources(nds_runner PRIVATE src/native_3d.cpp src/native_3d_raster.cpp)
     set_property(SOURCE src/io.cpp src/gpu3d.cpp src/arm9_native.cpp

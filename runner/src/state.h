@@ -27,9 +27,8 @@ extern "C" uint64_t g_busf_mapping_generation;
 // is a dispatch entry.)
 extern bool g_nds_terminal;
 extern const char* g_nds_halt_reason;
-// Opt-in coverage-discovery build mode: immutable BIOS misses may execute via
-// the guest-byte interpreter while their branch targets are logged for static
-// promotion. Normal/release execution keeps this false and misses stay fatal.
+// Optional static-entry logging. Mapped instruction misses execute through the
+// counted floor independently of this diagnostic choice.
 extern bool g_discover_static_misses;
 
 // Forced-interpreter measurement selector (beads-yjp.42). When true every
@@ -39,11 +38,8 @@ extern bool g_discover_static_misses;
 // (docs/host_optimization_strategy.md): faithful (false) and forced (true)
 // live in the same build, and the harness verifies which one ran.
 //
-// BIOS banks deliberately stay native. Tier 3 can only execute bytes with
-// write provenance in writable RAM; the immutable BIOS ROM has neither, so
-// forcing it would produce a fatal dispatch miss rather than a measurement.
-// It is also the representative shape: a player who loses native game banks
-// still has native BIOS.
+// This historical measurement selector deliberately leaves BIOS banks native.
+// Ordinary BIOS coverage misses still use the same counted instruction floor.
 extern bool g_nds_force_tier3;
 // Cumulative count of lookups the selector converted into a miss. Zero in
 // faithful mode is what proves the selector was off.
@@ -130,6 +126,12 @@ struct BusRegion {
     uint32_t len;
 };
 bool bus_get_region(const char* name, BusRegion* out);
+// Physical region names give mods one stable address per backing byte. Virtual
+// ARM9/ARM7 aliases are normalized before conflict checking and fingerprinting.
+bool bus_mod_resolve_ram(int cpu, uint32_t address, uint32_t size,
+                         const char** region, uint32_t* offset);
+bool bus_mod_write_region(const char* region, uint32_t offset,
+                          const uint8_t* bytes, uint32_t size);
 uint8_t bus_debug_read8(int cpu, uint32_t addr);
 // ARM7-owned hardware bus masters (currently the SPU fetch/capture engines)
 // access memory outside a guest instruction. These helpers select the ARM7
@@ -142,9 +144,11 @@ bool bus_device_resolve_ram(int cpu, uint32_t address, uint32_t size, const uint
 // Overlay bytes onto the loaded ARM9 BIOS image (direct boot on a
 // reimplemented BIOS copies the cartridge's Nintendo logo in at +0x20).
 void bus_patch_arm9_bios(uint32_t offset, const uint8_t* p, uint32_t n);
-// Tier-3 provenance. A writable mapping alone is not permission to interpret:
-// its physical backing page must have been written by a guest CPU or hardware
-// bus master since reset. Aliases share the same backing generation.
+// Instruction coverage is independent of write provenance. An uncovered
+// instruction in mapped executable memory uses the always-linked CPU floor.
+bool bus_range_is_executable(uint32_t addr, uint32_t size);
+// Provenance still qualifies native code caches and their live-byte guards.
+// Aliases share the same backing generation.
 bool bus_addr_is_writable_ram(uint32_t addr);
 bool bus_addr_has_write_provenance(uint32_t addr);
 bool bus_range_has_write_provenance(uint32_t addr, uint32_t size);

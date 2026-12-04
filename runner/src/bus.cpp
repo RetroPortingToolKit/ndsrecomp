@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "state.h"
+#include "build_policy.h"
 #if defined(NDS_ARM9_DYNARMIC)
 #include "arm9_native.h"
 #endif
@@ -339,6 +340,7 @@ void watch_push(uint8_t write, uint8_t width, uint32_t addr, uint32_t value) {
 }
 
 inline void ring_push(uint8_t write, uint8_t width, uint32_t addr, uint32_t value) {
+    if (!NDS_DIAGNOSTIC_RINGS) return;
     BusEvent& e = g_ring[g_ring_w];
     e.seq = ++g_ring_seq;
     e.cpu = static_cast<uint8_t>(g_nds_active);
@@ -676,6 +678,37 @@ bool bus_get_region(const char* name, BusRegion* out) {
     return false;
 }
 
+bool bus_mod_resolve_ram(int cpu, uint32_t address, uint32_t size,
+                         const char** region, uint32_t* offset) {
+    const uint8_t* data = nullptr;
+    if (!region || !offset || !bus_device_resolve_ram(cpu, address, size, &data)) return false;
+    for (const char* name : {"mainram", "wram7", "wramshared", "itcm", "dtcm"}) {
+        BusRegion view{};
+        if (!bus_get_region(name, &view)) continue;
+        const auto begin = reinterpret_cast<uintptr_t>(view.ptr);
+        const auto at = reinterpret_cast<uintptr_t>(data);
+        if (at >= begin && at - begin <= view.len && size <= view.len - (at - begin)) {
+            *region = name; *offset = static_cast<uint32_t>(at - begin); return true;
+        }
+    }
+    return false;
+}
+
+bool bus_mod_write_region(const char* name, uint32_t offset,
+                          const uint8_t* bytes, uint32_t size) {
+    if (!bytes || !size) return false;
+    for (const char* ram : {"mainram", "wram7", "wramshared", "itcm", "dtcm"}) {
+        if (std::strcmp(name, ram)) continue;
+        BusRegion view{};
+        if (!bus_get_region(ram, &view) || offset > view.len || size > view.len - offset) return false;
+        auto* target = const_cast<uint8_t*>(view.ptr) + offset;
+        std::memcpy(target, bytes, size);
+        note_ram_write(target, size); // all translated/live/native code observes it
+        return true;
+    }
+    return nds_video_mod_write_region(name, offset, bytes, size);
+}
+
 bool bus_savestate_export(NdsBusMemorySnapshot* out) {
     if (!out) return false;
     out->main_ram = g_main_ram;
@@ -762,6 +795,16 @@ bool bus_addr_is_writable_ram(uint32_t addr) {
     uint32_t offset = 0;
     if (ptr && generation_for_ptr(ptr, &offset) != nullptr) return true;
     return nds_vram_exec_writable(g_nds_active == NDS_ARM7 ? 7 : 9, addr);
+}
+
+bool bus_range_is_executable(uint32_t addr, uint32_t size) {
+    if (!size || uint64_t{addr} + size > (uint64_t{1} << 32)) return false;
+    // resolve() includes the selected CPU's BIOS, RAM and TCM aliases, but
+    // never I/O or unmapped/open-bus addresses. VRAM has its own map owner.
+    if (resolve(addr, size)) return true;
+    const int cpu = g_nds_active == NDS_ARM7 ? 7 : 9;
+    return nds_vram_exec_writable(cpu, addr) &&
+           nds_vram_exec_writable(cpu, addr + size - 1u);
 }
 
 bool bus_addr_has_write_provenance(uint32_t addr) {

@@ -766,8 +766,8 @@ void runtime_discovery_note_static(uint32_t pc, uint32_t thumb);
 void runtime_dispatch_with_exchange(uint32_t target_pc);
 void runtime_dispatch_miss(uint32_t target_pc);
 // A generated owner received a PC for which it has no real resume label.
-// Written executable RAM may fall back to Tier 3; clean, MMIO, and unmapped
-// targets remain fatal. This deliberately bypasses candidate lookup to avoid
+// Mapped executable memory falls back to Tier 3; MMIO and unmapped targets
+// retain fault handling. This deliberately bypasses candidate lookup to avoid
 // recursively selecting the same malformed owner row.
 void runtime_dispatch_bad_entry(uint32_t target_pc);
 // Live-overlay control-transfer diagnostic ring. Emitted at every guest

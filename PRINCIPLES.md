@@ -25,6 +25,11 @@ cartridge startup. BIOS services and direct boot must implement their real
 caller-visible effects. Fabricated success and unimplemented service stubs
 are never acceptable.
 
+A declined HLE guard resumes ordinary guest dispatch. Where the original
+body is generated, it runs recompiled; the HLE hook does not redirect it to
+the interpreter. An uncovered guest body uses the counted CPU fallback
+under the same coverage-miss contract as any other guest instruction.
+
 Every player build must link the ARM9 and ARM7 interpreter floor. A missing
 translated body executes the guest's bytes through that floor, is counted
 and reported, and does not stop the game merely because translation is
@@ -32,8 +37,6 @@ missing. There is no player switch to disable fallback. Stop-on-miss belongs
 only to a named QA build. Unmapped/invalid guest accesses retain their real
 fault semantics; an instruction coverage miss is a different condition.
 
-The current dispatcher still restricts fallback to written RAM in some paths.
-That is an implementation gap to remove, not an exception to this contract.
 Report native and interpreted guest instructions separately for each CPU;
 dispatch counts and native-service call counts are different units.
 

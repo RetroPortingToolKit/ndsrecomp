@@ -7,5 +7,22 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdint>
+
+// Host-session accounting, deliberately outside reset/save/rollback state.
+// One unit is an ARM instruction or a Thumb halfword committed to execute,
+// including condition-failed instructions, matching generated-bank prologues.
+class NdsInstructionCountScope {
+public:
+    explicit NdsInstructionCountScope(int cpu);
+    ~NdsInstructionCountScope();
+    NdsInstructionCountScope(const NdsInstructionCountScope&) = delete;
+    NdsInstructionCountScope& operator=(const NdsInstructionCountScope&) = delete;
+private:
+    int cpu_;
+    uint64_t total_, interpreted_, pairs_;
+};
+void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs);
+void nds_instruction_share_report();
 
 void nds_profile_report(std::FILE* out);

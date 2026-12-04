@@ -1,4 +1,5 @@
 #include "firmware_boot.h"
+#include "firmware_image.h"
 
 #include "direct_boot.h"
 #include "io.h"
@@ -99,8 +100,8 @@ bool nds_firmware_boot(NdsDirectBootMachine& machine,
         if (error) *error = message;
         return false;
     };
-    if (flash.size() != 0x40000 && flash.size() != 0x20000) {
-        return fail("expected a 128 or 256 KiB Nintendo DS firmware dump");
+    if (!nds_firmware_image_size_valid(flash.size())) {
+        return fail(kNdsFirmwareImageSizeMessage);
     }
     const uint16_t shifts = read16(flash.data() + 0x14);
     auto offset = [&](size_t field, unsigned shift) {

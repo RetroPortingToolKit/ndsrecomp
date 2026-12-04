@@ -23,6 +23,8 @@ bool nds_vram_live_bytes_equal(int cpu, uint32_t addr,
                                const uint8_t* expected, uint32_t size);
 
 bool nds_video_get_region(const char* name, const uint8_t** ptr, uint32_t* len);
+bool nds_video_mod_write_region(const char* name, uint32_t offset,
+                                 const uint8_t* bytes, uint32_t size);
 
 // Always-on palette change history. Every guest palette store that changes a
 // 16-bit entry is recorded with the display frame and scanline it landed on,

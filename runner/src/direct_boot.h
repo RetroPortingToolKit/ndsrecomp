@@ -13,8 +13,8 @@
 // the behaviour we are matching and the only thing that makes this checkable.
 //
 // Writes go through the machine's normal bus path rather than poking RAM: the
-// copied ARM9/ARM7 binaries must acquire write provenance, or Tier-3 refuses to
-// interpret them and static bank validation refuses to match them.
+// copied ARM9/ARM7 binaries publish the same write provenance and generations
+// that native code caches and static-bank validation consume.
 
 struct NdsDirectBootMachine {
     virtual ~NdsDirectBootMachine() = default;

@@ -34,6 +34,7 @@ std::string nds_arm9_native_preparation_json() { return "{\"available\":false}";
 #endif
 #include "io.h"
 #include "scheduler.h"
+#include "profile_report.h"
 #include "sha1.h"
 #include "dynarmic/interface/A32/a32.h"
 #include "dynarmic/frontend/A32/a32_ir_emitter.h"
@@ -316,6 +317,20 @@ public:
         uint32_t value;std::memcpy(&value,win->data+off,4);return value;
     }
     std::optional<uint32_t> MemoryReadCode(uint32_t addr) override {return code(addr,true);}
+    void PreCodeTranslationHook(bool thumb, uint32_t pc,
+                                Dynarmic::A32::IREmitter& ir) override {
+        if (thumb && decode(true, pc).op == armv4t::IrOp::BL_prefix) {
+            // The pinned SDK's default GetTicksForCode charges BL/BLX pairs
+            // once. AOT and Tier 3 execute/count their two Thumb halfwords.
+            // S1 is host-private metadata (DS CPUs have no VFP); count the
+            // extra halfword on execution, never on translation. Keep SDK
+            // ticks and all guest scheduling/observation timing unchanged.
+            const Dynarmic::IR::U32 pairs{
+                ir.GetExtendedRegister(Dynarmic::A32::ExtReg::S1)};
+            ir.SetExtendedRegister(Dynarmic::A32::ExtReg::S1,
+                                   ir.Add(pairs, ir.Imm32(1)));
+        }
+    }
     armv4t::Instr decode(bool thumb,uint32_t pc) {
         auto word=code(pc&~3u,false);
         if(!word)return {};
@@ -625,7 +640,12 @@ bool nds_arm9_native_run() {
 #if defined(NDS_NATIVE_PUBLISHED_STORES)
     n.stores_enabled=uint8_t(n.store_pages&&runtime_native_store_window());
 #endif
+    // Reset only our host-private per-Run halfword count. SDK callback ticks
+    // already cover executed block prefixes, including MMIO observation exits
+    // and the failed-CPSR-admission refund; neither is counted a second time.
+    (*n.extensions)[1] = 0;
     {Native::Running running(n);n.jit->Run();}
+    nds_instruction_share_note_thumb_pairs(g_nds_active, (*n.extensions)[1]);
     n.publish();n.flush_writes();
     if(diagnostic()&&n.entries<=32)std::fprintf(stderr,"[arm9-native] leave pc=%08x cycles=%llu pending=%u floorpc=%08x\n",
         g_cpu.R[15],g_runtime_cycles,unsigned(n.pending),n.pending_pc);

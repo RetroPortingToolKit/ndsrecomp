@@ -1,6 +1,7 @@
 // io.cpp — see io.h. Register map per GBATEK ("DS I/O Maps"); clean-room.
 
 #include "io.h"
+#include "build_policy.h"
 #include "wifi.h"
 
 #include <algorithm>
@@ -663,7 +664,7 @@ inline void brk_check() {
 // Armed at startup because g_runtime_deep_trace defaults on;
 // nds_insn_hook_recompute keeps it consistent from then on.
 extern "C" uint64_t g_insn_count[2] = {0, 0};
-extern "C" uint32_t g_insn_hook_armed = 1u;
+extern "C" uint32_t g_insn_hook_armed = NDS_DIAGNOSTIC_RINGS;
 
 // Keep the generated code's per-insn slow-path gate consistent with its two
 // inputs: the deep-trace policy and the event-break arming state. (Inside

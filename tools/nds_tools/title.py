@@ -1,0 +1,203 @@
+"""Title data, original-cartridge preparation and the shared bank plan."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tomllib
+
+from .cartridge import arm_images, extract_overlay, write_seed_config
+
+
+def load(path):
+    path = Path(path).resolve()
+    data = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    game = data['game']
+    if not re.fullmatch('[0-9a-f]{40}', game.get('sha1', '')):
+        raise ValueError('Title data must identify the original cartridge by SHA-1')
+    return path, data
+
+
+def relative(root, value):
+    value = Path(value)
+    if value.is_absolute() or '..' in value.parts:
+        raise ValueError(f'Title data path must remain inside its repository: {value}')
+    path = (root / value).resolve()
+    path.relative_to(root.resolve())
+    return path
+
+
+def launcher_header(manifest, output):
+    path, data = load(manifest)
+    game, display, ui = data['game'], data.get('display', {}), data.get('launcher', {})
+    adaptive = display.get('adaptive_capability', 'none')
+    if adaptive not in {'none', 'top', 'bottom', 'both'}:
+        raise ValueError('Unsupported adaptive screen declaration')
+    strings = dict(NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
+                   PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
+                   ROM_NAME=game['rom'], ROM_SHA1=game['sha1'],
+                   RENDERER=ui.get('renderer', 'compute'), ADAPTIVE=adaptive, WADAPTIVE=adaptive,
+                   CONTROLS_NAME=ui.get('controls_name','Camera controls'),
+                   CONTROLS_AUTHOR=ui.get('controls_author','ndsrecomp'),
+                   CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
+    values = dict(WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
+                  HD_RENDERING=ui.get('hd_rendering', False),
+                  FRAME_INTERPOLATION=ui.get('frame_interpolation', False),
+                  ONLINE=ui.get('online', False), PIP_SWAP=ui.get('pip_swap', True),
+                  PIP_LEFT_FIRST=ui.get('pip_left_first', False),
+                  SCREEN_LAYOUT=ui.get('screen_layout', 1),
+                  INTERNAL_RESOLUTION=ui.get('internal_resolution', 1),
+                  TEXTURE_UPSCALE=ui.get('texture_upscale', 1),
+                  ANTIALIASING=ui.get('antialiasing', 0))
+    values['NATIVE_HOST'] = data.get('build',{}).get('native_cpu',False)
+    values['NATIVE_GL'] = data.get('build',{}).get('renderer','COMPUTE') == 'OPENGL'
+    lines = ['// Generated from title data; do not commit.', '#pragma once']
+    for key, value in strings.items():
+        literal = json.dumps(str(value), ensure_ascii=True)
+        if key.startswith('W') and key in {'WNAME', 'WADAPTIVE'}:
+            literal = 'L' + literal
+        lines.append(f'#define NDS_TITLE_{key} {literal}')
+    lines += [f'#define NDS_TITLE_{key} {int(value)}' for key, value in values.items()]
+    actions=ui.get('actions',[])
+    for device, prefix, macro in [('keyboard','','KEYBOARD'),('gamepad','pad-','GAMEPAD')]:
+        rows=[]
+        for action in actions:
+            if not re.fullmatch('[a-z][a-z0-9-]*',action['id']): raise ValueError('Invalid action identifier')
+            fields=[prefix+action['id'],action.get('pad_label',action['label']) if prefix else action['label'],
+                    action.get('pad_group',action['group']) if prefix else action['group'],action[device]]
+            rows.append('{'+', '.join(json.dumps(v) for v in fields)+'}')
+        lines.append(f'#define NDS_TITLE_{macro}_ACTIONS '+'{'+', '.join(rows)+'}')
+    output = Path(output); output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def bank_plan(manifest, build, profile):
+    path, data = load(manifest)
+    banks = []
+    names = set()
+    for raw in data['build']['banks']:
+        bank = dict(raw)
+        name = bank['name']
+        if not re.fullmatch('[a-z][a-z0-9_]*', name) or name in names:
+            raise ValueError(f'Invalid or duplicate bank name: {name}')
+        names.add(name)
+        if bank['cpu'] not in {'arm9', 'arm7'} or not 1 <= bank.get('shards', 1) <= 512:
+            raise ValueError(f'Invalid CPU or shard count for {name}')
+        if bank['role'] not in {'main', 'alias', 'overlay', 'capture'}:
+            raise ValueError(f'Unknown bank role for {name}')
+        if bank['role'] == 'capture' and 'recipe' not in bank:
+            raise ValueError(f'{name} needs an original-cartridge reconstruction recipe; the declared bank set is incomplete')
+        bank.setdefault('shards', 1)
+        bank.setdefault('priority', 100)
+        banks.append(bank)
+    banks.sort(key=lambda b: (b['priority'], b['name']))
+    for index, bank in enumerate(banks):
+        bank['preceding'] = [b['name'] for b in banks[:index] if b['cpu'] == bank['cpu']]
+    return data, banks
+
+
+def prepare(manifest, rom_path, build, profile):
+    path, data = load(manifest)
+    image = Path(rom_path).read_bytes()
+    digest = hashlib.sha1(image).hexdigest()
+    if digest != data['game']['sha1'] or len(image) != data['game']['rom_size']:
+        raise ValueError('The cartridge does not match this title edition')
+    import ndspy.rom
+    rom = ndspy.rom.NintendoDSRom(image)
+    build = Path(build).resolve(); inputs = build / 'inputs'; inputs.mkdir(parents=True, exist_ok=True)
+    arm9, arm7 = arm_images(rom)
+    pool = {'arm9': arm9, 'arm7': arm7, 'rom': image}
+    overlays = inputs / 'overlays'; overlays.mkdir(exist_ok=True)
+    for number, overlay in sorted(rom.loadArm9Overlays().items()):
+        binary, _ = extract_overlay(number, overlay, overlays)
+        pool[f'overlay:{number}'] = binary
+    _, banks = bank_plan(manifest, build, profile)
+    for bank in banks:
+        name = bank['name']
+        if bank['role'] == 'capture':
+            if 'recipe' in bank:
+                recipe = data['build']['images'][bank['recipe']]
+                binary = bytearray(recipe['size'])
+                for segment in recipe['segments']:
+                    source = pool[segment['source']]
+                    at, offset, size = segment['at'], segment['offset'], segment['size']
+                    if min(at, offset, size) < 0 or offset + size > len(source) or at + size > len(binary):
+                        raise ValueError(f'Invalid source slice in {name}')
+                    binary[at:at+size] = source[offset:offset+size]
+                binary = bytes(binary)
+        else:
+            binary = pool[bank['image']]
+        (inputs / f'{name}.bin').write_bytes(binary)
+        if 'config' in bank:
+            config = relative(path.parent, bank['config'])
+            spec = tomllib.loads(config.read_text(encoding='utf-8-sig'))
+            if spec.get('identity', {}).get('sha1') != hashlib.sha1(binary).hexdigest():
+                raise ValueError(f'Original-image recipe identity mismatch for {name}')
+        else:
+            coverage = []
+            for seed in bank.get('coverage', []):
+                source = json.loads(relative(path.parent, seed['file']).read_text(encoding='utf-8'))
+                if source.get('game_sha1', digest) != digest:
+                    raise ValueError(f'Coverage identity mismatch for {name}')
+                coverage += source.get('entry_points', {})[seed['key']]
+            cpu = bank['cpu']; base = bank.get('load_address', int(rom.arm9RamAddress if cpu == 'arm9' else rom.arm7RamAddress))
+            entry = bank.get('entry_pc', int(rom.arm9EntryAddress if cpu == 'arm9' else rom.arm7EntryAddress))
+            if bank['role'] == 'alias':
+                if not coverage: raise ValueError(f'Alias {name} has no observed roots')
+                entry = min(int(str(e['addr']), 0) for e in coverage)
+            config = inputs / f'{name}.toml'
+            write_seed_config(config, name=f"{data['game']['name']} {cpu}", program_id=name,
+                              load_address=base, entry_pc=entry, binary=binary, coverage_entries=coverage)
+            text = config.read_text(encoding='utf-8')
+            text = text.replace('[program]\n', f'[program]\ncpu = "{cpu}"\nisa = "{"armv5te" if cpu == "arm9" else "armv4t"}"\n', 1)
+            if bank['role'] == 'alias': text = text.replace('kind = "rom_header"', 'kind = "runtime_observed"', 1)
+            config.write_text(text, encoding='utf-8')
+        bank['config_path'] = str(config)
+    (build / 'bank-plan.json').write_text(json.dumps(banks, indent=2), encoding='utf-8')
+    generated = build / 'recomp'; generated.mkdir(exist_ok=True)
+    (generated / 'registration-order.txt').write_text(''.join(b['name']+'\n' for b in banks), encoding='utf-8')
+    (build / 'prepared.stamp').write_text(digest, encoding='ascii')
+
+
+def generate_bank(build, name, recompiler):
+    build = Path(build).resolve()
+    banks = json.loads((build / 'bank-plan.json').read_text(encoding='utf-8'))
+    bank = next(b for b in banks if b['name'] == name)
+    out = build / 'recomp'
+    argv = [str(recompiler), '--config', bank['config_path'], '--bin', str(build / 'inputs' / (name+'.bin')),
+            '--out', '.', '--bank', name, '--shards', str(bank['shards']), '--stable-address-shards',
+            '--max-function-bytes', '512', '--validate-live-bytes']
+    if bank['role'] in {'main', 'alias'}: argv.append('--coalesce-fallthroughs')
+    if bank['role'] == 'capture': argv.append('--prune-preceding-owned')
+    for preceding in bank['preceding']:
+        argv += ['--preceding-dispatch', preceding+'_dispatch.c']
+    subprocess.run(argv, cwd=out, check=True)
+    (out / (name+'.stamp')).write_text('generated\n', encoding='ascii')
+
+
+def cmake_plan(manifest, build, profile, python, driver, rom, output):
+    manifest = Path(manifest).resolve(); build = Path(build).resolve()
+    _, banks = bank_plan(manifest, build, profile)
+    def q(value): return '"'+str(value).replace('\\','/').replace('"','\\"')+'"'
+    common = [python, '-B', driver, '--title', manifest, '--build-dir', build, '--profile', profile]
+    args = ' '.join(map(q, common + ['--rom', rom, 'prepare']))
+    prepare_deps = [manifest, rom, driver, Path(__file__), Path(__file__).with_name('cartridge.py')]
+    for bank in banks:
+        prepare_deps += [relative(manifest.parent, seed['file']) for seed in bank.get('coverage', [])]
+        if 'config' in bank: prepare_deps.append(relative(manifest.parent, bank['config']))
+        if 'fixture' in bank: prepare_deps.append(relative(manifest.parent, bank['fixture']))
+    lines = [f'add_custom_command(OUTPUT {q(build/"prepared.stamp")} COMMAND {args}',
+             '  DEPENDS '+' '.join(map(q,dict.fromkeys(prepare_deps)))+' VERBATIM)',
+             f'add_custom_target(nds_prepare DEPENDS {q(build/"prepared.stamp")})']
+    stamps=[]
+    for bank in banks:
+        name=bank['name']; stamp=build/'recomp'/(name+'.stamp');stamps.append(stamp)
+        command=' '.join(map(q,common+['--bank',name,'--recompiler','$<TARGET_FILE:nds_recompile>','bank']))
+        dependencies=['nds_recompile',q(build/'prepared.stamp')]+[q(build/'recomp'/(n+'.stamp')) for n in bank['preceding']]
+        if 'config' in bank: dependencies.append(q(relative(manifest.parent,bank['config'])))
+        lines += [f'add_custom_command(OUTPUT {q(stamp)} COMMAND {command}',
+                  '  DEPENDS '+' '.join(dependencies)+' VERBATIM)']
+    lines.append('add_custom_target(nds_generate_banks DEPENDS '+' '.join(map(q,stamps))+')')
+    Path(output).write_text('\n'.join(lines)+'\n',encoding='utf-8')

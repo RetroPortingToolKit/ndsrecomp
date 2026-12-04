@@ -24,6 +24,8 @@ def main():
     p.add_argument('--workspace', type=Path, required=True)
     p.add_argument('--title', choices=['mkds', 'mph'], required=True)
     p.add_argument('--framework-root', type=Path, help='explicit isolated source worktree')
+    p.add_argument('--toolchain-bin', type=Path,
+                   help='MinGW bin directory; otherwise discover gcc.exe on PATH')
     p.add_argument('--retained', nargs='+', choices=['reference', 'cpu', 'deadline', 'lean', 'capture'],
                    help='build only the explicitly chosen combination')
     args = p.parse_args()
@@ -34,10 +36,13 @@ def main():
         p.error('generated data must use non-C: storage')
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
+    compiler = shutil.which('gcc.exe')
+    if not args.toolchain_bin and not compiler:
+        p.error('MinGW was not found; supply --toolchain-bin')
+    bins = args.toolchain_bin.resolve() if args.toolchain_bin else Path(compiler).resolve().parent
     env.update(TEMP=str(out), TMP=str(out), CCACHE_DIR=str(out / 'ccache'),
                PYTHONPYCACHEPREFIX=str(out / 'pycache'),
-               PATH='C:/msys64/mingw64/bin;' + env.get('PATH', ''))
-    bins = Path('C:/msys64/mingw64/bin')
+               PATH=str(bins) + os.pathsep + env.get('PATH', ''))
     cmake = str(bins / 'cmake.exe')
     game = args.workspace / ('mariokartdsrecomp' if args.title == 'mkds' else 'metroidprimehuntersrecomp')
     flags = dict(CMAKE_MAKE_PROGRAM=str(bins / 'ninja.exe'),
@@ -47,7 +52,7 @@ def main():
                  NDS_BOOTSTRAP_FIRMWARE='ON', NDS_SDL_BACKEND='SDL3',
                  NDS_GENERATED_DIR=str(args.workspace / 'ndsrecomp/generated'),
                  NDS_TITLE_BANK_DIR=str(game / 'generated/recomp'),
-                 NDS_RECOMP_UI_ROOT='F:/Projects/recomp-ui', NDS_BUILD_NATIVE_GL_TESTS='ON')
+                 NDS_BUILD_NATIVE_GL_TESTS='ON')
     if args.title == 'mkds':
         banks = json.loads(args.banks.read_text())['variants']
         flags.update(NDS_MKDS_IMPLEMENTATION='HLE', NDS_MKDS_HLE_GROUPS='VECTOR',

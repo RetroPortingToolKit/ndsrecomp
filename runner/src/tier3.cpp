@@ -418,16 +418,13 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
             nds_preserve_unwind_state();
             break;
         }
-        // Only RAM-resident copied code belongs to Tier 3 (main RAM, WRAM,
-        // or ARM9 ITCM); anything else is a genuine gap. The bus owns the
-        // memory map, so ask it (covers the ITCM mirror the firmware uses
-        // for its IRQ handler).
+        // The bus owns executable mappings for both CPUs. An instruction
+        // coverage miss needs neither a previous write nor a discovery flag.
         const uint32_t fetch_addr = pc & (thumb ? ~1u : ~3u);
         const uint32_t fetch_size = thumb ? 2u : 4u;
-        if (!bus_range_has_write_provenance(fetch_addr, fetch_size) &&
-            !(g_discover_static_misses && static_bios_pc(pc & ~1u))) {
-            // Hand the invalid/static target back to the scheduler so the
-            // normal dispatcher can resolve it or report a real miss. Never
+        if (!bus_range_is_executable(fetch_addr, fetch_size)) {
+            // Hand the invalid target back to the scheduler so the normal
+            // dispatcher can report the real mapping fault. Never
             // return normally into the stale host frame that entered Tier 3.
             nds_preserve_unwind_state();
             break;
@@ -571,8 +568,8 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
         }
 
         // Discovery-only: every previously uncovered immutable-ROM branch is
-        // a candidate static entry. Log it, but never auto-promote it; normal
-        // execution remains fatal until the target is validated and folded.
+        // a candidate static entry. Log it, but never auto-promote it; the
+        // counted instruction floor remains available without discovery.
         if (g_discover_static_misses && r == Interpreter::Result::Branched &&
             static_bios_pc(ic.R[15] & ~1u) &&
             !nds_has_bank(ic.R[15] & ~1u, ic.cpsr.t ? 1 : 0)) {

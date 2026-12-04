@@ -7,6 +7,54 @@
 #include "gpu2d.h"
 #include "gpu3d.h"
 #include "scheduler.h"
+#include "runtime_arm.h"
+#include "tier3.h"
+
+namespace {
+struct InstructionShare {
+    uint64_t native = 0;
+    uint64_t interpreted = 0;
+    uint64_t thumb_pairs = 0;
+};
+InstructionShare instruction_share[2];
+}
+
+NdsInstructionCountScope::NdsInstructionCountScope(int cpu)
+    : cpu_(cpu & 1), total_(g_insn_count[cpu_]),
+      interpreted_(tier3_stats().instructions[cpu_]),
+      pairs_(instruction_share[cpu_].thumb_pairs) {}
+
+NdsInstructionCountScope::~NdsInstructionCountScope() {
+    // Reset/load happens between scheduler slices. Difference each execution
+    // interval, rather than subtracting counters at process exit: those guest
+    // ordinals can legitimately jump backwards when restoring a snapshot.
+    const uint64_t total = g_insn_count[cpu_] - total_;
+    const uint64_t interpreted = tier3_stats().instructions[cpu_] - interpreted_;
+    auto& share = instruction_share[cpu_];
+    share.native += total - interpreted + share.thumb_pairs - pairs_;
+    share.interpreted += interpreted;
+}
+
+void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs) {
+    instruction_share[cpu & 1].thumb_pairs += pairs;
+}
+
+void nds_instruction_share_report() {
+    for (int cpu = 0; cpu < 2; ++cpu) {
+        const auto& s = instruction_share[cpu];
+        std::fprintf(stderr, "[native-share] ARM%d native=%llu interpreted=%llu ",
+                     cpu == 0 ? 9 : 7,
+                     static_cast<unsigned long long>(s.native),
+                     static_cast<unsigned long long>(s.interpreted));
+        if (s.native || s.interpreted)
+            std::fprintf(stderr, "native=%.2f%% (guest instructions)\n",
+                         100.0 * static_cast<double>(s.native) /
+                         (static_cast<double>(s.native) +
+                          static_cast<double>(s.interpreted)));
+        else
+            std::fprintf(stderr, "native=n/a (no guest instructions)\n");
+    }
+}
 
 void nds_profile_report(std::FILE* out) {
     for (int cpu = 0; cpu < 2; ++cpu) {

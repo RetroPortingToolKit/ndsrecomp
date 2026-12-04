@@ -19,3 +19,6 @@
 [submodule "third_party/recomp-ui"]
 	path = third_party/recomp-ui
 	url = https://github.com/RetroPortingToolKit/recomp-ui.git
+[submodule "external/recomp-mod-core"]
+	path = external/recomp-mod-core
+	url = https://github.com/mstan/recomp-mod-core.git
