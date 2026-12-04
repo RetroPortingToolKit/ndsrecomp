@@ -814,6 +814,17 @@ int mod_feature_get(void* context, int index,
         copy_text(output->id,info.feature_id);copy_text(output->package_id,info.package_id);
         copy_text(output->package_name,info.package_id);copy_text(output->name,info.name);
         copy_text(output->description,info.description);copy_text(output->group,"Installed mods");
+#if defined(RMOD_CATALOG_QUERY_API)
+        rmod_feature_details details{};
+        if(rmod_feature_details_get(state->catalog,info.package_id,info.feature_id,&details)) {
+            copy_text(output->package_name,details.package_name);
+            copy_text(output->package_version,details.package_version);
+            copy_text(output->author,details.author);copy_text(output->group,details.group);
+            output->option_count=static_cast<int>(details.option_count);
+            output->channel=!std::strcmp(details.channel,"developer")?RECOMP_MOD_CHANNEL_DEVELOPER:
+                !std::strcmp(details.channel,"experimental")?RECOMP_MOD_CHANNEL_EXPERIMENTAL:RECOMP_MOD_CHANNEL_STABLE;
+        }
+#endif
         output->enabled=info.enabled;return 1;
     }
     index = visible_features()[index];
@@ -1373,6 +1384,52 @@ int mod_enable_with_catalog(void* context,const char* package,const char* featur
     return ok;
 }
 
+#if defined(RMOD_CATALOG_QUERY_API)
+int catalog_option_get(void* context,const char* p,const char* f,int index,RecompLauncherCModOption* out) {
+    if(mod_feature_option_get(context,p,f,index,out))return 1;
+    if(!context||!out||index<0)return 0;
+    rmod_option_info o{};auto& state=*static_cast<ModState*>(context);
+    if(!rmod_option_at(state.catalog,p,f,static_cast<size_t>(index),&o))return 0;
+    std::memset(out,0,sizeof(*out));copy_text(out->id,o.id);copy_text(out->label,o.label);
+    copy_text(out->description,o.description);copy_text(out->group,o.group);
+    copy_text(out->value,o.value);copy_text(out->default_value,o.default_value);
+    out->type=o.type==RMOD_OPTION_BOOLEAN?RECOMP_MOD_OPTION_BOOLEAN:
+        o.type==RMOD_OPTION_CHOICE?RECOMP_MOD_OPTION_CHOICE:RECOMP_MOD_OPTION_INTEGER;
+    out->min_value=o.min_value;out->max_value=o.max_value;out->step=o.step;
+    out->choice_count=static_cast<int>(o.choice_count);return 1;
+}
+int catalog_choice_get(void* context,const char* p,const char* f,const char* option,int index,RecompLauncherCModChoice* out) {
+    if(mod_feature_choice_get(context,p,f,option,index,out))return 1;
+    if(!context||!out||index<0)return 0;
+    rmod_choice_info c{};auto& state=*static_cast<ModState*>(context);
+    if(!rmod_choice_at(state.catalog,p,f,option,static_cast<size_t>(index),&c))return 0;
+    std::memset(out,0,sizeof(*out));copy_text(out->value,c.value);copy_text(out->label,c.label);return 1;
+}
+int catalog_set_option(void* context,const char* p,const char* f,const char* option,const char* value) {
+    if(mod_feature_set_option(context,p,f,option,value))return 1;
+    auto& state=*static_cast<ModState*>(context);
+    const int ok=rmod_option_set(state.catalog,p,f,option,value);
+    if(!ok)state.last_error=rmod_error(state.catalog);return ok;
+}
+int catalog_resource_count(void* context,const char* p,const char* f) {
+    rmod_feature_details d{};auto& state=*static_cast<ModState*>(context);
+    return rmod_feature_details_get(state.catalog,p,f,&d)?static_cast<int>(d.resource_count):0;
+}
+int catalog_resource_get(void* context,const char* p,const char* f,int index,RecompLauncherCModResource* out) {
+    if(!context||!out||index<0)return 0;
+    rmod_resource_info r{};auto& state=*static_cast<ModState*>(context);
+    if(!rmod_resource_at(state.catalog,p,f,static_cast<size_t>(index),&r))return 0;
+    std::memset(out,0,sizeof(*out));copy_text(out->id,r.id);copy_text(out->label,r.label);
+    copy_text(out->description,r.description);copy_text(out->format,r.format);
+    copy_text(out->path,r.selected_path);copy_text(out->file_patterns,r.file_patterns);
+    copy_text(out->file_description,r.file_description);out->required=r.required;return 1;
+}
+int catalog_resource_set(void* context,const char* p,const char* f,const char* id,const char* path) {
+    auto& state=*static_cast<ModState*>(context);const int ok=rmod_resource_set(state.catalog,p,f,id,path);
+    if(!ok)state.last_error=rmod_error(state.catalog);return ok;
+}
+#endif
+
 const char* mod_last_error(void* context) {
     return context ? static_cast<ModState*>(context)->last_error.c_str() : "";
 }
@@ -1390,6 +1447,11 @@ RecompLauncherCModProvider make_mod_provider(ModState* state) {
     provider.feature_choice_get = mod_feature_choice_get;
     provider.feature_enable = mod_enable_with_catalog;
     provider.feature_set_option = mod_feature_set_option;
+#if defined(RMOD_CATALOG_QUERY_API)
+    provider.feature_option_get=catalog_option_get;provider.feature_choice_get=catalog_choice_get;
+    provider.feature_set_option=catalog_set_option;provider.feature_resource_count=catalog_resource_count;
+    provider.feature_resource_get=catalog_resource_get;provider.feature_resource_set_path=catalog_resource_set;
+#endif
     provider.archive_extension = ".ndsmod";
     provider.archive_description = "Nintendo DS mod package";
     return provider;
