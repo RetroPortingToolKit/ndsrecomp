@@ -29,7 +29,7 @@ def relative(root, value):
     return path
 
 
-def launcher_header(manifest, output):
+def launcher_header(manifest, output, profile='quick'):
     path, data = load(manifest)
     game, display, ui = data['game'], data.get('display', {}), data.get('launcher', {})
     adaptive = display.get('adaptive_capability', 'none')
@@ -39,7 +39,7 @@ def launcher_header(manifest, output):
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
                    ROM_NAME=game['rom'], ROM_SHA1=game['sha1'],
-                   RENDERER=ui.get('renderer', 'compute'), ADAPTIVE=adaptive, WADAPTIVE=adaptive,
+                   RENDERER='soft' if profile=='lle' else ui.get('renderer', 'compute'), ADAPTIVE=adaptive, WADAPTIVE=adaptive,
                    CONTROLS_NAME=ui.get('controls_name','Camera controls'),
                    CONTROLS_AUTHOR=ui.get('controls_author','ndsrecomp'),
                    CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
@@ -53,6 +53,7 @@ def launcher_header(manifest, output):
                   TEXTURE_UPSCALE=ui.get('texture_upscale', 1),
                   ANTIALIASING=ui.get('antialiasing', 0))
     values['NATIVE_HOST'] = False  # Execution defaults belong to the runner build.
+    values['LLE'] = profile=='lle'
     values['NATIVE_GL'] = data.get('build',{}).get('renderer','COMPUTE') == 'OPENGL'
     lines = ['// Generated from title data; do not commit.', '#pragma once']
     for key, value in strings.items():

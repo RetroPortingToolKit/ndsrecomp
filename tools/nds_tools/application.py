@@ -24,8 +24,12 @@ def default_source(repo):
     repo=Path(repo)
     if subprocess.check_output(['git','-C',str(repo),'status','--porcelain'],text=True).strip():
         raise ValueError(f'Release source is not committed: {repo.name}')
-    remote=subprocess.check_output(['git','-C',str(repo),'symbolic-ref','refs/remotes/origin/HEAD'],text=True).strip()
-    branch=remote.rsplit('/',1)[-1]
+    remote=subprocess.check_output(['git','-C',str(repo),'ls-remote','--symref','origin','HEAD'],text=True)
+    refs=[line.split()[1] for line in remote.splitlines() if line.startswith('ref: ')]
+    if len(refs)!=1 or not refs[0].startswith('refs/heads/'):raise ValueError('Cannot resolve remote default branch')
+    branch=refs[0].removeprefix('refs/heads/')
+    current=subprocess.check_output(['git','-C',str(repo),'branch','--show-current'],text=True).strip()
+    if current and current!=branch:raise ValueError(f'Release checkout must use {branch}: {repo.name}')
     subprocess.run(['git','-C',str(repo),'fetch','origin',branch],check=True)
     subprocess.run(['git','-C',str(repo),'merge-base','--is-ancestor','HEAD','FETCH_HEAD'],check=True)
 
@@ -72,6 +76,13 @@ def stage(engine, args):
         if not dependency.is_dir():continue
         for name in ('LICENSE','LICENSE.txt','LICENSE-SCOPE.md','UPSTREAM.md'):
             if (dependency/name).is_file():copy(dependency/name,destination/'licenses'/dependency.name/name)
+    for name in ('gcc-libs','SDL3','libiconv','libwinpthread'):
+        notices=compiler.parent/'share/licenses'/name
+        if notices.is_dir():
+            for notice in notices.rglob('*'):
+                if notice.is_file():copy(notice,destination/'licenses'/name/notice.relative_to(notices))
+    for source in (engine/'external/dynarmic/externals').glob('*/LICENSE*'):
+        if source.is_file():copy(source,destination/'licenses/dynarmic-externals'/source.parent.name/source.name)
     # Title-specific component credits/notices are data, never a private packager.
     for source in data.get('package',{}).get('notices',[]):
         path=title.relative(manifest.parent,source);copy(path,destination/'licenses'/path.name)
@@ -99,6 +110,11 @@ def package(engine,args):
         raise ValueError('Release runner must be optimized with diagnostic rings/listener disabled')
     identity=json.loads((build/'build-identity.json').read_text())
     if identity['profile']!='release':raise ValueError('Quick artifacts cannot be packaged as a release')
+    for repo,key in [(engine,'engine'),(manifest.parent,'title')]:
+        head=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
+        if identity[key]!=head:raise ValueError(f'Release artifact source changed: {key}')
+    pinned=subprocess.check_output(['git','-C',str(manifest.parent),'ls-tree','HEAD','ndsrecomp'],text=True).split()
+    if len(pinned)<3 or pinned[2]!=identity['engine']:raise ValueError('Title must pin the built engine source commit')
     destination=stage(engine,args)
     # The existing archive validator checks names/private payload and DLL closure.
     return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe',embedded_python=True)

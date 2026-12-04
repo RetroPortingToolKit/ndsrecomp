@@ -193,11 +193,18 @@ struct RendererChoice {
     const char* label;
 };
 
+#if NDS_TITLE_LLE
 constexpr std::array<RendererChoice, 3> kRendererChoices{{
     {"auto", "Auto"},
     {"compute", "OpenGL"},
     {"soft", "Software"},
 }};
+#else
+constexpr std::array<RendererChoice, 2> kRendererChoices{{
+    {"auto", "Auto"},
+    {"compute", "OpenGL"},
+}};
+#endif
 
 constexpr const char* kDefaultRendererType = NDS_TITLE_RENDERER;
 
@@ -2176,11 +2183,8 @@ int main(int argc, char** argv) {
         NDS_TITLE_ROM_SHA1,
     };
 
-    static const char* const renderer_labels[] = {
-        "Auto",
-        "OpenGL",
-        "Software",
-    };
+    std::vector<const char*> renderer_labels;
+    for(const auto& choice:kRendererChoices)renderer_labels.push_back(choice.label);
     const std::filesystem::path exe = std::filesystem::weakly_canonical(
         std::filesystem::absolute(argv[0])).parent_path();
 
@@ -2252,7 +2256,7 @@ int main(int argc, char** argv) {
     game.num_known_sha1 = std::size(sha1);
     game.widescreen_supported = 0;
     game.has_renderer = 1;
-    game.renderer_labels = renderer_labels;
+    game.renderer_labels = renderer_labels.data();
     game.num_renderers = std::size(renderer_labels);
     game.lock_device = 0;
     game.hide_rebind = 0;

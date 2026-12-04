@@ -105,7 +105,7 @@ def main():
     p.add_argument('command',choices=['plan','prepare','bank','header','build','stage','package'])
     args=p.parse_args()
     if args.build_dir.resolve().drive.upper()=='C:': p.error('Choose a non-system build drive')
-    if args.command in {'plan','prepare','build'} and not args.rom: p.error('An original cartridge is required')
+    if args.command in {'plan','prepare','build','package'} and not args.rom: p.error('An original cartridge is required')
     if args.jobs<1: p.error('--jobs must be positive')
     if args.command in {'stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
     if args.command=='package' and (args.profile!='release' or not args.archive):p.error('Packaging needs --profile release and --archive')
@@ -119,12 +119,19 @@ def main():
         os.environ[name]=str(destination)
     if Path(os.environ.get('LOCALAPPDATA','C:/')).drive.upper()=='C:':
         destination=out/'local';destination.mkdir(exist_ok=True);os.environ['LOCALAPPDATA']=str(destination)
-    if args.command=='header': title.launcher_header(args.title,args.build_dir/'nds_title_data.h')
+    if args.command=='header': title.launcher_header(args.title,args.build_dir/'nds_title_data.h',args.profile)
     elif args.command=='prepare': title.prepare(args.title,args.rom,args.build_dir,args.profile)
     elif args.command=='bank': title.generate_bank(args.build_dir,args.bank,args.recompiler)
     elif args.command=='plan': title.cmake_plan(args.title,args.build_dir,args.profile,sys.executable,Path(__file__).resolve(),args.rom,args.plan_file)
     elif args.command=='stage': print(application.stage(ENGINE,args))
-    elif args.command=='package': print(application.package(ENGINE,args))
+    elif args.command=='package':
+        manifest,_=title.load(args.title)
+        application.default_source(ENGINE);application.default_source(manifest.parent)
+        identity=args.build_dir/'build-identity.json'
+        if identity.is_file() and json.loads(identity.read_text())['profile']!='release':
+            raise ValueError('Choose a release build tree; the packager refuses quick artifacts')
+        build(args)
+        print(application.package(ENGINE,args))
     else: build(args)
 
 
