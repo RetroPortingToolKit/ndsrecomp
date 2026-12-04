@@ -69,6 +69,8 @@ def stage(engine, args):
     for source,name in [(build/'app/nds-recomp.exe','nds-recomp.exe'),(build/'runner/nds_runner.exe','nds_runner.exe'),
                         (manifest,'game.toml'),(engine/'LICENSE','LICENSE'),(engine/'LICENSE-MIT','LICENSE-MIT'),
                         (engine/'LICENSE-GPL','LICENSE-GPL')]:copy(source,destination/name)
+    # recomp-ui stages its selected console artwork and fonts beside the app.
+    shutil.copytree(build/'app/assets',destination/'assets',dirs_exist_ok=True)
     for name,source in release.runtime_dll_files(compiler,['SDL3']).items():copy(source,destination/name)
     boost_notice=build/'dependencies/boost_1_85_0/LICENSE_1_0.txt'
     if boost_notice.is_file():copy(boost_notice,destination/'licenses/Boost.txt')
