@@ -1851,8 +1851,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"refusing to start whole asset services for this image\n");return 1;
     }
 #endif
+    std::string mod_identity;
+    constexpr char mod_hex[]="0123456789abcdef";
+    for(size_t i=0;i<32;++i) {
+        const uint8_t byte=nds_mods_identity()[i];
+        mod_identity+=mod_hex[byte>>4];mod_identity+=mod_hex[byte&15];
+    }
     const std::string execution_build_id = std::string(NDS_RUNNER_BUILD_ID) +
-        "-" + nds_execution_model_identity();
+        "-" + nds_execution_model_identity()+"-mods-"+mod_identity;
     std::fprintf(stderr, "[execution] %s\n", nds_execution_model_identity());
     std::string save_path;
     if (!rom.empty() && !save_disabled) {
