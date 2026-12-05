@@ -163,6 +163,7 @@ public:
     uint64_t capacity_clears=0;
     bool requested_cache_invalidation=false;
     uint64_t compile_bearing_run_ns=0;
+    uint64_t sampled_run_ns=0,run_samples=0;
     std::chrono::steady_clock::time_point compile_start{};
     struct WriteCause {uint32_t writer,pc,page,changed;};
     std::array<WriteCause,256> write_causes{};
@@ -651,7 +652,7 @@ void nds_arm9_native_counters(NdsNativeCounters (&out)[2]) {
     for(unsigned i=0;i<2;++i) {
         const auto& n=natives[i];
         out[i]=n?NdsNativeCounters{n->compiled_blocks,n->invalidations+n->capacity_clears,n->range_invalidations,
-            n->entries,n->floors,n->compile_bearing_run_ns}:NdsNativeCounters{};
+            n->entries,n->floors,n->compile_bearing_run_ns,n->sampled_run_ns,n->run_samples}:NdsNativeCounters{};
     }
 }
 bool nds_arm9_native_run() {
@@ -711,7 +712,17 @@ bool nds_arm9_native_run() {
     const uint64_t cache_epoch=n.jit->CodeCacheGeneration();
     const uint64_t requested_on_entry=n.requested_cache_invalidation?1:0;
     n.requested_cache_invalidation=false;
+    // Sample the actual executor separately from scheduler/register bookkeeping.
+    // Compile-bearing samples are excluded; this answers the sound-port size gate.
+    const bool sample_run=(n.entries&63u)==0;
+    const auto run_start=sample_run?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
+    const uint64_t blocks_before=n.compiled_blocks;
     {Native::Running running(n);n.jit->Run();}
+    if(sample_run&&n.compiled_blocks==blocks_before) {
+        n.sampled_run_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-run_start).count());
+        ++n.run_samples;
+    }
     const uint64_t requested_on_exit=n.requested_cache_invalidation?1:0;
     n.requested_cache_invalidation=false;
     const uint64_t cache_changes=n.jit->CodeCacheGeneration()-cache_epoch;

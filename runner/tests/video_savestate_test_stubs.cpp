@@ -4,6 +4,8 @@
 #include "net/net_ring.h"
 
 extern "C" unsigned long long g_runtime_cycles = 0;
+// There is no executable CPU/cache in this video-only fixture.
+extern "C" void runtime_note_code_write() {}
 
 uint16_t nds_powercontrol9() { return 0xFFFFu; }
 // Observer timeline for the always-on palette/2D register change rings.

@@ -124,7 +124,15 @@ int main() {
             }
         }
         if(!equal)throw std::runtime_error("native texture-coordinate generation mismatch");
-        std::puts("native triangle raster ABI, collapsed projection and texgen passed");
+        nds_native_3d_latch_registers(n);
+        if(!nds_native_3d_registers_unchanged(n))throw std::runtime_error("latched raster registers differ");
+        n.ClearAttr1^=1;
+        if(nds_native_3d_registers_unchanged(n))throw std::runtime_error("clear change reused an old image");
+        nds_native_3d_latch_registers(n);n.ToonTable[17]^=1;
+        if(nds_native_3d_registers_unchanged(n))throw std::runtime_error("toon change reused an old image");
+        nds_native_3d_latch_registers(n);n.FogDensityTable[13]^=1;
+        if(nds_native_3d_registers_unchanged(n))throw std::runtime_error("fog change reused an old image");
+        std::puts("native triangle raster ABI, collapsed projection, texgen and render-input changes passed");
         return 0;
     }catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}
 }

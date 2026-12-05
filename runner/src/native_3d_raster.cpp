@@ -4,6 +4,16 @@
 #include <algorithm>
 #include <bit>
 #include <climits>
+#include <cstring>
+
+bool nds_native_3d_registers_unchanged(const melonDS::GPU3D& g) {
+    return g.RenderDispCnt == g.DispCnt && g.RenderAlphaRef == g.AlphaRef &&
+        g.RenderClearAttr1 == g.ClearAttr1 && g.RenderClearAttr2 == g.ClearAttr2 &&
+        g.RenderFogColor == g.FogColor && g.RenderFogOffset == (g.FogOffset << 9) &&
+        std::memcmp(g.RenderEdgeTable,g.EdgeTable,sizeof g.EdgeTable)==0 &&
+        std::memcmp(g.RenderToonTable,g.ToonTable,sizeof g.ToonTable)==0 &&
+        std::memcmp(g.RenderFogDensityTable+1,g.FogDensityTable,32)==0;
+}
 
 void nds_native_3d_latch_registers(melonDS::GPU3D& g) {
     g.RenderDispCnt = g.DispCnt;

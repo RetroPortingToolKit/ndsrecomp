@@ -9,6 +9,7 @@ enum NdsHeadroomStage {NDS_HEADROOM_OTHER,NDS_HEADROOM_NEXT_EVENT,NDS_HEADROOM_A
 uint64_t nds_headroom_clock();
 void nds_headroom_stage(NdsHeadroomStage stage);
 void nds_headroom_round();
+void nds_headroom_round_end();
 void nds_headroom_field(uint64_t field,double wall_ms,double emu_ms,double present_ms,double work_ms);
 std::string nds_headroom_json(bool records=false);
 void nds_headroom_report();
@@ -27,4 +28,5 @@ struct NdsHeadroomScope {
 
 struct NdsHeadroomRound {
     NdsHeadroomRound(){nds_headroom_round();nds_headroom_stage(NDS_HEADROOM_NEXT_EVENT);}
+    ~NdsHeadroomRound(){nds_headroom_round_end();}
 };

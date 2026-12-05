@@ -42,6 +42,9 @@ std::array<Record,capacity> stalls{};
 uint64_t fields=0,stall_count=0,stall_dropped=0,rounds=0,last_rounds=0;
 std::array<uint64_t,NDS_HEADROOM_STAGE_COUNT> totals{},previous{};
 uint64_t phase_start=0;
+constexpr unsigned stage_sample_period=16;
+bool sample_phase=false;
+uint64_t field_record_ticks=0,detail_calls=0;
 NdsHeadroomStage phase=NDS_HEADROOM_OTHER;
 NdsNativeCounters last_native[2]{};
 Clock::time_point calibration_wall=Clock::now();
@@ -62,13 +65,15 @@ std::string record_json(const Record& r) {
     for(unsigned i=0;i<NDS_HEADROOM_STAGE_COUNT;++i)out+=",\""+std::string(names[i])+"_ms\":"+std::to_string(r.stages[i]);
     out+=",\"switches\":"+std::to_string(r.switches)+",\"spu_ms\":"+std::to_string(r.details[NDS_HEADROOM_SPU])+
         ",\"spu_samples\":"+std::to_string(r.units[NDS_HEADROOM_SPU])+
-        ",\"frame_3d_kick_ms\":"+std::to_string(r.details[NDS_HEADROOM_3D_KICK]);
+        ",\"frame_3d_kick_ms\":"+std::to_string(r.details[NDS_HEADROOM_3D_KICK])+
+        ",\"new_3d_pictures\":"+std::to_string(r.units[NDS_HEADROOM_3D_KICK]);
     out+=",\"native\":[";
     for(unsigned i=0;i<2;++i) {
         const auto& n=r.native[i];if(i)out+=",";
         out+="{\"compiled_blocks\":"+std::to_string(n.compiled)+",\"full_clears\":"+std::to_string(n.clears)+
             ",\"range_invalidations\":"+std::to_string(n.ranges)+",\"entries\":"+std::to_string(n.entries)+
-            ",\"reference_stops\":"+std::to_string(n.floors)+",\"compile_bearing_run_ms\":"+std::to_string(n.compile_ns/1e6)+"}";
+            ",\"reference_stops\":"+std::to_string(n.floors)+",\"compile_bearing_run_ms\":"+std::to_string(n.compile_ns/1e6)+
+            ",\"sampled_executor_ns\":"+std::to_string(n.sampled_run_ns)+",\"executor_samples\":"+std::to_string(n.run_samples)+"}";
     }
     return out+"]}";
 }
@@ -80,33 +85,43 @@ uint64_t nds_headroom_clock() {
     return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
 }
 void nds_headroom_stage(NdsHeadroomStage next) {
+    if(!sample_phase)return;
     const uint64_t now=nds_headroom_clock();
-    if(phase_start)totals[phase]+=now-phase_start;
+    if(phase_start)totals[phase]+=(now-phase_start)*stage_sample_period;
     phase_start=now;phase=next;
 }
-void nds_headroom_round(){++rounds;}
+void nds_headroom_round(){sample_phase=(++rounds%stage_sample_period)==1;}
+void nds_headroom_round_end(){
+    if(sample_phase)nds_headroom_stage(NDS_HEADROOM_OTHER);
+    phase_start=0;sample_phase=false;
+}
 void nds_headroom_calibrate() {
     // Bounded startup measurement of the actual timestamp/accounting calls.
     // No game timing leg, worker, sleep or external sampler is needed.
     constexpr unsigned iterations=8192;
     const auto start=Clock::now();const auto ticks=nds_headroom_clock();
     for(unsigned i=0;i<iterations;++i) {
+        nds_headroom_round();
         nds_headroom_stage(NDS_HEADROOM_NEXT_EVENT);nds_headroom_stage(NDS_HEADROOM_ARM9);
         nds_headroom_stage(NDS_HEADROOM_ARM7);nds_headroom_stage(NDS_HEADROOM_DEVICES);
+        nds_headroom_round_end();
     }
     const auto end_ticks=nds_headroom_clock();const auto end=Clock::now();
     const double ns=std::chrono::duration<double,std::nano>(end-start).count();
-    boundary_cost_ns=ns/(iterations*4);
+    boundary_cost_ns=ns/iterations;
     if(use_tsc&&ns>0)ticks_per_ms=double(end_ticks-ticks)*1e6/ns;
     totals.fill(0);previous.fill(0);phase_start=0;phase=NDS_HEADROOM_OTHER;
+    rounds=last_rounds=0;sample_phase=false;
     calibration_wall=end;calibration_ticks=end_ticks;
 }
 void nds_headroom_switch(){++switches;}
 void nds_headroom_native_provider(void (*provider)(NdsNativeCounters (&)[2])){native_provider=provider;}
 void nds_headroom_detail(NdsHeadroomDetail detail,uint64_t begin,uint64_t units) {
+    ++detail_calls;
     detail_ticks[detail]+=nds_headroom_clock()-begin;detail_units[detail]+=units;
 }
 void nds_headroom_field(uint64_t field,double wall,double emu,double present,double work) {
+    const uint64_t record_start=nds_headroom_clock();
     nds_headroom_stage(NDS_HEADROOM_OTHER);
     const auto now=Clock::now();const uint64_t ticks=nds_headroom_clock();
     if(!calibration_ticks){calibration_ticks=ticks;calibration_wall=now;}
@@ -140,12 +155,16 @@ void nds_headroom_field(uint64_t field,double wall,double emu,double present,dou
     keep_next=stalled;
     ring[fields++%capacity]=r;
     sums.wall+=wall;sums.emu+=emu;sums.present+=present;sums.work+=work;sums.rounds+=r.rounds;
+    field_record_ticks+=nds_headroom_clock()-record_start;
 }
 std::string nds_headroom_json(bool records) {
     std::string out="{\"clock\":\""+std::string(use_tsc?"invariant-tsc":"steady-clock")+"\",\"cpu_order\":[\"arm9\",\"arm7\"],\"fields\":"+std::to_string(fields)+
         ",\"ticks_per_ms\":"+std::to_string(ticks_per_ms)+",\"totals\":"+record_json(sums)+
-        ",\"measured_boundary_cost_ns\":"+std::to_string(boundary_cost_ns)+
-        ",\"estimated_timing_cost_ms\":"+std::to_string(boundary_cost_ns*(rounds*4+fields*5+sums.units[NDS_HEADROOM_SPU]*2)/1e6)+
+        ",\"stage_sample_period\":"+std::to_string(stage_sample_period)+
+        ",\"measured_round_recorder_cost_ns\":"+std::to_string(boundary_cost_ns)+
+        ",\"measured_field_record_ms\":"+std::to_string(ticks_per_ms?field_record_ticks/ticks_per_ms:0)+
+        ",\"estimated_phase_timing_cost_ms\":"+std::to_string(boundary_cost_ns*rounds/1e6)+
+        ",\"detail_clock_pairs\":"+std::to_string(detail_calls)+
         ",\"stall_records\":"+std::to_string(stall_count)+",\"stall_records_dropped\":"+std::to_string(stall_dropped);
     if(records) {
         out+=",\"records\":[";
