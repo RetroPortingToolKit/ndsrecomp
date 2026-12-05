@@ -16,6 +16,19 @@ Original images are opened for reading only. The player chooses the cartridge
 once in the launcher; extraction and caches are automatic. Normal cartridge
 startup uses the engine's FreeBIOS and generated console identity.
 
+Native ARM9/ARM7 execution, control and observation services are shared HLE
+defaults. A title declares the existing image-specific whole services under
+`[services]` (`offline_arm7` and `whole_assets`); unsupported services stay out
+of that title's build. These declarations do not switch the CPU back to LLE.
+The direct accelerated presenters do not offer frame interpolation.
+
+Use `--cache-dir` or `NDS_CACHE_DIR` for one non-system engine cache across
+titles. Explicit non-system `CCACHE_DIR` and `SCCACHE_DIR` settings are honored.
+An optional launcher `legacy_settings` path imports old beside-application
+preferences only when the shared settings file is absent; `save_path` retains
+an existing title's battery-save destination. Both are repository-relative
+data, and existing settings and save contents are never overwritten on import.
+
 `quick` is the default development profile. `release` selects optimization and
 compiles diagnostic rings and the listener out. `lle` is a deliberate reference
 build; `qa-stop-on-miss` is a development coverage stop. A player build always

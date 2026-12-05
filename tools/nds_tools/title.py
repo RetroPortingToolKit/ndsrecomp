@@ -38,6 +38,7 @@ def launcher_header(manifest, output, profile='quick'):
     strings = dict(NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
+                   LEGACY_SETTINGS=ui.get('legacy_settings',''), SAVE_PATH=ui.get('save_path',''),
                    ROM_NAME=game['rom'], ROM_SHA1=game['sha1'],
                    RENDERER='soft' if profile=='lle' else ui.get('renderer', 'compute'), ADAPTIVE=adaptive, WADAPTIVE=adaptive,
                    CONTROLS_NAME=ui.get('controls_name','Camera controls'),
@@ -45,7 +46,10 @@ def launcher_header(manifest, output, profile='quick'):
                    CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
     values = dict(WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
                   HD_RENDERING=ui.get('hd_rendering', False),
-                  FRAME_INTERPOLATION=ui.get('frame_interpolation', False),
+                  # Both accelerated presenters own the upper-screen swap;
+                  # neither currently exposes a blendable output texture.
+                  FRAME_INTERPOLATION=ui.get('frame_interpolation', False) and
+                      data.get('build',{}).get('renderer','COMPUTE') not in {'COMPUTE','OPENGL'},
                   ONLINE=ui.get('online', False), PIP_SWAP=ui.get('pip_swap', True),
                   PIP_LEFT_FIRST=ui.get('pip_left_first', False),
                   SCREEN_LAYOUT=ui.get('screen_layout', 1),
@@ -53,6 +57,8 @@ def launcher_header(manifest, output, profile='quick'):
                   TEXTURE_UPSCALE=ui.get('texture_upscale', 1),
                   ANTIALIASING=ui.get('antialiasing', 0))
     values['NATIVE_HOST'] = False  # Execution defaults belong to the runner build.
+    for key in ('legacy_settings','save_path'):
+        if ui.get(key):relative(path.parent,ui[key])
     values['LLE'] = profile=='lle'
     values['NATIVE_GL'] = data.get('build',{}).get('renderer','COMPUTE') == 'OPENGL'
     lines = ['// Generated from title data; do not commit.', '#pragma once']

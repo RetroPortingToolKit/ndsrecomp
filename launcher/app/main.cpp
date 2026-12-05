@@ -542,7 +542,7 @@ void load_mod_state(ModState& state) {
             // launcher (including an explicit Off) is ignored and dropped on
             // the next save.
         } else if (key == "adaptive_widescreen") {
-            state.adaptive_widescreen = value != "false";
+            state.adaptive_widescreen = value != "false" && value != "0";
         } else if (key == "widescreen_mode") {
             if (is_widescreen_choice(value.c_str()))
                 state.widescreen_mode = value;
@@ -633,7 +633,7 @@ void load_mod_state(ModState& state) {
         } else if (key == "prime_controls") {
             state.prime_controls = value != "false";
         } else if (key == "diagnostics") {
-            state.diagnostics = value != "false";
+            state.diagnostics = value != "false" && value != "0";
         } else if (key == "renderer_type") {
             if (is_renderer_choice(value.c_str()))
                 state.renderer_type = value;
@@ -832,7 +832,16 @@ int mod_feature_get(void* context, int index,
                 !std::strcmp(details.channel,"experimental")?RECOMP_MOD_CHANNEL_EXPERIMENTAL:RECOMP_MOD_CHANNEL_STABLE;
         }
 #endif
-        output->enabled=info.enabled;return 1;
+        output->enabled=info.enabled;
+        for(size_t n=0;n<rmod_diagnostic_count(state->catalog);++n) {
+            rmod_diagnostic_info diagnostic{};
+            if(rmod_diagnostic_at(state->catalog,n,&diagnostic) &&
+               !std::strcmp(diagnostic.package_id,info.package_id) &&
+               !std::strcmp(diagnostic.feature_id,info.feature_id)) {
+                output->has_error=1;copy_text(output->status,diagnostic.message);break;
+            }
+        }
+        return 1;
     }
     index = visible_features()[index];
     const auto* state = static_cast<const ModState*>(context);
@@ -1427,13 +1436,65 @@ int catalog_resource_get(void* context,const char* p,const char* f,int index,Rec
     rmod_resource_info r{};auto& state=*static_cast<ModState*>(context);
     if(!rmod_resource_at(state.catalog,p,f,static_cast<size_t>(index),&r))return 0;
     std::memset(out,0,sizeof(*out));copy_text(out->id,r.id);copy_text(out->label,r.label);
-    copy_text(out->description,r.description);copy_text(out->format,r.format);
+    copy_text(out->description,r.description);copy_text(out->format,r.format[0]?r.format:"file");
     copy_text(out->path,r.selected_path);copy_text(out->file_patterns,r.file_patterns);
-    copy_text(out->file_description,r.file_description);out->required=r.required;return 1;
+    copy_text(out->file_description,r.file_description);out->required=r.required;
+    bool enabled=false;
+    for(size_t n=0;n<rmod_feature_count(state.catalog);++n) {
+        rmod_feature_info feature{};
+        if(rmod_feature_at(state.catalog,n,&feature) && !std::strcmp(feature.package_id,p) &&
+           !std::strcmp(feature.feature_id,f)) {enabled=feature.enabled!=0;break;}
+    }
+    out->verified=enabled && out->path[0];
+    copy_text(out->status,out->path[0]?(enabled?"Selected":"Selected; checked when enabled"):
+        (r.required?"Required: select a file":"Not selected"));
+    const std::string resource=std::string("resource:")+r.id;
+    for(size_t n=0;n<rmod_diagnostic_count(state.catalog);++n) {
+        rmod_diagnostic_info d{};
+        if(rmod_diagnostic_at(state.catalog,n,&d) && !std::strcmp(d.package_id,p) &&
+           !std::strcmp(d.feature_id,f) && resource==d.resource) {
+            out->verified=0;copy_text(out->status,d.message);break;
+        }
+    }
+    return 1;
 }
 int catalog_resource_set(void* context,const char* p,const char* f,const char* id,const char* path) {
-    auto& state=*static_cast<ModState*>(context);const int ok=rmod_resource_set(state.catalog,p,f,id,path);
+    if(!context||!p||!f)return 0;
+    auto& state=*static_cast<ModState*>(context);int enabled=0;
+    for(size_t n=0;n<rmod_feature_count(state.catalog);++n) {
+        rmod_feature_info feature{};
+        if(rmod_feature_at(state.catalog,n,&feature) && !std::strcmp(feature.package_id,p) &&
+           !std::strcmp(feature.feature_id,f)) {enabled=feature.enabled;break;}
+    }
+    // The pinned core refreshes resource diagnostics when the feature's
+    // selection is applied. Reapply its existing enabled value after a path
+    // change, with all hashing/validation owned by the shared provider.
+    const int ok=rmod_resource_set(state.catalog,p,f,id,path) && rmod_enable(state.catalog,p,f,enabled);
     if(!ok)state.last_error=rmod_error(state.catalog);return ok;
+}
+int catalog_diagnostic_count(void* context,const char* p,const char* f) {
+    if(!context||!p||!f)return 0;
+    auto& state=*static_cast<ModState*>(context);int count=0;
+    for(size_t n=0;n<rmod_diagnostic_count(state.catalog);++n) {
+        rmod_diagnostic_info d{};
+        if(rmod_diagnostic_at(state.catalog,n,&d) && !std::strcmp(d.package_id,p) &&
+           !std::strcmp(d.feature_id,f))++count;
+    }
+    return count;
+}
+int catalog_diagnostic_get(void* context,const char* p,const char* f,int index,RecompLauncherCModDiagnostic* out) {
+    if(!context||!p||!f||index<0||!out)return 0;
+    auto& state=*static_cast<ModState*>(context);
+    for(size_t n=0;n<rmod_diagnostic_count(state.catalog);++n) {
+        rmod_diagnostic_info d{};
+        if(!rmod_diagnostic_at(state.catalog,n,&d) || std::strcmp(d.package_id,p) ||
+           std::strcmp(d.feature_id,f) || index--!=0)continue;
+        std::memset(out,0,sizeof(*out));out->severity=RECOMP_MOD_DIAGNOSTIC_ERROR;
+        copy_text(out->resource,d.resource);copy_text(out->message,d.message);
+        copy_text(out->related_package_id,d.related_package_id);
+        copy_text(out->related_feature_id,d.related_feature_id);return 1;
+    }
+    return 0;
 }
 #endif
 
@@ -1458,6 +1519,7 @@ RecompLauncherCModProvider make_mod_provider(ModState* state) {
     provider.feature_option_get=catalog_option_get;provider.feature_choice_get=catalog_choice_get;
     provider.feature_set_option=catalog_set_option;provider.feature_resource_count=catalog_resource_count;
     provider.feature_resource_get=catalog_resource_get;provider.feature_resource_set_path=catalog_resource_set;
+    provider.diagnostic_count=catalog_diagnostic_count;provider.diagnostic_get=catalog_diagnostic_get;
 #endif
     provider.archive_extension = ".ndsmod";
     provider.archive_description = "Nintendo DS mod package";
@@ -1897,6 +1959,18 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         mods.settings_path, no_dumps_mode);
     const std::filesystem::path diagnostics_dir =
         diagnostics_dir_path(game_dir);
+    // Some existing titles placed battery saves beside their old launcher.
+    // Keep using that declared location; never copy over a player's save.
+    const std::filesystem::path save_path = NDS_TITLE_SAVE_PATH[0]
+        ? data_dir / NDS_TITLE_SAVE_PATH : std::filesystem::path{};
+    if (!save_path.empty()) {
+        std::error_code error;
+        std::filesystem::create_directories(save_path.parent_path(), error);
+        if (error) {
+            show_launch_error("Could not open the game's save directory.");
+            return false;
+        }
+    }
 
 #ifdef _WIN32
     const std::wstring rom_wide = widen(rom);
@@ -1957,6 +2031,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_arg(command, L"--wfc-provider", widen(profile.wfc_provider));
 
     append_arg(command, L"--firmware-state-path", firmware_state.wstring());
+    if (!save_path.empty()) append_arg(command,L"--save-path",save_path.wstring());
     append_arg(command, L"--pip-corner", widen(title_pip_corner_arg(display_layout)));
     append_arg(command, L"--pip-main-screen", widen(nds_launcher_pip_main_arg(display_layout,kPipCapabilities)));
     append_arg(command, L"--execution-model", widen(profile.execution_model));
@@ -2065,6 +2140,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_arg(args, "--wfc", profile.wfc);
     append_arg(args, "--wfc-provider", profile.wfc_provider);
     append_arg(args, "--firmware-state-path", firmware_state.string());
+    if (!save_path.empty()) append_arg(args,"--save-path",save_path.string());
     append_arg(args, "--diagnostics", mods.diagnostics ? "on" : "off");
     append_arg(args, "--diagnostics-dir", diagnostics_dir.string());
     append_arg(args, "--runtime-settings-path",
@@ -2197,6 +2273,17 @@ int main(int argc, char** argv) {
 
     ModState mod_state{};
     mod_state.settings_path = mod_settings_path();
+    if (NDS_TITLE_LEGACY_SETTINGS[0] &&
+        !std::filesystem::exists(mod_state.settings_path)) {
+        const auto legacy = data_dir / NDS_TITLE_LEGACY_SETTINGS;
+        if (std::filesystem::is_regular_file(legacy)) {
+            // Read the old file once through the shared parser, then persist
+            // future choices at the shared path. The original is untouched.
+            mod_state.settings_path = legacy;
+            load_mod_state(mod_state);
+            mod_state.settings_path = mod_settings_path();
+        }
+    }
     mod_state.catalog=rmod_create();
     const auto catalog_root=mod_state.settings_path.parent_path()/"mods";
     if(!mod_state.catalog ||

@@ -1826,6 +1826,12 @@ int main(int argc, char** argv) {
     service_request.performance = nds_performance_execution();
     service_request.offline_arm7_env = std::getenv("NDS_OFFLINE_ARM7");
     service_request.whole_assets_env = std::getenv("NDS_WHOLE_ASSETS");
+#if !defined(NDS_OFFLINE_ARM7)
+    service_request.offline_arm7_env = "0";
+#endif
+#if !defined(NDS_WHOLE_ASSETS)
+    service_request.whole_assets_env = "0";
+#endif
     service_request.network = resolved_network.enabled;
     service_request.wfc = resolved_network.wfc_enabled;
     service_request.local_wireless = resolved_network.local_wireless_enabled;
