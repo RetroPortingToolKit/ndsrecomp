@@ -444,6 +444,31 @@ class PackagingEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'tools/title-build/test_x.py'):
             application.packaging_engine(self.engine, self.built)
 
+    def test_move_into_packaging_paths_names_the_old_path(self):
+        git(self.engine, 'mv', 'tools/compile_live_shards.py', 'tools/nds_tools/live_shards.py')
+        git(self.engine, 'commit', '-q', '-m', 'move')
+        with self.assertRaisesRegex(ValueError, r'and docs/: tools/compile_live_shards\.py$'):
+            application.packaging_engine(self.engine, self.built)
+
+    def test_paths_with_spaces_arrive_whole(self):
+        head = self.commit({'docs/release notes.md': 'notes'})
+        self.assertEqual(head, application.packaging_engine(self.engine, self.built))
+        self.commit({'runner/src/new file.cpp': 'x'})
+        with self.assertRaisesRegex(ValueError, r'and docs/: runner/src/new file\.cpp$'):
+            application.packaging_engine(self.engine, self.built)
+
+    def test_submodule_move_is_listed_despite_user_config(self):
+        git(self.engine, 'config', 'diff.ignoreSubmodules', 'all')
+        git(self.engine, 'update-index', '--add', '--cacheinfo', f'160000,{self.built},external/core')
+        git(self.engine, 'commit', '-q', '-m', 'submodule')
+        with self.assertRaisesRegex(ValueError, r'and docs/: external/core$'):
+            application.packaging_engine(self.engine, self.built)
+
+    def test_build_engine_must_be_a_full_commit_id(self):
+        self.commit({'docs/SHARED_APPLICATION.md': 'doc 2'})
+        with self.assertRaisesRegex(ValueError, 'not a full commit id'):
+            application.packaging_engine(self.engine, 'HEAD~1')
+
     def test_non_ancestor_refuses(self):
         git(self.engine, 'checkout', '-q', '-b', 'side', self.built)
         other = self.commit({'docs/SHARED_APPLICATION.md': 'other'})

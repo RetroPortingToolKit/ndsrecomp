@@ -51,10 +51,17 @@ def packaging_engine(engine, built):
     """
     head=subprocess.check_output(['git','-C',str(engine),'rev-parse','HEAD'],text=True).strip()
     if head==built:return None
+    if not re.fullmatch(r'[0-9a-f]{40}',built):
+        raise ValueError(f'Release artifact source changed: build engine is not a full commit id: {built}')
     ancestor=subprocess.run(['git','-C',str(engine),'merge-base','--is-ancestor',built,head],capture_output=True,text=True)
     if ancestor.returncode:
         raise ValueError(f'Release artifact source changed: engine {built} is not an ancestor of the packaging tools {head}')
-    changed=subprocess.check_output(['git','-C',str(engine),'diff','--name-only',built,head],text=True).split()
+    # Every changed path, by both names: no rename pairing (a move lists the old
+    # path too), no user diff settings that hide submodule moves or narrow the
+    # paths, NUL-separated so spaces and unusual names arrive whole.
+    changed=subprocess.check_output(['git','-C',str(engine),'diff','--name-only','--no-renames','--no-relative',
+                                     '--ignore-submodules=none','--no-ext-diff','-z',built,head])
+    changed=[path for path in changed.decode('utf-8','surrogateescape').split('\0') if path]
     outside=sorted(path for path in changed if not PACKAGING_ONLY.fullmatch(path))
     if outside:
         raise ValueError('Release artifact source changed: packaging tools differ from the built engine outside '
