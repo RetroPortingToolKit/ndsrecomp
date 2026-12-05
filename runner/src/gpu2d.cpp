@@ -1,3 +1,4 @@
+#include "display_limits.h"
 #include "gpu2d.h"
 #include "host_profile.h"
 #include "gpu2d_window.h"
@@ -117,7 +118,7 @@ struct Pixel {
 
 std::array<Unit,2> g_unit{};
 using Frame = std::array<uint32_t, 256 * 192>;
-constexpr int kMaxAdaptiveWidth = 448;
+constexpr int kMaxAdaptiveWidth = kNdsMaxAdaptiveWidth;
 using AdaptiveFrame = std::array<uint32_t, kMaxAdaptiveWidth * 192>;
 // melonDS draws into the back buffer during the active frame and publishes it
 // only in GPU::FinishFrame, after VBlank. Keeping the same lifecycle matters

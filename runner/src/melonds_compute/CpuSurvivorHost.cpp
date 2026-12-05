@@ -1,3 +1,4 @@
+#include "../display_limits.h"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "CpuSurvivorHost.h"
 #include "../screen_layout.h"
@@ -112,7 +113,7 @@ bool upload(const Frame& f,bool native){
     if(uploadedId==f.identity&&uploadedBuffer==f.buffer&&uploadedEpoch==epoch&&uploadedNative==native)return true;
     const auto& data=native?f.native_layers:f.wide_layers;
     const auto& objects=native?f.native_objects:f.wide_objects;
-    const unsigned stride=native?256:448;
+    const unsigned stride=native?256:kNdsMaxAdaptiveWidth;
     bool general=false,compact=false;
     if(!f.capture)for(unsigned y=0;y<std::min<unsigned>(f.lines,192);++y){
         const uint32_t flags=f.row(y)[nds_survivors::Flags];
@@ -132,7 +133,7 @@ bool upload(const Frame& f,bool native){
 bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuint fbo,int vw,int vh,bool noFlip,const uint32_t* black,const uint32_t* white,unsigned aa,int vx=0,int vy=0,uint8_t opacity=255){
     if(screen<0||screen>1||vw<=0||vh<=0)return false;
     bool gpu=!f.capture&&f.needs_gpu[screen];if(gpu&&!source)return false;
-    const unsigned width=native?256:std::clamp<unsigned>(f.widths[screen],256,448);
+    const unsigned width=native?256:std::clamp<unsigned>(f.widths[screen],256,kNdsMaxAdaptiveWidth);
     if(!f.native_base[screen]||!upload(f,native))return false;
     bind(0,layerTexture);bind(6,objectTexture);bind(1,fallbackTexture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,192,0,GL_BGRA,GL_UNSIGNED_BYTE,f.native_base[screen]);parameters();
     if(black&&white)for(unsigned i=0;i<2;++i){bind(2+i,overlayTextures[i]);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,192,0,GL_BGRA,GL_UNSIGNED_BYTE,i?white:black);parameters();}
@@ -149,7 +150,7 @@ const uint32_t* readFrame(const Frame* f,int screen,bool adaptive,uint16_t* widt
     auto& cache=caches[screen][adaptive?1:0];
     const uint64_t epoch=generation.load();
     if(!force&&cache.id==f->identity&&cache.epoch==epoch&&cache.buffer==f->buffer&&cache.screen==screen&&cache.adaptive==adaptive){if(width)*width=cache.width;return cache.pixels.data();}
-    const unsigned w=adaptive?std::clamp<unsigned>(f->widths[screen],256,448):256;
+    const unsigned w=adaptive?std::clamp<unsigned>(f->widths[screen],256,kNdsMaxAdaptiveWidth):256;
     State state;bind(7,readTexture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,192,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);parameters();glBindFramebuffer(GL_FRAMEBUFFER,readFbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,readTexture,0);
     if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)return nullptr;
     if(!draw(*f,screen,!adaptive,true,overrideSource?overrideSource:findSource(*f),readFbo,w,192,true,nullptr,nullptr,1))return nullptr;

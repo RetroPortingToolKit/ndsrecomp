@@ -57,15 +57,23 @@ def write_seed_config(
     if cpu is not None:
         lines[2:2] = [f'cpu = {toml_string(cpu)}',
                       f'isa = {toml_string("armv5te" if cpu == "arm9" else "armv4t")}']
+    modes_by_address = {}
+    for entry in coverage_entries:
+        modes_by_address.setdefault(int(str(entry["addr"]), 0), set()).add(str(entry["mode"]))
     for entry in coverage_entries:
         addr = int(str(entry["addr"]), 0)
         mode = str(entry["mode"])
+        # ARM and Thumb may legitimately enter the same address. Their C
+        # symbols must differ; retain existing names for single-mode roots.
+        symbol = f'coverage_{addr:08x}'
+        if len(modes_by_address[addr]) > 1:
+            symbol += f'_{mode}'
         lines.extend(
             [
                 "[[entry_point]]",
                 f"addr = 0x{addr:08x}",
                 f"mode = {toml_string(mode)}",
-                f"name = {toml_string(f'coverage_{addr:08x}')}",
+                f"name = {toml_string(symbol)}",
                 'kind = "tier3_coverage"',
                 "",
             ]
@@ -85,7 +93,7 @@ def write_overlay_config(
     static_init_end: int,
     coverage_entries: list[dict[str, object]] = (),
     generated_by: str = "ndsrecomp preparation",
-) -> None:
+) -> bool:
     """Emit a recompiler seed config for one ARM9 overlay unit.
 
     An overlay has no ROM-header entry point: the guest's own loader copies
@@ -130,7 +138,7 @@ def write_overlay_config(
                 "",
             ]
         )
-    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    return write_text_if_changed(path, "\n".join(lines))
 
 
 def arm_images(rom):

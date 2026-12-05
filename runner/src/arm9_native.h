@@ -2,6 +2,20 @@
 #include <cstdint>
 #include <string>
 
+struct NdsNativeCounters {
+    uint64_t compiled=0,clears=0,ranges=0,entries=0,floors=0,compile_ns=0;
+    uint64_t sampled_run_ns=0,run_samples=0;
+    NdsNativeCounters& operator+=(const NdsNativeCounters& b) {
+        compiled+=b.compiled;clears+=b.clears;ranges+=b.ranges;entries+=b.entries;floors+=b.floors;compile_ns+=b.compile_ns;
+        sampled_run_ns+=b.sampled_run_ns;run_samples+=b.run_samples;return *this;
+    }
+    NdsNativeCounters operator-(const NdsNativeCounters& b) const {
+        const auto delta=[](uint64_t a,uint64_t previous){return a>=previous?a-previous:a;};
+        return {delta(compiled,b.compiled),delta(clears,b.clears),delta(ranges,b.ranges),delta(entries,b.entries),delta(floors,b.floors),delta(compile_ns,b.compile_ns),delta(sampled_run_ns,b.sampled_run_ns),delta(run_samples,b.run_samples)};
+    }
+};
+void nds_arm9_native_counters(NdsNativeCounters (&out)[2]);
+
 // Optional execution machinery. The faithful runner remains the portable host
 // implementation and owns device behavior, exceptions and unsupported opcodes.
 bool nds_arm9_native_run();
@@ -15,6 +29,7 @@ void nds_arm9_native_clear();
 void nds_arm7_native_release();
 void nds_arm9_native_census(bool enabled, bool reset);
 std::string nds_arm9_native_json();
+std::string nds_arm9_native_invalidations_json();
 // Explicit diagnostic export of the bounded, default-off compilation census.
 // Kept separate so ordinary per-frame status does not serialize code locations.
 std::string nds_arm9_native_compilation_json(bool reset=false);

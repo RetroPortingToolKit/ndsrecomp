@@ -8,7 +8,7 @@ import re
 import subprocess
 import tomllib
 
-from .cartridge import executable_images, extract_overlay, write_seed_config, write_text_if_changed
+from .cartridge import executable_images, extract_overlay, write_overlay_config, write_seed_config, write_text_if_changed
 
 
 def load(path):
@@ -29,12 +29,22 @@ def relative(root, value):
     return path
 
 
+def verify_image_digest(binary, expected, label):
+    if expected is None:
+        return
+    if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+        raise ValueError(f'Invalid original-image SHA-256 for {label}')
+    if hashlib.sha256(binary).hexdigest() != expected:
+        raise ValueError(f'Original-image recipe identity mismatch for {label}')
+
+
 def launcher_header(manifest, output, profile='quick'):
     path, data = load(manifest)
     game, display, ui = data['game'], data.get('display', {}), data.get('launcher', {})
     adaptive = display.get('adaptive_capability', 'none')
     if adaptive not in {'none', 'top', 'bottom', 'both'}:
         raise ValueError('Unsupported adaptive screen declaration')
+    renderer=data.get('build',{}).get('renderer','OPENGL')
     strings = dict(NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
@@ -45,12 +55,15 @@ def launcher_header(manifest, output, profile='quick'):
                    CONTROLS_AUTHOR=ui.get('controls_author','ndsrecomp'),
                    CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
     values = dict(WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
+                  WIDESCREEN_MAX_WIDTH=display.get('adaptive_width',684),
                   HD_RENDERING=ui.get('hd_rendering', False),
                   # Both accelerated presenters own the upper-screen swap;
                   # neither currently exposes a blendable output texture.
                   FRAME_INTERPOLATION=ui.get('frame_interpolation', False) and
-                      data.get('build',{}).get('renderer','COMPUTE') not in {'COMPUTE','OPENGL'},
+                      renderer not in {'COMPUTE','OPENGL'},
                   ONLINE=ui.get('online', False), PIP_SWAP=ui.get('pip_swap', True),
+                  ONLINE_CHOICE=ui.get('online_choice', False),
+                  ONLINE_DEFAULT=ui.get('online_default', True),
                   PIP_LEFT_FIRST=ui.get('pip_left_first', False),
                   SCREEN_LAYOUT=ui.get('screen_layout', 1),
                   INTERNAL_RESOLUTION=ui.get('internal_resolution', 1),
@@ -60,7 +73,7 @@ def launcher_header(manifest, output, profile='quick'):
     for key in ('legacy_settings','save_path'):
         if ui.get(key):relative(path.parent,ui[key])
     values['LLE'] = profile=='lle'
-    values['NATIVE_GL'] = data.get('build',{}).get('renderer','COMPUTE') == 'OPENGL'
+    values['NATIVE_GL'] = renderer == 'OPENGL'
     lines = ['// Generated from title data; do not commit.', '#pragma once']
     for key, value in strings.items():
         literal = json.dumps(str(value), ensure_ascii=True)
@@ -68,6 +81,18 @@ def launcher_header(manifest, output, profile='quick'):
             literal = 'L' + literal
         lines.append(f'#define NDS_TITLE_{key} {literal}')
     lines += [f'#define NDS_TITLE_{key} {int(value)}' for key, value in values.items()]
+    aliases = ui.get('settings_aliases', {})
+    if not isinstance(aliases, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str) or
+            not re.fullmatch('[a-z][a-z0-9_]*', key) or
+            not re.fullmatch('[a-z][a-z0-9_]*', value)
+            for key, value in aliases.items()):
+        raise ValueError('Settings aliases must map simple saved keys to canonical keys')
+    if values['ONLINE_CHOICE'] and not values['ONLINE']:
+        raise ValueError('An online choice requires online capability')
+    lines.append('#define NDS_TITLE_SETTINGS_ALIASES {' + ', '.join(
+        '{'+json.dumps(key)+', '+json.dumps(value)+'}'
+        for key, value in sorted(aliases.items())) + '}')
     actions=ui.get('actions',[])
     for device, prefix, macro in [('keyboard','','KEYBOARD'),('gamepad','pad-','GAMEPAD')]:
         rows=[]
@@ -120,10 +145,12 @@ def prepare(manifest, rom_path, build, profile):
     build = Path(build).resolve(); inputs = build / 'inputs'; inputs.mkdir(parents=True, exist_ok=True)
     pool, addresses = executable_images(rom)
     overlays = inputs / 'overlays'; overlays.mkdir(exist_ok=True)
+    overlay_records = {}
     for number, overlay in sorted(rom.loadArm9Overlays().items()):
-        binary, _ = extract_overlay(number, overlay, overlays)
+        binary, record = extract_overlay(number, overlay, overlays)
         pool[f'overlay:{number}'] = binary
         addresses[f'overlay:{number}'] = int(overlay.ramAddress)
+        overlay_records[f'overlay:{number}'] = record
     _, banks = bank_plan(manifest, build, profile)
     changed = False
     for bank in banks:
@@ -134,6 +161,7 @@ def prepare(manifest, rom_path, build, profile):
                 binary = bytearray(recipe['size'])
                 for segment in recipe['segments']:
                     source = pool[segment['source']]
+                    verify_image_digest(source, segment.get('source_sha256'), segment['source'])
                     at, offset, size = segment['at'], segment['offset'], segment['size']
                     if min(at, offset, size) < 0 or offset + size > len(source) or at + size > len(binary):
                         raise ValueError(f'Invalid source slice in {name}')
@@ -141,6 +169,7 @@ def prepare(manifest, rom_path, build, profile):
                 binary = bytes(binary)
         else:
             binary = pool[bank['image']]
+        verify_image_digest(binary, bank.get('expected_sha256'), name)
         binary_path = inputs / f'{name}.bin'
         if not binary_path.is_file() or binary_path.read_bytes() != binary:
             binary_path.write_bytes(binary)
@@ -183,7 +212,18 @@ def prepare(manifest, rom_path, build, profile):
             coverage = [e for e in coverage if base <= int(str(e['addr']), 0) < base + len(binary)]
             coverage = list({(int(str(e['addr']),0), e['mode']): e for e in coverage}.values())
             entry = bank.get('entry_pc', int(rom.arm9EntryAddress if cpu == 'arm9' else rom.arm7EntryAddress))
-            if bank['role'] in {'alias', 'overlay'}:
+            if bank['role'] == 'overlay':
+                if cpu != 'arm9' or bank.get('image') not in overlay_records:
+                    raise ValueError(f'{name} must name an original ARM9 overlay')
+                record = overlay_records[bank['image']]
+                config = inputs / f'{name}.toml'
+                changed |= write_overlay_config(config, title=data['game']['name'], program_id=name,
+                    overlay_id=record['id'], load_address=base, binary=binary,
+                    bss_size=record['bss_size'], static_init_start=int(record['static_init_start'],0),
+                    static_init_end=int(record['static_init_end'],0), coverage_entries=coverage)
+                bank['config_path'] = str(config)
+                continue
+            if bank['role'] == 'alias':
                 if not coverage: raise ValueError(f'Alias {name} has no observed roots')
                 entry = min(int(str(e['addr']), 0) for e in coverage)
             config = inputs / f'{name}.toml'

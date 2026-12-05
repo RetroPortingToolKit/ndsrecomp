@@ -1,3 +1,4 @@
+#include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
 
@@ -463,14 +464,14 @@ private:
 
     void RenderThreadFunc(GPU& gpu);
 
-    // Buffer capacity is 450x194: up to a 448-pixel 21:9 output plus a
+    // Buffer capacity follows the shared 32:9 presentation limit plus a
     // one-pixel offscreen border on each side.
     // which simplifies edge marking tests
     // buffer is duplicated to keep track of the two topmost pixels
     // TODO: check if the hardware can accidentally plot pixels
     // offscreen in that border
 
-    static constexpr int MaxRenderWidth = 448;
+    static constexpr int MaxRenderWidth = kNdsMaxAdaptiveWidth;
     static constexpr int ScanlineWidth = MaxRenderWidth + 2;
     static constexpr int NumScanlines = 194;
     static constexpr int BufferSize = ScanlineWidth * NumScanlines;

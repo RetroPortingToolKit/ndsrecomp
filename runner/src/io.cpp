@@ -604,6 +604,7 @@ void card_trace_push(uint8_t kind, int owner, const uint8_t* command,
                      uint32_t word, uint32_t command_mode_before,
                      uint32_t command_mode_after, uint32_t data_mode_before,
                      uint32_t data_mode_after, bool start) {
+    if (!NDS_DIAGNOSTIC_RINGS) return;
     NdsCardTraceEntry& e = g_card_trace[g_card_trace_w];
     e = {};
     e.seq = ++g_card_trace_seq;
@@ -962,6 +963,7 @@ bool dma_any_running(int cpu) {
 }
 
 void dma_trace_push(int cpu, int ch, const DmaChannel& d) {
+    if (!NDS_DIAGNOSTIC_RINGS) return;
     ++g_dma_trace_count;
     g_dma_trace[(g_dma_trace_count - 1) % kDmaTraceSize] = {
         g_dma_trace_count,

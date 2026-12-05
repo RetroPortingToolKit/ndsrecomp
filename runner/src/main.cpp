@@ -51,6 +51,8 @@
 #include "host_profile.h"
 #include "guest_job_profile.h"
 #include "diagnostics.h"
+#include "headroom.h"
+#include "path_audit.h"
 #include "dispatch_timing.h"
 #include "emu_profile.h"
 // Generated at BUILD time into the binary dir (cmake/NdsBuildIdScript.cmake),
@@ -360,6 +362,31 @@ std::filesystem::path exe_dir_from_argv(const char* argv0) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::atexit(nds_path_audit_report);
+    std::atexit(nds_headroom_report);
+    nds_headroom_native_provider(nds_arm9_native_counters);
+    nds_headroom_gpu_provider(nds_gpu3d_headroom_counters);
+    nds_headroom_calibrate();
+    std::atexit([]{
+        if(nds_diagnostics_enabled()) {
+            const auto path=nds_diagnostics_make_path("headroom.json");
+            if(!nds_headroom_dump(path.c_str()))std::fprintf(stderr,"[headroom] could not write field/stall record\n");
+        }
+    });
+    std::atexit([]{std::fprintf(stderr,"[native-invalidations] %s\n",nds_arm9_native_invalidations_json().c_str());});
+    std::fprintf(stderr,"[build-quality] profile=%s optimization=%s NDEBUG=%d IPO=%s PGO=%s rings=%s\n",
+        NDS_QUALITY_PROFILE,
+#if defined(__OPTIMIZE__) || (defined(_MSC_VER) && !defined(_DEBUG))
+        "enabled",
+#else
+        "disabled",
+#endif
+#if defined(NDEBUG)
+        1,
+#else
+        0,
+#endif
+        NDS_QUALITY_IPO,NDS_QUALITY_PGO,NDS_QUALITY_RINGS);
     // Also runs on ordinary error exits, independent of optional profiling.
     std::atexit(nds_instruction_share_report);
     // stderr is the runner's diagnostic stream and is read from files by
@@ -771,7 +798,7 @@ int main(int argc, char** argv) {
                 "[--pip-main-screen top|bottom] "
                 "[--fullscreen off|borderless|exclusive] [--start-paused] "
                 "[--adaptive-widescreen none|top|bottom|both] "
-                "[--widescreen-width even:256..448] "
+                "[--widescreen-width 256|320|342|384|448|684] "
                 "[--supersampling 1|2|3|4] "
                 "[--internal-resolution 1..12] "
                 "[--window-scale 1..8] "
@@ -897,7 +924,7 @@ int main(int argc, char** argv) {
         if (!nds_parse_widescreen_width(value, &width)) {
             std::fprintf(stderr,
                          "invalid NDS_WIDESCREEN_WIDTH "
-                         "(expected 256, 320, 342, 384, or 448)\n");
+                         "(expected 256, 320, 342, 384, 448, or 684)\n");
             return 2;
         }
         apply_adaptive_width(width);
@@ -1024,7 +1051,7 @@ int main(int argc, char** argv) {
         if (!nds_parse_widescreen_width(cli_widescreen_width, &width)) {
             std::fprintf(stderr,
                          "invalid --widescreen-width "
-                         "(expected 256, 320, 342, 384, or 448)\n");
+                         "(expected 256, 320, 342, 384, 448, or 684)\n");
             return 2;
         }
         apply_adaptive_width(width);
@@ -2112,6 +2139,11 @@ int main(int argc, char** argv) {
             nds_adaptive_screens_name(frontend_options.adaptive_supported));
         return 2;
     }
+    // Shared title data selects the existing SM64 presentation hook without
+    // depending on its retired private bank-registration build path.
+    sm64ds_wide_policy = sm64ds_wide_policy ||
+        (rom_sha1 == "1367529f2cb23e76ef295cb1727333ae8f0a6cd7" &&
+         frontend_options.adaptive_guest_culling);
     bool adaptive_sky_repair = true;
     if (const char* value = std::getenv("NDS_ADAPTIVE_SKY_REPAIR")) {
         if (value[0] == '0' && value[1] == '\0')
@@ -2157,7 +2189,8 @@ int main(int argc, char** argv) {
             : 0u);
     nds_title_patches_set_sm64ds_adaptive(
         sm64ds_wide_policy &&
-        (frontend_options.adaptive_screens & NDS_ADAPTIVE_TOP) != 0u);
+        (frontend_options.adaptive_screens & NDS_ADAPTIVE_TOP) != 0u,
+        rom_sha1 == "1367529f2cb23e76ef295cb1727333ae8f0a6cd7");
     nds_title_patches_set_mph_mouse_aim(mph_mouse_aim_policy);
     nds_title_patches_set_mkds_adaptive(
         rom_sha1 == "691e00d9a5dd80b04f80cc7559503e8b06848785" &&
@@ -2526,6 +2559,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    nds_path_audit_configure(frontend_options);
     if (interactive) {
         // Development rings record from startup. Player builds have neither
         // rings nor a listener; the shared engine build profile owns both.

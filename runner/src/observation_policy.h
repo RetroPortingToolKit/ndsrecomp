@@ -1,5 +1,6 @@
 #pragma once
-#if defined(NDS_LEAN_DIAGNOSTICS)
+#include "build_policy.h"
+#if defined(NDS_LEAN_DIAGNOSTICS) || !NDS_DIAGNOSTIC_RINGS
 inline constexpr bool kNdsLeanDiagnostics = true;
 #else
 inline constexpr bool kNdsLeanDiagnostics = false;

@@ -1,3 +1,4 @@
+#include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
 
@@ -241,7 +242,7 @@ private:
     GLuint LowResFramebuffer;
     GLuint PixelBuffer;
 
-    u32 FramebufferCPU[448*192];
+    u32 FramebufferCPU[kNdsMaxAdaptiveWidth*192];
 
     int ScreenWidth, ScreenHeight;
     int RenderWidth = 256;

@@ -1,3 +1,4 @@
+#include "display_limits.h"
 // SPDX-License-Identifier: MIT
 #include "native_3d.h"
 #include <algorithm>
@@ -243,7 +244,7 @@ Matrix Service::ClipMatrix() const {
     return clip_cache_;
 }
 void Service::SetPresentation(uint16_t width, bool guest_wide_projection) {
-    if (width < 256 || width > 448 || (width & 1)) throw std::invalid_argument("native geometry output width");
+    if (width < 256 || width > kNdsMaxAdaptiveWidth || (width & 1)) throw std::invalid_argument("native geometry output width");
     state_.output_width = width; state_.guest_wide_projection = guest_wide_projection;
 }
 void Service::Widen(std::array<int32_t,4>& clip) const {
@@ -617,7 +618,7 @@ bool Service::Load(std::span<const uint8_t> bytes, std::string* error) {
                   restored.building_.vertices[s.primitive[i].output_index].identity != s.primitive[i].identity)))
                 throw std::runtime_error("invalid native partial primitive identity");
         restored.pending_swap_ = pending != 0; restored.consumed_ = consumed;
-        if (s.output_width < 256 || s.output_width > 448 || (s.output_width & 1) ||
+        if (s.output_width < 256 || s.output_width > kNdsMaxAdaptiveWidth || (s.output_width & 1) ||
             s.guest_wide_projection > 1 || s.box_result > 1 || s.stack_error > 1 ||
             s.position_sp > 63 || s.projection_sp > 1 || s.texture_sp > 1)
             throw std::runtime_error("invalid native geometry presentation/status state");

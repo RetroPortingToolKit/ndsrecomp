@@ -1,4 +1,5 @@
 #include "spu.h"
+#include "headroom.h"
 
 #include <algorithm>
 #include <array>
@@ -523,6 +524,7 @@ void nds_tick_spu(uint64_t system_cycles) {
     // nothing: the SPU deadline is every 1024 system cycles, so at the ~64
     // cycle rendezvous grid the overwhelming majority of calls are no-ops.
     if (g_mix_count >= due) return;
+    NdsHeadroomScope headroom_scope(NDS_HEADROOM_SPU,due-g_mix_count);
     NdsEmuScope emu_region(NDS_EMU_SPU);
     struct MixingScope { MixingScope() { g_mixing=true; } ~MixingScope() { g_mixing=false; } } mixing_scope;
     while (g_mix_count < due) {

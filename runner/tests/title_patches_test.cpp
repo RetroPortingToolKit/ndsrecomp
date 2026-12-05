@@ -66,6 +66,15 @@ bool unchanged(uint32_t addr) {
 
 }  // namespace
 
+extern "C" {
+ArmCpuState g_cpu{};
+NdsCpu g_nds_active = NDS_ARM9;
+}
+
+const ArmCpuState& scheduler_cpu_state(int) {
+    return g_cpu;
+}
+
 bool bus_get_region(const char* name, BusRegion* out) {
     if (!name || !out || std::strcmp(name, "mainram") != 0) return false;
     out->ptr = g_main_ram.data();

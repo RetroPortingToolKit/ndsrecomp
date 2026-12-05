@@ -1,6 +1,7 @@
 // scheduler.cpp — see scheduler.h.
 
 #include "scheduler.h"
+#include "headroom.h"
 #include "execution_model.h"
 #include "arm9_native_options.h"
 
@@ -170,6 +171,7 @@ void switch_to(int cpu) {
     const auto t0 = g_sample_active ? ProfileClock::now()
                                     : ProfileClock::time_point{};
     ++g_profile.switches;
+    nds_headroom_switch();
     if (g_cur >= 0) g_profile.crs_words += runtime_call_stack_depth();
     g_profile.crs_words += g_slot[cpu].crs_depth;
     // Save outgoing: register file AND call-return stack (a preempted
@@ -355,6 +357,7 @@ void run_offline_round(bool sample, ProfileClock::time_point round_start) {
         return;
     }
     const uint64_t arm9_target = planned << kArm9ClockShift;
+    nds_headroom_stage(NDS_HEADROOM_ARM9);
     if (sample) phase_start = ProfileClock::now();
     if (g_slot[0].started && !g_slot[0].halted && g_slot[0].cycles < arm9_target)
         run_slice(0, static_cast<uint32_t>(arm9_target - g_slot[0].cycles));
@@ -363,6 +366,7 @@ void run_offline_round(bool sample, ProfileClock::time_point round_start) {
     if (sample) profile_add(g_profile.arm9_ns, phase_start);
     const uint64_t rendezvous = g_slot[0].cycles >> kArm9ClockShift;
     // Keep the peripheral timeline available to existing observers without
+    nds_headroom_stage(NDS_HEADROOM_DEVICES);
     // executing or dispatching any ARM7 instruction.
     g_slot[1].cycles = rendezvous;
     advance_offline_services(rendezvous);
@@ -439,6 +443,7 @@ void scheduler_set_cpu_boot(int cpu, uint32_t entry, uint32_t sp,
 }
 
 void scheduler_run_round() {
+    NdsHeadroomRound headroom_round;
     RoundActivityGuard round_activity;
 #if defined(NDS_OFFLINE_ARM7)
     if (nds_offline_arm7_selected() && !nds_offline_arm7_active()) {
@@ -562,6 +567,7 @@ void scheduler_run_round() {
 
     // ARM9 first, to its target in ARM9 cycles; do NOT clamp its overshoot.
     const uint64_t arm9_target = planned << kArm9ClockShift;
+    nds_headroom_stage(NDS_HEADROOM_ARM9);
     if (sample) phase_start = ProfileClock::now();
     if (g_slot[0].started && !g_slot[0].halted && g_slot[0].cycles < arm9_target) {
         if (nds_gxfifo_stalled()) {
@@ -588,6 +594,7 @@ void scheduler_run_round() {
     // timers exactly as melonDS orders RunTimers(0); GPU.GPU3D.Run().
     nds_gpu3d_run(g_slot[0].cycles);
     if (sample) profile_add(g_profile.arm9_ns, phase_start);
+    nds_headroom_stage(NDS_HEADROOM_ARM7);
 
     // Rendezvous = ARM9's ACTUAL (possibly overshot) timestamp, normalized to
     // system cycles. The ARM7 catches up to THIS, not to `planned`.
@@ -629,6 +636,7 @@ void scheduler_run_round() {
         if (g_slot[1].cycles == before) break;
     }
     if (sample) profile_add(g_profile.arm7_ns, phase_start);
+    nds_headroom_stage(NDS_HEADROOM_DEVICES);
 
     // PowerMan register 0 bit 6 stops the entire console immediately from the
     // ARM7 SPI write. melonDS exits RunFrame without running any later system

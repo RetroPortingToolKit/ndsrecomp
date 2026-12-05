@@ -1,3 +1,4 @@
+#include "display_limits.h"
 // Bridge between the runner and the vendored melonDS GPU3D device model.
 // Owns the melonDS::NDS shim instance and implements the shim interfaces
 // declared in runner/vendor/melonds/{NDS.h, GPU.h, Platform.h} in terms of
@@ -5,6 +6,7 @@
 // slots). The vendored translation units are unmodified melonDS 1.0rc.
 
 #include "gpu3d.h"
+#include "headroom.h"
 #include "host_profile.h"
 #include "cpu_render_handoff.h"
 
@@ -59,6 +61,7 @@ using NdsAcceleratedRenderer = melonDS::ComputeRenderer;
 namespace {
 
 melonDS::NDS g_nds;
+uint64_t g_headroom_readback_bytes=0;
 #if defined(NDS_NATIVE_3D)
 nds_native_3d::Service g_native_3d;
 void native_3d_irq() {
@@ -180,7 +183,7 @@ bool g_compute_frame_ready = false;
 bool g_compute_display_deferred = false;
 bool g_compute_shader_setup_failed = false;
 bool g_compute_runtime_failed = false;
-constexpr uint32_t kComputeMaxWidth = 448u;
+constexpr uint32_t kComputeMaxWidth = kNdsMaxAdaptiveWidth;
 uint32_t g_compute_zero_line[kComputeMaxWidth] = {};
 uint32_t g_compute_frame[kComputeMaxWidth * 192u] = {};
 uint32_t g_compute_attr_frame[kComputeMaxWidth * 192u] = {};
@@ -377,6 +380,7 @@ void compute_submit_readback() {
         return;
     }
     g_compute_readback_pending = true;
+    g_headroom_readback_bytes+=uint64_t(g_nds.GPU.GPU3D.GetRenderWidth())*192u*4u;
 }
 
 // Publish the native display job while CPU simulation can still overlap it.
@@ -931,6 +935,12 @@ bool nds_gpu3d_use_compute_renderer() {
 #endif
 }
 
+void nds_gpu3d_headroom_counters(NdsHeadroomGpuCounters& out) {
+    out={};out.readback_bytes=g_headroom_readback_bytes;
+#if defined(NDS_NATIVE_3D)
+    const auto& c=g_native_3d.Counters();out.commands=c.commands;out.swaps=c.swaps;
+#endif
+}
 bool nds_gpu3d_capture_copy_counts(uint64_t* texture, uint64_t* palette) {
 #if defined(NDS_USE_NATIVE_GL)
     *texture = g_capture_reference.TextureBytesCopied();
@@ -1523,6 +1533,7 @@ void nds_gpu3d_vcount215() {
     if (nds_cpu_render_on_worker()) {
         nds_cpu_render_main([] { nds_gpu3d_vcount215(); }); return;
     }
+    NdsHeadroomScope headroom_scope(NDS_HEADROOM_3D_KICK);
     // See nds_gpu3d_vcount144. The compute submit/sync/map buckets in
     // NdsGpu3dProfile are a breakdown of this region, not an addend to it.
     NdsEmuScope emu_region(NDS_EMU_GPU3D_FRAME);
@@ -1631,7 +1642,7 @@ const uint32_t* nds_gpu3d_line(int line) {
 }
 
 bool nds_gpu3d_set_output_width(uint16_t width) {
-    if (width < 256u || width > 448u || (width & 1u)) return false;
+    if (width < 256u || width > kNdsMaxAdaptiveWidth || (width & 1u)) return false;
     if (g_nds.GPU.GPU3D.IsRendererAccelerated() &&
         width != g_nds.GPU.GPU3D.GetRenderWidth())
         return false;

@@ -32,6 +32,7 @@
 #include "execution_model.h"
 // Diagnostic entry points also have portable stubs when native ARM9 is absent.
 #include "arm9_native.h"
+#include "headroom.h"
 #include "execution_region.h"
 #include "execution_region_stats.h"
 #include "io.h"
@@ -1267,7 +1268,9 @@ std::string handle(const std::string& line) {
                ",\"site_applied\":[" +
                std::to_string(s.mph_adventure_wide_site_applied[0]) + "," +
                std::to_string(s.mph_adventure_wide_site_applied[1]) + "," +
-               std::to_string(s.mph_adventure_wide_site_applied[2]) + "]" +
+               std::to_string(s.mph_adventure_wide_site_applied[2]) + "," +
+               std::to_string(s.mph_adventure_wide_site_applied[3]) + "," +
+               std::to_string(s.mph_adventure_wide_site_applied[4]) + "]" +
                ",\"frames_active\":" +
                std::to_string(s.mph_adventure_wide_frames_active) +
                ",\"frames_inactive\":" +
@@ -1596,6 +1599,8 @@ std::string handle(const std::string& line) {
     // is it costing? Asked before trusting a table, and the answer carries the
     // observer's own measured overhead.
     if (cmd == "hostprof_status") return nds_hostprof_status_json();
+    if (cmd == "headroom") return nds_headroom_json(json_bool(line,"records",false));
+    if (cmd == "native_invalidations") return nds_arm9_native_invalidations_json();
     if (cmd == "arm9_native_compilations") return nds_arm9_native_compilation_json(json_bool(line,"reset",false));
     if (cmd == "arm9_native_prepare") {
         nds_arm9_native_prepare_idle(static_cast<uint32_t>(std::min<uint64_t>(json_u64(line,"budget_us",0),500000)));
@@ -2317,7 +2322,7 @@ void debug_framing_error(void*, DiagServer* server, const char* reason) {
     diag_server_reply(server, response.c_str());
 }
 DiagServer* debug_server_create(uint16_t port, DiagCommand dispatch) {
-    if (!NDS_DIAGNOSTIC_RINGS) return nullptr;
+    if (!NDS_DIAGNOSTIC_RINGS && !NDS_REVIEW_INTERFACE) return nullptr;
     DiagServer* server = diag_server_create(port);
     if (!server) return nullptr;
     if (!diag_server_protocol(server, kDebugLineLimit, kDebugResponseLimit,
@@ -2399,7 +2404,7 @@ void pump_io_thread() {
 } // namespace
 
 bool debug_pump_start(uint16_t port) {
-    if (!NDS_DIAGNOSTIC_RINGS) return false;
+    if (!NDS_DIAGNOSTIC_RINGS && !NDS_REVIEW_INTERFACE) return false;
     g_transport_closing.store(false, std::memory_order_relaxed);
     g_pump_server = debug_server_create(port, pump_dispatch);
     if (!g_pump_server) {

@@ -17,7 +17,7 @@
 #include <thread>
 #include <vector>
 
-#if defined(_WIN32) && defined(__x86_64__)
+#if defined(_WIN32) && defined(__x86_64__) && NDS_DIAGNOSTIC_RINGS
 #define NDS_HOSTPROF_SUPPORTED 1
 #include <windows.h>
 #include <tlhelp32.h>

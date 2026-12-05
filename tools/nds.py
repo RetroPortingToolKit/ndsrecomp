@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nds_tools import title, application, dependencies
+from nds_tools import title, application, dependencies, pgo
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -22,6 +23,12 @@ def run(argv, cwd=None):
 
 
 def build(args):
+    if args.pgo == 'auto' and args.profile in {'review', 'release'}:
+        return pgo.optimized_build(ENGINE, args, build_once)
+    return build_once(args)
+
+
+def build_once(args):
     manifest, data = title.load(args.title)
     out = args.build_dir.resolve(); out.mkdir(parents=True, exist_ok=True)
     compiler = args.toolchain_bin or (Path(shutil.which('gcc.exe')).parent if shutil.which('gcc.exe') else None)
@@ -54,7 +61,18 @@ def build(args):
         for bank, config, image in [('arm9_bios','biosnds9.toml','biosnds9.rom'),('arm7_bios','biosnds7.toml','biosnds7.rom')]:
             run([recompiler,'--config',ENGINE/'bios'/config,'--bin',args.bios_dir/image,'--out',bios,'--bank',bank])
     runner=out/'runner'
-    runtime_flags=[f'-DNDS_ACCELERATED_RENDERER={data.get("build",{}).get("renderer","COMPUTE")}']
+    ipo = args.ipo == 'on' or (args.ipo == 'auto' and args.profile in {'review', 'release'})
+    mode = {'auto':'OFF', 'off':'OFF', 'generate':'GENERATE', 'use':'USE'}[args.pgo]
+    main_ref=subprocess.run(['git','-C',str(ENGINE),'rev-parse','refs/remotes/origin/main'],capture_output=True,text=True)
+    audit_main=main_ref.stdout.strip() if main_ref.returncode==0 else 'unavailable'
+    audit_pin=data.get('framework',{}).get('pin','unavailable')
+    if not isinstance(audit_pin,str) or len(audit_pin)!=40 or any(c not in '0123456789abcdef' for c in audit_pin):audit_pin='unavailable'
+    audit_manifest=hashlib.sha256(manifest.read_bytes()).hexdigest()
+    runtime_flags=[f'-DNDS_ACCELERATED_RENDERER={data.get("build",{}).get("renderer","OPENGL")}',
+                   f'-DNDS_AUDIT_MAIN_SHA={audit_main}',f'-DNDS_AUDIT_DECLARED_PIN={audit_pin}',
+                   f'-DNDS_AUDIT_MANIFEST_SHA256={audit_manifest}',
+                   f'-DNDS_CORE_IPO={"ON" if ipo else "OFF"}', f'-DNDS_PGO_MODE={mode}',
+                   f'-DNDS_CORE_IPO_JOBS={args.lto_jobs or args.jobs}', '-DNDS_PGO_REQUIRE_PROFILE=ON']
     # CPU execution is the engine default. Only the deliberate LLE build opts
     # out; image-specific whole services are separate declared capabilities.
     native=args.profile!='lle'
@@ -90,7 +108,8 @@ def build(args):
     app_flags=[f'-DNDS_TITLE_BOXART={title.relative(manifest.parent,boxart)}'] if boxart else []
     run([cmake,'-S',ENGINE/'launcher'/'app','-B',app,*flags,f'-DNDS_TITLE_MANIFEST={manifest}',*app_flags])
     run([cmake,'--build',app,'--target','nds-recomp','--parallel',str(args.jobs)])
-    identity={'profile':args.profile,'title_sha1':data['game']['sha1'],
+    identity={'profile':args.profile,'ipo':ipo,'pgo':mode,'title_sha1':data['game']['sha1'],
+              'local_main':audit_main,'declared_engine_pin':audit_pin,'manifest_sha256':audit_manifest,
               'engine':subprocess.check_output(['git','-C',str(ENGINE),'rev-parse','HEAD'],text=True).strip(),
               'title':subprocess.check_output(['git','-C',str(manifest.parent),'rev-parse','HEAD'],text=True).strip(),
               'banks':[b['name'] for b in json.loads((banks/'bank-plan.json').read_text())]}
@@ -101,28 +120,37 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--title',type=Path,required=True)
     p.add_argument('--build-dir',type=Path,required=True)
-    p.add_argument('--profile',choices=['quick','release','lle','qa-stop-on-miss'],default='quick')
+    p.add_argument('--profile',choices=['quick','review','release','lle','qa-stop-on-miss'],default='quick')
     p.add_argument('--rom',type=Path)
     p.add_argument('--toolchain-bin',type=Path)
     p.add_argument('--ui-root',type=Path)
     p.add_argument('--bios-dir',type=Path)
     p.add_argument('--sdk-root',type=Path,help='Explicit development override for the pinned native CPU SDK')
+    p.add_argument('--pgo',choices=['auto','off','generate','use'],default='auto',
+                   help='Optimized profiles train through normal Play and use matching compiler profiles')
+    p.add_argument('--ipo',choices=['auto','on','off'],default='auto',
+                   help='LTO for engine targets; defaults on in optimized profiles')
+    p.add_argument('--lto-jobs',type=int,help='LTO partitions; allow about 3 GiB each and retain host memory headroom')
     p.add_argument('--cache-dir',type=Path,help='Shared engine cache for every title (or NDS_CACHE_DIR)')
-    p.add_argument('--jobs',type=int,default=2)
+    p.add_argument('--jobs',type=int,default=4)
     p.add_argument('--plan-file',type=Path)
     p.add_argument('--bank')
     p.add_argument('--recompiler',type=Path)
     p.add_argument('--stage-dir',type=Path)
+    p.add_argument('--shard-cache-dir',type=Path,help='Runtime-produced native shard cache to stage; defaults to the build native-shards directory')
     p.add_argument('--archive',type=Path)
     p.add_argument('command',choices=['plan','prepare','bank','header','build','stage','package'])
     args=p.parse_args()
     if args.build_dir.resolve().drive.upper()=='C:': p.error('Choose a non-system build drive')
     if args.command in {'plan','prepare','build','package'} and not args.rom: p.error('An original cartridge is required')
     if args.jobs<1: p.error('--jobs must be positive')
+    if args.lto_jobs is not None and args.lto_jobs<1:p.error('--lto-jobs must be positive')
     if args.command in {'stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
     if args.command=='package' and (args.profile!='release' or not args.archive):p.error('Packaging needs --profile release and --archive')
-    if args.command=='package' and (args.ui_root or args.sdk_root):
-        p.error('Release packaging uses pinned dependencies; development source overrides are not allowed')
+    if args.command=='package' and (args.ui_root or args.sdk_root or args.bios_dir):
+        p.error('Release packaging uses pinned dependencies and FreeBIOS; development overrides and BIOS dumps are not allowed')
+    if args.command=='package' and (args.pgo not in {'auto','use'} or args.ipo=='off'):
+        p.error('Release packaging requires IPO and trained PGO')
     args.build_dir.mkdir(parents=True,exist_ok=True)
     # Process-local output roots also cover compilers and cached dependencies.
     out=args.build_dir.resolve()

@@ -1,3 +1,4 @@
+#include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
 
@@ -351,8 +352,8 @@ public:
 
     u32 FlushRequest = 0;
     u32 FlushAttributes = 0;
-    u32 ScrolledLine[448]; // not part of the hardware state, don't serialize
-    u32 ScrolledAttrLine[448]; // host presentation metadata
+    u32 ScrolledLine[kNdsMaxAdaptiveWidth]; // not part of the hardware state, don't serialize
+    u32 ScrolledAttrLine[kNdsMaxAdaptiveWidth]; // host presentation metadata
 };
 
 class Renderer3D

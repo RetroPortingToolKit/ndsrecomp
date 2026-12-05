@@ -48,7 +48,7 @@ option(NDS_BOOTSTRAP_FIRMWARE
 option(NDS_ENABLE_COMPUTE_RENDERER
     "Build the selected melonDS accelerated renderer (OpenGL 4.3 context)"
     ON)
-set(NDS_ACCELERATED_RENDERER "COMPUTE" CACHE STRING
+set(NDS_ACCELERATED_RENDERER "OPENGL" CACHE STRING
     "Developer build selection: COMPUTE or OPENGL native rasterization")
 set_property(CACHE NDS_ACCELERATED_RENDERER PROPERTY STRINGS COMPUTE OPENGL)
 option(NDS_BUILD_NATIVE_GL_TESTS "Build focused SDL3/native-GL context checks" OFF)
@@ -234,9 +234,21 @@ foreach(_experiment NDS_CAPTURE_VIEW_REUSE NDS_LEAN_DIAGNOSTICS)
         string(APPEND NDS_BUILD_VARIANT "-${_experiment}-v1")
     endif()
 endforeach()
+set(_nds_default_core_ipo OFF)
+if(NDS_BUILD_PROFILE MATCHES "^(review|release)$")
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(_nds_default_core_ipo ON)
+    elseif(NOT DEFINED NDS_CORE_IPO)
+        message(STATUS "NDS_CORE_IPO defaults OFF: engine LTO needs GCC C/C++ compilers; using the portable build")
+    endif()
+endif()
 option(NDS_CORE_IPO
     "GCC LTO for runner/core targets only; keep imported banks and SDK opaque"
-    OFF)
+    ${_nds_default_core_ipo})
+set(NDS_CORE_IPO_JOBS "${NDSRECOMP_COMPILE_JOBS}" CACHE STRING "Memory-bounded engine LTO partitions")
+if(NOT NDS_CORE_IPO_JOBS MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "NDS_CORE_IPO_JOBS must be a positive integer")
+endif()
 if(NDS_CORE_IPO)
     if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR
        NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR
@@ -728,6 +740,15 @@ endif()
 # The runner: runtime ABI + DS bus + CP15 + driver.
 # The portable ARMv4T/v5TE core (decoders + IR + the Tier-3 interpreter).
 add_library(nds_armv4t STATIC ${NDS_ARM_RECOMP_SOURCES})
+add_library(nds_headroom STATIC src/headroom.cpp)
+target_include_directories(nds_headroom PRIVATE src)
+add_executable(headroom_cost_probe EXCLUDE_FROM_ALL tests/headroom_cost_probe.cpp)
+target_include_directories(headroom_cost_probe PRIVATE src)
+target_link_libraries(headroom_cost_probe PRIVATE nds_headroom)
+if(NDS_CORE_IPO)
+  set_property(TARGET headroom_cost_probe PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
+target_link_libraries(nds_armv4t PUBLIC nds_headroom)
 target_include_directories(nds_armv4t PUBLIC
     ${NDS_ARM_RECOMP_INCLUDE_DIRS})
 
@@ -738,6 +759,7 @@ if(EXISTS "${NDS_RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
 endif()
 add_executable(nds_runner
     src/arm9_native.cpp
+    src/path_audit.cpp
     src/runtime_arm.cpp
     src/execution_region.cpp
     src/execution_model.cpp
@@ -816,8 +838,15 @@ add_executable(nds_runner
 set_target_properties(nds_runner PROPERTIES ENABLE_EXPORTS ON)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsMods.cmake")
 ndsrecomp_link_mods(nds_runner)
+set(NDS_AUDIT_MAIN_SHA "unavailable" CACHE STRING "Local origin/main at build time")
+set(NDS_AUDIT_DECLARED_PIN "unavailable" CACHE STRING "Title-declared engine source pin")
+set(NDS_AUDIT_MANIFEST_SHA256 "unavailable" CACHE STRING "Compiled title manifest identity")
 target_compile_definitions(nds_runner PRIVATE
-    NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>)
+    NDS_AUDIT_MAIN_SHA="${NDS_AUDIT_MAIN_SHA}"
+    NDS_AUDIT_DECLARED_PIN="${NDS_AUDIT_DECLARED_PIN}"
+    NDS_AUDIT_MANIFEST_SHA256="${NDS_AUDIT_MANIFEST_SHA256}"
+    NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>
+    NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>)
 if(NDS_NATIVE_CPU AND NDS_ARM9_DYNARMIC_ENABLED)
     target_compile_definitions(nds_runner PRIVATE NDS_NATIVE_CPU=1
         NDS_NATIVE_ROM_SHA1="${NDS_TITLE_ROM_SHA1}")
@@ -880,13 +909,13 @@ ndsrecomp_limit_link(nds_runner)
 if(NDS_CORE_IPO)
     # Do not enable global IPO: imported banks, the native SDK and slirp keep
     # their existing object/archive identities. Exported runtime ABI stays on.
-    foreach(_nds_core_target IN ITEMS nds_runner nds_armv4t nds_support)
+    foreach(_nds_core_target IN ITEMS nds_runner nds_armv4t nds_support nds_headroom)
         set_property(TARGET ${_nds_core_target} PROPERTY
             INTERPROCEDURAL_OPTIMIZATION TRUE)
-        # Override CMake's GCC -flto=auto with the declared two-worker budget.
-        target_compile_options(${_nds_core_target} PRIVATE -flto=2)
+        # The shared build chooses jobs by generated-unit/LTO memory cost.
+        target_compile_options(${_nds_core_target} PRIVATE -flto=${NDS_CORE_IPO_JOBS})
     endforeach()
-    target_link_options(nds_runner PRIVATE -flto=2)
+    target_link_options(nds_runner PRIVATE -flto=${NDS_CORE_IPO_JOBS})
 endif()
 if(NOT NDS_PGO_MODE STREQUAL "OFF")
     if(MSVC)
@@ -901,12 +930,10 @@ if(NOT NDS_PGO_MODE STREQUAL "OFF")
     # optimized objects. ccache's handling of -fprofile-use inputs is not
     # something a release artifact should depend on, so PGO builds always
     # compile directly.
-    if(NOT NDSRECOMP_COMPILER_CACHE STREQUAL "OFF")
-        message(FATAL_ERROR
-            "NDS_PGO_MODE=${NDS_PGO_MODE} requires "
-            "-DNDSRECOMP_COMPILER_CACHE=OFF so profile data, not a cache "
-            "hit, decides each object")
-    endif()
+    # Only these objects consume profiles. Leave SDK/bank compiler caching
+    # intact so switching phases never rebuilds unchanged generated code.
+    set_property(TARGET nds_runner PROPERTY C_COMPILER_LAUNCHER "")
+    set_property(TARGET nds_runner PROPERTY CXX_COMPILER_LAUNCHER "")
 
     # Deliberately no -fprofile-dir. On mingw-gcc 15.2 it mangles the object
     # directory into a nested path under the profile directory (prof/C~/Users/
@@ -1077,6 +1104,11 @@ add_custom_target(nds_build_id ALL
     COMMENT "Stamping git HEAD into nds_build_id.h"
     VERBATIM)
 add_dependencies(nds_runner nds_build_id)
+target_compile_definitions(nds_runner PRIVATE
+    NDS_QUALITY_PROFILE="${NDS_BUILD_PROFILE}"
+    NDS_QUALITY_IPO="$<BOOL:${NDS_CORE_IPO}>"
+    NDS_QUALITY_PGO="${NDS_PGO_MODE}"
+    NDS_QUALITY_RINGS="$<BOOL:${NDS_DIAGNOSTIC_RINGS}>")
 
 target_include_directories(nds_runner PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/generated"   # nds_build_id.h (build-time)
@@ -1173,6 +1205,10 @@ if(NDS_ARM9_DYNARMIC_ENABLED)
     endif()
     target_include_directories(nds_runner PRIVATE ${Boost_INCLUDE_DIR} ${Boost_INCLUDE_DIRS})
     target_link_libraries(nds_runner PRIVATE dynarmic merry::mcl)
+    add_executable(native_code_watch_test tests/native_code_watch_test.cpp)
+    target_include_directories(native_code_watch_test PRIVATE src ${Boost_INCLUDE_DIR} ${Boost_INCLUDE_DIRS})
+    target_link_libraries(native_code_watch_test PRIVATE dynarmic merry::mcl)
+    add_test(NAME native_code_watch_test COMMAND native_code_watch_test)
     add_executable(arm9_native_probe tests/arm9_dynarmic_probe.cpp)
     if(NDS_NATIVE_PRECISE_WRITES)
         target_compile_definitions(arm9_native_probe PRIVATE NDS_NATIVE_PRECISE_WRITES=1)
@@ -1518,6 +1554,7 @@ ndsrecomp_link_tomlpp(frontend_config_test)
 
   add_executable(spu_savestate_test tests/spu_savestate_test.cpp
       src/spu.cpp src/emu_profile.cpp src/dispatch_timing.cpp)
+  target_link_libraries(spu_savestate_test PRIVATE nds_headroom)
   target_include_directories(spu_savestate_test PRIVATE src vendor/melonds
       ${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/armv4t
       ${NDS_ARM_RECOMP_INCLUDE_DIRS})
@@ -1587,6 +1624,7 @@ ndsrecomp_link_tomlpp(frontend_config_test)
 
   add_executable(spu_capture_wrap_test tests/spu_capture_wrap_test.cpp
       src/spu.cpp src/emu_profile.cpp src/dispatch_timing.cpp)
+  target_link_libraries(spu_capture_wrap_test PRIVATE nds_headroom)
   target_include_directories(spu_capture_wrap_test PRIVATE src vendor/melonds
       ${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/armv4t
       ${NDS_ARM_RECOMP_INCLUDE_DIRS})
@@ -1617,10 +1655,12 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   target_compile_definitions(video_savestate_test PRIVATE
       NDS_BUILD_VIDEO_SAVESTATE_TEST=1)
   add_test(NAME video_savestate_test COMMAND video_savestate_test)
+  target_link_libraries(video_savestate_test PRIVATE nds_headroom)
   set_tests_properties(video_savestate_test PROPERTIES TIMEOUT 20)
   if(NDS_OFFLINE_ARM7)
     add_executable(offline_sound_test tests/offline_sound_test.cpp
         src/offline_arm7_sound.cpp src/spu.cpp)
+    target_link_libraries(offline_sound_test PRIVATE nds_headroom)
     target_include_directories(offline_sound_test PRIVATE src
         "${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/armv4t" ${NDS_ARM_RECOMP_INCLUDE_DIRS})
     add_test(NAME offline_sound_test COMMAND offline_sound_test)
@@ -1630,6 +1670,7 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   list(REMOVE_ITEM _native_raster_fixture tests/video_savestate_test.cpp)
   add_executable(native_3d_raster_test tests/native_3d_raster_test.cpp
       src/native_3d.cpp src/native_3d_raster.cpp ${_native_raster_fixture})
+  target_link_libraries(native_3d_raster_test PRIVATE nds_headroom)
   get_target_property(_native_raster_includes video_savestate_test INCLUDE_DIRECTORIES)
   target_include_directories(native_3d_raster_test PRIVATE ${_native_raster_includes})
   target_compile_definitions(native_3d_raster_test PRIVATE NDS_BUILD_VIDEO_SAVESTATE_TEST=1)

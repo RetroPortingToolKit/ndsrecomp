@@ -1,3 +1,4 @@
+#include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
 
@@ -2669,7 +2670,7 @@ void GPU3D::SetRenderXPos(u16 xpos) noexcept
 void GPU3D::SetRenderWidth(u32 width) noexcept
 {
     if (width < 256) width = 256;
-    if (width > 448) width = 448;
+    if (width > kNdsMaxAdaptiveWidth) width = kNdsMaxAdaptiveWidth;
     if (width & 1) width--;
     RenderWidth = width;
     if (CurrentRenderer) CurrentRenderer->SetRenderWidth(width);

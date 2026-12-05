@@ -29,6 +29,18 @@ preferences only when the shared settings file is absent; `save_path` retains
 an existing title's battery-save destination. Both are repository-relative
 data, and existing settings and save contents are never overwritten on import.
 
+`launcher.settings_aliases` maps older saved keys to the shared names. A title
+with an existing connectivity toggle declares `online_choice = true` and its
+`online_default`; online selection never changes the CPU engine. Titles with
+always-on connectivity retain that policy. The shared Controller page saves
+and forwards the generic virtual-stylus enable choice and key/pad bindings.
+HD defaults come from title data; explicit saved on/off and resolution choices
+remain authoritative.
+
+ROM-backed reconstruction recipes may declare `source_sha256` on a source
+segment and `expected_sha256` on its output bank. These are build-input checks
+against the original image; they do not restrict runtime mod writes.
+
 `quick` is the default development profile. `release` selects optimization and
 compiles diagnostic rings and the listener out. `lle` is a deliberate reference
 build; `qa-stop-on-miss` is a development coverage stop. A player build always
@@ -37,6 +49,16 @@ there without a player setting. Exit lines report native versus interpreted
 guest instruction counts separately for each processor, across resets and
 current-build state loads. Whole services that replace execution do not invent
 guest instruction counts from host calls or approximate cycle charges.
+The `review` profile uses optimized Release code with sampling and trace rings
+off, retaining only a private development connection for prepared scenes and
+pause/resume. The release profile compiles this review connection out too.
+It cannot be packaged as a release. Presentation choices are limited by each
+title's declared `display.adaptive_width` capability.
+Release also disables host, emulation, dispatch and PC sampling, plus card,
+DMA and network trace writes. Environment variables cannot re-enable them.
+Development builds keep those diagnostic surfaces available. The existing
+Prime native OpenGL renderer and immutable capture-view reuse are shared HLE
+defaults; this does not introduce a new optimization.
 
 Executable inputs come from cartridge headers, decompressed overlays and
 autoload-table copies. Coverage supplies addresses and modes, never runtime
@@ -76,8 +98,20 @@ The shared UI's existing `LNG_SCRIPT=wait-ready;play` and
 `LNG_TEST_HIDDEN=1` use the normal Play handler without desktop automation.
 Unattended game windows also use `NDS_FRONTEND_HIDDEN=1` and
 `NDS_FRONTEND_AUDIO_MUTE=1`. Owner review uses normal windows and audio.
+For an offline review through that same Play handler, combine
+`NDS_OWNER_REVIEW=1` with `NDS_OWNER_REVIEW_OFFLINE=1`; the shared launcher then
+disables network/WFC startup without changing its normal connected default.
+`NDS_OWNER_REVIEW_PORT` forwards the existing runner port selection during
+owner review, allowing isolated background checks beside a live playtest.
 
 The engine's `package` command accepts only release-profile output and clean
 source on default-branch history. It stages pinned live-provider tools, licenses
 and source identities, and uses the shared archive/import-closure checks. A
 quick application cannot be labelled as a release.
+It refuses retail BIOS build inputs. Native shards are built by the existing
+`tools/compile_live_shards.py` provider from execution of the player's original
+image. Select that cache with `--shard-cache-dir`, or keep it under the build's
+`native-shards` directory. The stager selects only matching provider identities
+and emits compiled libraries and a relative index, excluding snapshots, logs
+and intermediate source. Titles declaring `package.prebuilt_native_shards`
+cannot package a release without those precompiled libraries.

@@ -6,6 +6,7 @@
 #include "nds_screen_layout_settings.h"
 #include "sha1.h"
 #include "recomp_mod.h"
+#include <SDL3/SDL.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -98,8 +99,13 @@ struct ModState {
     bool cross_window_mouse_capture = false;
     bool prime_controls = NDS_TITLE_PRIME_CONTROLS;
     bool diagnostics = true;
+    bool online_play = NDS_TITLE_ONLINE && NDS_TITLE_ONLINE_DEFAULT;
     std::string renderer_type = NDS_TITLE_RENDERER;
     int virtual_stylus_sensitivity = 20;
+    int virtual_stylus = 0;
+    std::array<int,2> virtual_stylus_keys{SDL_SCANCODE_TAB,0};
+    std::array<int,2> virtual_stylus_pad{
+        RECOMP_LAUNCHER_PAD_AXIS(4,1),RECOMP_LAUNCHER_PAD_BUTTON(0)};
     int pad_aim_sensitivity = 100;
     ModState();
     std::map<std::string, std::string> action_bindings;
@@ -131,15 +137,43 @@ struct ModState {
     std::string last_error;
 };
 
+std::string stylus_key_name(int code) {
+    if (code <= 0 || code >= SDL_SCANCODE_COUNT) return "None";
+    const char* name=SDL_GetScancodeName(static_cast<SDL_Scancode>(code));
+    return name&&*name?name:"None";
+}
+const char* stylus_pad_name(int binding) {
+    // Shared launcher encodings use SDL's standard button/axis indices.
+    static constexpr const char* buttons[]={"Pad A","Pad B","Pad X","Pad Y",
+        "Pad Back","None","Pad Start","Pad L3","Pad R3","Pad LB","Pad RB",
+        "Pad Up","Pad Down","Pad Left","Pad Right"};
+    if(RECOMP_LAUNCHER_PAD_IS_BUTTON(binding)) {
+        const int index=RECOMP_LAUNCHER_PAD_BUTTON_CODE(binding);
+        if(index>=0&&index<static_cast<int>(std::size(buttons)))return buttons[index];
+    }
+    if(RECOMP_LAUNCHER_PAD_IS_AXIS(binding)&&RECOMP_LAUNCHER_PAD_AXIS_POSITIVE(binding)) {
+        const int axis=RECOMP_LAUNCHER_PAD_AXIS_CODE(binding);
+        if(axis==4)return "Pad LT";
+        if(axis==5)return "Pad RT";
+    }
+    return "None";
+}
+std::vector<std::pair<std::string,std::string>> stylus_launch_args(const ModState& mods) {
+    return {{"--virtual-stylus",mods.virtual_stylus<0?"off":"on"},
+        {"--virtual-stylus-bind",stylus_key_name(mods.virtual_stylus_keys[0])},
+        {"--virtual-stylus-tap-bind",stylus_key_name(mods.virtual_stylus_keys[1])},
+        {"--virtual-stylus-pad-hold-bind",stylus_pad_name(mods.virtual_stylus_pad[0])},
+        {"--virtual-stylus-pad-tap-bind",stylus_pad_name(mods.virtual_stylus_pad[1])}};
+}
+
 // Each launcher starts exactly the engine it was built for, online or not.
 const char* runner_filename_arg() {
     return NDS_RUNNER_FILENAME;
 }
 
-// Wireless and Nintendo WFC (Wiimmfi) are always on; they are not a player
-// option (owner decision 2026-11-19, beads-lqa.66). A broken connection is a
-// bug to fix, not something to switch off. The engine, execution model and
-// native host profile are the build's own.
+// Titles with always-on WFC keep that policy (beads-lqa.66). Title data may
+// also declare an existing connectivity choice. Neither selects another CPU
+// engine or a reference executable.
 struct RunnerLaunchProfile {
     const char* runner;
     const char* execution_model;
@@ -148,9 +182,14 @@ struct RunnerLaunchProfile {
     const char* wfc;
     const char* wfc_provider;
 };
-RunnerLaunchProfile runner_launch_profile(const ModState&) {
+RunnerLaunchProfile runner_launch_profile(const ModState& mods) {
+    const char* review=std::getenv("NDS_OWNER_REVIEW");
+    const char* offline=std::getenv("NDS_OWNER_REVIEW_OFFLINE");
+    const char* training=std::getenv("NDS_PGO_TRAINING");
+    const bool connected=NDS_TITLE_ONLINE && (!NDS_TITLE_ONLINE_CHOICE || mods.online_play) && !(training && !std::strcmp(training,"1")) && !(review && offline &&
+        !std::strcmp(review,"1") && !std::strcmp(offline,"1"));
     return {runner_filename_arg(), runner_execution_model_arg(), kNativePerformance,
-            NDS_TITLE_ONLINE ? "on" : "off", NDS_TITLE_ONLINE ? "on" : "off", "wiimmfi"};
+            connected ? "on" : "off", connected ? "on" : "off", "wiimmfi"};
 }
 
 const char* runner_files_error(const std::filesystem::path& directory) {
@@ -214,7 +253,8 @@ struct WidescreenChoice {
     int width;
 };
 
-constexpr std::array<WidescreenChoice, 6> kWidescreenChoices{{
+const std::vector<WidescreenChoice> kWidescreenChoices=[] {
+    std::vector<WidescreenChoice> choices{
     {"adaptive", "Fit to screen", 0},
     {"fixed-4-3", "4:3", 256},
     {"fixed-5-3", "5:3", 320},
@@ -223,7 +263,13 @@ constexpr std::array<WidescreenChoice, 6> kWidescreenChoices{{
     // Round 192 * 16 / 9 to the nearest even raster width. Existing IDs/indices
     // stay stable, and the runner renders the extra geometry at this width.
     {"fixed-16-9", "16:9", 342},
-}};
+    {"fixed-32-9", "32:9", 684},
+    };
+    choices.erase(std::remove_if(choices.begin(),choices.end(),[](const auto& choice) {
+        return choice.width>NDS_TITLE_WIDESCREEN_MAX_WIDTH;
+    }),choices.end());
+    return choices;
+}();
 
 struct SensitivityChoice {
     int percent;
@@ -527,10 +573,13 @@ void load_mod_state(ModState& state) {
     int settings_version = 0;
     bool saw_mouse_sensitivity = false;
     bool saw_virtual_stylus_sensitivity = false;
+    bool saw_hd_rendering = false, saw_internal_resolution = false;
     while (std::getline(file, line)) {
         const size_t equals = line.find('=');
         if (equals == std::string::npos) continue;
-        const std::string key = line.substr(0, equals);
+        std::string key = line.substr(0, equals);
+        for (const auto& alias : std::initializer_list<std::pair<const char*,const char*>> NDS_TITLE_SETTINGS_ALIASES)
+            if (key == alias.first) {key = alias.second;break;}
         const std::string value = line.substr(equals + 1);
         if (key == "settings_version") {
             char* end = nullptr;
@@ -538,9 +587,19 @@ void load_mod_state(ModState& state) {
             if (end && *end == '\0' && parsed >= 0)
                 settings_version = static_cast<int>(parsed);
         } else if (key == "wireless_online_play") {
-            // Retired: online play is always on. A value saved by an older
-            // launcher (including an explicit Off) is ignored and dropped on
-            // the next save.
+            if (NDS_TITLE_ONLINE_CHOICE)
+                state.online_play = value == "true";
+        } else if (key == "virtual_stylus") {
+            char* end = nullptr;const long parsed=std::strtol(value.c_str(),&end,10);
+            if(end&&end!=value.c_str()&&!*end&&parsed>=-1&&parsed<=1)
+                state.virtual_stylus=static_cast<int>(parsed);
+        } else if (key == "virtual_stylus_key_bind" || key == "virtual_stylus_tap_key_bind" ||
+                   key == "virtual_stylus_pad_hold_bind" || key == "virtual_stylus_pad_tap_bind") {
+            const bool pad=key.find("_pad_")!=std::string::npos;
+            const unsigned index=key.find("_tap_")!=std::string::npos?1:0;
+            char* end=nullptr;const long parsed=std::strtol(value.c_str(),&end,10);
+            if(end&&end!=value.c_str()&&!*end&&parsed>=0&&parsed<=511&&nds_valid_binding(static_cast<int>(parsed),pad))
+                (pad?state.virtual_stylus_pad:state.virtual_stylus_keys)[index]=static_cast<int>(parsed);
         } else if (key == "adaptive_widescreen") {
             state.adaptive_widescreen = value != "false" && value != "0";
         } else if (key == "widescreen_mode") {
@@ -548,11 +607,14 @@ void load_mod_state(ModState& state) {
                 state.widescreen_mode = value;
         } else if (key == "hd_rendering") {
             state.hd_rendering = value == "true";
+            saw_hd_rendering = true;
         } else if (key == "internal_resolution") {
             char* end = nullptr;
             const long parsed = std::strtol(value.c_str(), &end, 10);
-            if (end && *end == 0 && parsed >= 1 && parsed <= 12)
+            if (end && *end == 0 && parsed >= 1 && parsed <= 12) {
                 state.internal_resolution = static_cast<int>(parsed);
+                saw_internal_resolution = true;
+            }
         } else if (key == "hd_antialiasing") {
             if (value == "0" || value == "2" || value == "4" || value == "8")
                 state.hd_antialiasing = std::stoi(value);
@@ -681,6 +743,9 @@ void load_mod_state(ModState& state) {
             }
         }
     }
+    // Older launchers represented the HD toggle by resolution alone.
+    if (!settings_version && saw_internal_resolution && !saw_hd_rendering)
+        state.hd_rendering = state.internal_resolution > 1;
     if (settings_version < 2) {
         if (saw_mouse_sensitivity && state.mouse_sensitivity == 100)
             state.mouse_sensitivity = 30;
@@ -720,6 +785,13 @@ bool save_mod_state(ModState& state) {
             return false;
         }
         file << "settings_version=13\n";
+        if (NDS_TITLE_ONLINE_CHOICE)
+            file << "wireless_online_play=" << (state.online_play ? "true" : "false") << '\n';
+        file << "virtual_stylus=" << state.virtual_stylus << '\n'
+             << "virtual_stylus_key_bind=" << state.virtual_stylus_keys[0] << '\n'
+             << "virtual_stylus_tap_key_bind=" << state.virtual_stylus_keys[1] << '\n'
+             << "virtual_stylus_pad_hold_bind=" << state.virtual_stylus_pad[0] << '\n'
+             << "virtual_stylus_pad_tap_bind=" << state.virtual_stylus_pad[1] << '\n';
         file << "adaptive_widescreen="
              << (state.adaptive_widescreen ? "true" : "false") << '\n'
              << "widescreen_mode=" << widescreen_choice(state).value << '\n'
@@ -802,6 +874,7 @@ const std::vector<int>& visible_features() {
         if (NDS_TITLE_HD_RENDERING) out.push_back(2);
         out.push_back(3); // Recording is provided for every title.
         if (NDS_TITLE_FRAME_INTERPOLATION) out.push_back(4);
+        if (NDS_TITLE_ONLINE_CHOICE) out.push_back(5);
         return out;
     }();
     return features;
@@ -921,6 +994,17 @@ int mod_feature_get(void* context, int index,
         copy_text(output->status,
                   state->diagnostics ? "Enabled" : "Disabled");
         output->enabled = state->diagnostics ? 1 : 0;
+    } else if (index == 5) {
+        copy_text(output->id, "online-play");
+        copy_text(output->package_id, NDS_TITLE_MOD_PREFIX "-online-play");
+        copy_text(output->package_version, "0.1.0");
+        copy_text(output->package_name, "Online play");
+        copy_text(output->name, "Online play");
+        copy_text(output->description, "Enable Nintendo Wi-Fi Connection services. Restart the game to apply.");
+        copy_text(output->author, "ndsrecomp");
+        copy_text(output->group, "Connectivity");
+        copy_text(output->status, state->online_play ? "Enabled" : "Offline");
+        output->enabled = state->online_play;
     } else {
         copy_text(output->id, "prime-controls");
         copy_text(output->package_id, NDS_TITLE_MOD_PREFIX "-prime-controls");
@@ -953,6 +1037,11 @@ int mod_feature_enable(void* context, const char* package_id,
                        const char* feature_id, int enabled) {
     if (!context || !package_id || !feature_id) return 0;
     auto* state = static_cast<ModState*>(context);
+    if (NDS_TITLE_ONLINE_CHOICE && std::strcmp(package_id, NDS_TITLE_MOD_PREFIX "-online-play") == 0 &&
+        std::strcmp(feature_id, "online-play") == 0) {
+        state->online_play = enabled != 0;
+        return 1;
+    }
     if (is_widescreen_feature(package_id, feature_id)) {
         state->adaptive_widescreen = enabled != 0;
         if (state->adaptive_widescreen &&
@@ -1743,8 +1832,8 @@ std::wstring env_value(const wchar_t* name) {
 //      to the bundled toolchain and synthesizes the command from paths it
 //      discovers beside its own exe (runner main.cpp bundled_tcc_command),
 //      which keeps the launcher from having to know the toolchain's layout.
-//      The cache is game_dir\live-shard-cache -- exactly where make_release
-//      stages the prebuilt gcc shards, so they are scanned on the first poll.
+//      The cache is game_dir\live-shard-cache, where the shared engine
+//      stager puts precompiled native shards for the first cache scan.
 //
 // This function used to probe for a sibling ndsrecomp-live-overlay-provider
 // tree plus C:\msys64 gcc and check THAT first. On any machine that had such a
@@ -1922,6 +2011,16 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
 #endif
 
     const RunnerLaunchProfile profile = runner_launch_profile(mods);
+    std::string review_port;
+    if(const char* review=std::getenv("NDS_OWNER_REVIEW");review && !std::strcmp(review,"1")) {
+        if(const char* requested=std::getenv("NDS_OWNER_REVIEW_PORT");requested && *requested) {
+            char* end=nullptr;const unsigned long port=std::strtoul(requested,&end,10);
+            if(!end || *end || port==0 || port>65535) {
+                show_launch_error("The review connection port is invalid.");return false;
+            }
+            review_port=std::to_string(port);
+        }
+    }
     const std::filesystem::path runner = game_dir / profile.runner;
     const std::filesystem::path config = game_dir / "game.toml";
 
@@ -2031,6 +2130,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         L" --startup-mode automatic --boot direct";
 
     append_arg(command, L"--network", widen(profile.network));
+    if(!review_port.empty())append_arg(command,L"--port",widen(review_port.c_str()));
     append_arg(command, L"--wfc", widen(profile.wfc));
     append_arg(command, L"--wfc-provider", widen(profile.wfc_provider));
 
@@ -2042,6 +2142,8 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_arg(command, L"--diagnostics",
                mods.diagnostics ? L"on" : L"off");
     append_arg(command, L"--diagnostics-dir", diagnostics_dir.wstring());
+    for(const auto& [name,value]:stylus_launch_args(mods))
+        append_arg(command,widen(name.c_str()).c_str(),widen(value.c_str()));
     append_arg(command, L"--runtime-settings-path",
                mods.settings_path.wstring());
     append_savestate_dir_arg(command, data_dir);
@@ -2141,12 +2243,14 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_arg(args, "--startup-mode", "automatic");
     append_arg(args, "--boot", "direct");
     append_arg(args, "--network", profile.network);
+    if(!review_port.empty())append_arg(args,"--port",review_port);
     append_arg(args, "--wfc", profile.wfc);
     append_arg(args, "--wfc-provider", profile.wfc_provider);
     append_arg(args, "--firmware-state-path", firmware_state.string());
     if (!save_path.empty()) append_arg(args,"--save-path",save_path.string());
     append_arg(args, "--diagnostics", mods.diagnostics ? "on" : "off");
     append_arg(args, "--diagnostics-dir", diagnostics_dir.string());
+    for(const auto& [name,value]:stylus_launch_args(mods))append_arg(args,name,value);
     append_arg(args, "--runtime-settings-path",
                mods.settings_path.string());
     append_savestate_dir_arg(args, data_dir);
@@ -2212,6 +2316,11 @@ void apply_saved_launcher_settings(
     settings->renderer =
         renderer_type_to_settings_index(state.renderer_type.c_str());
     settings->volume = state.volume;
+#if defined(RECOMP_LAUNCHER_HAS_VIRTUAL_STYLUS)
+    settings->virtual_stylus=state.virtual_stylus;
+    std::copy(state.virtual_stylus_keys.begin(),state.virtual_stylus_keys.end(),settings->assist_key_bind);
+    std::copy(state.virtual_stylus_pad.begin(),state.virtual_stylus_pad.end(),settings->assist_pad_bind);
+#endif
     settings->player_src[0] = state.player_src;
     copy_text(settings->player_gamepad_guid[0],
               state.player_gamepad_guid.c_str());
@@ -2230,6 +2339,11 @@ void capture_launcher_settings(
     state->antialiasing = settings.antialiasing;
     state->renderer_type = settings_index_to_renderer_type(settings.renderer);
     state->volume = settings.volume;
+#if defined(RECOMP_LAUNCHER_HAS_VIRTUAL_STYLUS)
+    state->virtual_stylus=settings.virtual_stylus;
+    std::copy_n(settings.assist_key_bind,2,state->virtual_stylus_keys.begin());
+    std::copy_n(settings.assist_pad_bind,2,state->virtual_stylus_pad.begin());
+#endif
     state->player_src = settings.player_src[0];
     state->player_gamepad_guid = settings.player_gamepad_guid[0];
 }
@@ -2257,6 +2371,12 @@ int main(int argc, char** argv) {
     settings.renderer = renderer_type_to_settings_index(kDefaultRendererType);
     std::copy(kNdsDefaultKeys.begin(), kNdsDefaultKeys.end(), settings.player_key_bind[0]);
     std::copy(kNdsDefaultPad.begin(), kNdsDefaultPad.end(), settings.player_pad_bind[0]);
+#if defined(RECOMP_LAUNCHER_HAS_VIRTUAL_STYLUS)
+    settings.virtual_stylus=0;
+    settings.assist_key_bind[0]=SDL_SCANCODE_TAB;
+    settings.assist_pad_bind[0]=RECOMP_LAUNCHER_PAD_AXIS(4,1);
+    settings.assist_pad_bind[1]=RECOMP_LAUNCHER_PAD_BUTTON(0);
+#endif
     const RecompLauncherCSettings default_settings = settings;
 
     static const char* const sha1[] = {

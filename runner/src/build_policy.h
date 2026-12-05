@@ -5,3 +5,6 @@
 #ifndef NDS_DIAGNOSTIC_RINGS
 #define NDS_DIAGNOSTIC_RINGS 1
 #endif
+#ifndef NDS_REVIEW_INTERFACE
+#define NDS_REVIEW_INTERFACE 0
+#endif

@@ -21,6 +21,9 @@
 
 #include "state.h"
 #include "scheduler.h"
+#if defined(NDS_AUDIT_MAIN_SHA)
+#include "path_audit.h"
+#endif
 #if defined(NDS_OFFLINE_ARM7)
 #include "offline_arm7.h"
 #endif
@@ -1563,6 +1566,9 @@ bool nds_savestate_load_core(const std::string& path,
 
     CoreState previous{};
     if (!export_core_state(&previous, error)) return false;
+#if defined(NDS_AUDIT_MAIN_SHA)
+    nds_path_audit_before_restore();
+#endif
     if (!import_core_state(loaded, error)) {
         const std::string primary = error ? *error : std::string{};
         std::string rollback_error;

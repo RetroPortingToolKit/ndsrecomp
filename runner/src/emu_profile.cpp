@@ -44,6 +44,7 @@ bool g_configured = false;
 // like 1009 it cannot phase-lock to a power-of-two periodicity in round
 // structure (the 64-cycle rendezvous grid, the 1024-cycle SPU deadline).
 uint64_t parse_modulus() {
+    if (!NDS_DIAGNOSTIC_RINGS) return 0;
     const char* v = std::getenv("NDS_PROFILE_EMU");
     if (!v || !v[0]) return kNdsLeanDiagnostics ? 0u : 31u;
     if (std::strcmp(v, "off") == 0 || std::strcmp(v, "0") == 0) return 0u;
@@ -59,6 +60,7 @@ uint64_t parse_modulus() {
 // NDS_PROFILE_EMU_BUS, same grammar, for the independently-gated bus
 // breakdown. Left at the 1009 house modulus: this gate IS per guest access.
 uint64_t parse_bus_modulus() {
+    if (!NDS_DIAGNOSTIC_RINGS) return 0;
     const char* v = std::getenv("NDS_PROFILE_EMU_BUS");
     if (!v || !v[0]) return kNdsLeanDiagnostics ? 0u : 1009u;
     if (std::strcmp(v, "off") == 0 || std::strcmp(v, "0") == 0) return 0u;
@@ -88,6 +90,11 @@ const char* const kBusNames[NDS_EMU_BUS_PATH_COUNT] = {
 void ensure_configured() {
     if (g_configured) return;
     g_configured = true;
+    if (!NDS_DIAGNOSTIC_RINGS) {
+        g_modulus = g_bus_modulus = 0;
+        g_enabled = false;
+        return;
+    }
     // The tick source and its overhead calibration are shared with
     // dispatch_timing; calibrating here as well would measure the same TSC
     // twice and could publish two different ns-per-tick scales for buckets
