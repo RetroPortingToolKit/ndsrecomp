@@ -1,0 +1,659 @@
+{
+ "about": "Reviewed native code of the embedded Python shipped in overlay_toolchain/python (run by nds_runner.exe as the live overlay provider, compile_live_shards.py). Every native file, and every native member of a zip in the payload, must be a module listed under its distribution with the same SHA-256, show its evidence bytes, list a component for every library family found in it and have every component notice. Patterns are Python regular expressions over the file bytes. Texts are byte-exact upstream files; sha256 is of the committed file.",
+ "texts": {
+  "cpython-3.13.1-license.rst.txt": {
+   "component": "CPython incorporated software",
+   "version": "3.13.1",
+   "sha256": "fde6c4707ae1b5a637285ca44162602bd94fa388a6f6157f1e4aceac113b8bde",
+   "upstream": "https://raw.githubusercontent.com/python/cpython/v3.13.1/Doc/license.rst"
+  },
+  "openssl-3.0.15-LICENSE.txt": {
+   "component": "OpenSSL",
+   "version": "3.0.15",
+   "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+   "upstream": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.0.15/LICENSE.txt"
+  },
+  "expat-2.6.4-COPYING.txt": {
+   "component": "expat",
+   "version": "2.6.4",
+   "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534",
+   "upstream": "https://raw.githubusercontent.com/libexpat/libexpat/R_2_6_4/expat/COPYING"
+  },
+  "mpdecimal-4.0.0-COPYRIGHT.txt": {
+   "component": "libmpdec",
+   "version": "4.0.0",
+   "sha256": "2713324211652ce4a60e6e21e54f9dc3004299e591b0933a352f1a89c5fb53c2",
+   "upstream": "https://www.bytereef.org/software/mpdecimal/releases/mpdecimal-4.0.0.tar.gz",
+   "member": "mpdecimal-4.0.0/COPYRIGHT.txt",
+   "archive_sha256": "942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c"
+  },
+  "xz-5.2.5-COPYING.txt": {
+   "component": "xz (liblzma)",
+   "version": "5.2.5",
+   "sha256": "bcb02973ef6e87ea73d331b3a80df7748407f17efdb784b61b47e0e610d3bb5c",
+   "upstream": "https://raw.githubusercontent.com/tukaani-project/xz/v5.2.5/COPYING",
+   "version_source": "https://raw.githubusercontent.com/python/cpython/v3.13.1/PCbuild/get_externals.bat (xz-5.2.5)"
+  },
+  "bzip2-1.0.8-LICENSE.txt": {
+   "component": "bzip2",
+   "version": "1.0.8",
+   "sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+   "upstream": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+   "member": "bzip2-1.0.8/LICENSE",
+   "archive_sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+  },
+  "zlib-1.3.1-LICENSE.txt": {
+   "component": "zlib",
+   "version": "1.3.1",
+   "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+   "upstream": "https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE"
+  },
+  "libffi-3.4.4-LICENSE.txt": {
+   "component": "libffi",
+   "version": "3.4.4",
+   "sha256": "2c9c2acb9743e6b007b91350475308aee44691d96aa20eacef8e199988c8c388",
+   "upstream": "https://raw.githubusercontent.com/libffi/libffi/v3.4.4/LICENSE",
+   "version_source": "https://raw.githubusercontent.com/python/cpython/v3.13.1/PCbuild/get_externals.bat (libffi-3.4.4)"
+  },
+  "sqlite-3.45.3-LICENSE.md.txt": {
+   "component": "SQLite",
+   "version": "3.45.3",
+   "sha256": "9c6479123f32a1ed50d9a0af203dfe8972e65035b0cdeef436b5f8d0924517fe",
+   "upstream": "https://raw.githubusercontent.com/sqlite/sqlite/version-3.45.3/LICENSE.md",
+   "note": "public-domain dedication (blessing) as published in the SQLite source tree at version-3.45.3"
+  },
+  "mimalloc-2.1.2-LICENSE.txt": {
+   "component": "mimalloc",
+   "version": "2.1.2",
+   "sha256": "19c99805e7a44a34b297a75d1edea9985e300066dfc024d5c99d4236d4573b5d",
+   "upstream": "https://raw.githubusercontent.com/microsoft/mimalloc/v2.1.2/LICENSE",
+   "version_source": "https://raw.githubusercontent.com/python/cpython/v3.13.1/Include/internal/mimalloc/mimalloc.h (MI_MALLOC_VERSION 212)"
+  },
+  "hacl-star-bb3d0dc-LICENSE.txt": {
+   "component": "HACL*",
+   "version": "bb3d0dc8d9d15a5cd51094d5b69e70aa09005ff0",
+   "sha256": "998ce04fb8ad9dedb0bc1b44938f8c3dcf1089780fa105ce1c8c30fb5554d78c",
+   "upstream": "https://raw.githubusercontent.com/hacl-star/hacl-star/bb3d0dc8d9d15a5cd51094d5b69e70aa09005ff0/dist/LICENSE.txt",
+   "version_source": "https://raw.githubusercontent.com/python/cpython/v3.13.1/Modules/_hacl/refresh.sh (expected_hacl_star_rev)"
+  }
+ },
+ "families": {
+  "zlib": [
+   "(?:in|de)flate \\d+\\.\\d+(?:\\.\\d+)? Copyright",
+   "incorrect header check",
+   "zlib-ng"
+  ],
+  "expat": [
+   "expat_\\d+\\.\\d+\\.\\d+"
+  ],
+  "libmpdec": [
+   "libmpdec"
+  ],
+  "lzma": [
+   "liblzma",
+   "lzma_code"
+  ],
+  "bzip2": [
+   "BZ2_bz",
+   "\\d\\.\\d\\.\\d+, \\d+-[A-Z][a-z]{2}-\\d{4}"
+  ],
+  "openssl": [
+   "OpenSSL \\d",
+   "OPENSSL_"
+  ],
+  "libffi": [
+   "ffi_call",
+   "ffi_prep_cif"
+  ],
+  "sqlite": [
+   "SQLite format 3",
+   "sqlite3_"
+  ],
+  "hacl": [
+   "Hacl_"
+  ],
+  "mimalloc": [
+   "mimalloc"
+  ],
+  "tcl": [
+   "Tcl_CreateInterp",
+   "tcl8"
+  ],
+  "tk": [
+   "Tk_MainWindow",
+   "tk8"
+  ],
+  "zstd": [
+   "ZSTD_"
+  ],
+  "brotli": [
+   "BrotliDecoder"
+  ],
+  "libpng": [
+   "libpng"
+  ],
+  "libjpeg": [
+   "libjpeg"
+  ],
+  "freetype": [
+   "FT_Init_FreeType"
+  ],
+  "pcre": [
+   "pcre2?_compile"
+  ]
+ },
+ "components": {
+  "cpython": {
+   "notices": [
+    {
+     "bundle": "LICENSE.txt",
+     "contains": "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt"
+    }
+   ]
+  },
+  "msvc-distributable": {
+   "notices": [
+    {
+     "bundle": "LICENSE.txt",
+     "contains": "Microsoft Distributable Code"
+    }
+   ]
+  },
+  "mersenne-twister": {
+   "notices": [
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "Mersenne Twister"
+    }
+   ]
+  },
+  "siphash": {
+   "notices": [
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "SipHash24"
+    }
+   ]
+  },
+  "dtoa": {
+   "notices": [
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "strtod and dtoa"
+    }
+   ]
+  },
+  "cfuhash": {
+   "notices": [
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "cfuhash"
+    }
+   ]
+  },
+  "asyncio": {
+   "notices": [
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "asyncio"
+    }
+   ]
+  },
+  "hacl-star": {
+   "families": [
+    "hacl"
+   ],
+   "notices": [
+    {
+     "file": "hacl-star-bb3d0dc-LICENSE.txt"
+    }
+   ]
+  },
+  "mimalloc-2.1.2": {
+   "families": [
+    "mimalloc"
+   ],
+   "notices": [
+    {
+     "file": "mimalloc-2.1.2-LICENSE.txt"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "mimalloc"
+    }
+   ]
+  },
+  "zlib-1.3.1": {
+   "families": [
+    "zlib"
+   ],
+   "notices": [
+    {
+     "file": "zlib-1.3.1-LICENSE.txt"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "zlib"
+    }
+   ]
+  },
+  "blake2": {
+   "families": [],
+   "notices": [],
+   "no_notice_reason": "BLAKE2 reference code vendored in CPython Modules/_blake2/impl, offered under CC0-1.0, the OpenSSL licence or Apache-2.0 at the user's option; distributed here under CC0-1.0, which has no notice condition"
+  },
+  "expat-2.6.4": {
+   "families": [
+    "expat"
+   ],
+   "notices": [
+    {
+     "file": "expat-2.6.4-COPYING.txt"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "expat"
+    }
+   ]
+  },
+  "libmpdec-4.0.0": {
+   "families": [
+    "libmpdec"
+   ],
+   "notices": [
+    {
+     "file": "mpdecimal-4.0.0-COPYRIGHT.txt"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "libmpdec"
+    }
+   ]
+  },
+  "bzip2-1.0.8": {
+   "families": [
+    "bzip2"
+   ],
+   "notices": [
+    {
+     "file": "bzip2-1.0.8-LICENSE.txt"
+    },
+    {
+     "bundle": "LICENSE.txt",
+     "contains": "bzip2/libbzip2 version 1.0.8"
+    }
+   ]
+  },
+  "xz-5.2.5": {
+   "families": [
+    "lzma"
+   ],
+   "notices": [
+    {
+     "file": "xz-5.2.5-COPYING.txt"
+    }
+   ]
+  },
+  "openssl-3.0.15": {
+   "families": [
+    "openssl"
+   ],
+   "notices": [
+    {
+     "file": "openssl-3.0.15-LICENSE.txt"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "OpenSSL"
+    }
+   ]
+  },
+  "libffi-3.4.4": {
+   "families": [
+    "libffi"
+   ],
+   "notices": [
+    {
+     "file": "libffi-3.4.4-LICENSE.txt"
+    },
+    {
+     "file": "cpython-3.13.1-license.rst.txt",
+     "contains": "libffi"
+    }
+   ]
+  },
+  "sqlite-3.45.3": {
+   "families": [
+    "sqlite"
+   ],
+   "notices": [
+    {
+     "file": "sqlite-3.45.3-LICENSE.md.txt"
+    }
+   ]
+  }
+ },
+ "distributions": {
+  "python-3.13.1-embed-amd64": {
+   "archive": "python-3.13.1-embed-amd64.zip",
+   "archive_sha256": "7b7923ff0183a8b8fca90f6047184b419b108cb437f75fc1c002f9d2f8bcec16",
+   "upstream": "https://www.python.org/ftp/python/3.13.1/python-3.13.1-embed-amd64.zip",
+   "licence": "LICENSE.txt",
+   "licence_sha256": "62bec384df47b0328307db41455ff6ea2559e5546b394ac69148561b21703120",
+   "version_sources": [
+    "https://raw.githubusercontent.com/python/cpython/v3.13.1/PCbuild/get_externals.bat"
+   ],
+   "modules": {
+    "_asyncio.pyd": {
+     "sha256": "4c6d6690e91974804c1eaf77827ea63882711689baff0718a246796ff40b2a23",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_bz2.pyd": {
+     "sha256": "55894b2b98d01f37b9a8cf4daf926d0161ff23c2fb31c56f9dbbac3a61932712",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "bzip2-1.0.8"
+     ],
+     "evidence": [
+      "1\\.0\\.8, 13-Jul-2019"
+     ]
+    },
+    "_ctypes.pyd": {
+     "sha256": "5c4c489ac052795c27af063c96bc4db5ab250144d4839050cfa9bb3836b87c32",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "libffi-3.4.4"
+     ],
+     "evidence": [
+      "ffi_call",
+      "libffi-8\\.dll"
+     ]
+    },
+    "_decimal.pyd": {
+     "sha256": "040f361f63204b55c17a100c260c7ddfadd00866cc055fbd641b83a6747547d5",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "libmpdec-4.0.0"
+     ],
+     "evidence": [
+      "__libmpdec_version__",
+      "\\x004\\.0\\.0\\x00"
+     ]
+    },
+    "_elementtree.pyd": {
+     "sha256": "ce0991afd99c15f3c07388eabee461b39bd2738f2cb1df4bebfc330a32c5b5a9",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_hashlib.pyd": {
+     "sha256": "78223aef72777efc93c739f5308a3fc5de28b7d10e6975b8947552a62592772b",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "openssl-3.0.15"
+     ],
+     "evidence": [
+      "OPENSSL_|OpenSSL"
+     ]
+    },
+    "_lzma.pyd": {
+     "sha256": "e44dea262a24df69fd9b50b08d09ae6f8b051137ce0834640c977091a6f9fca8",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "xz-5.2.5"
+     ],
+     "evidence": [
+      "liblzma"
+     ]
+    },
+    "_multiprocessing.pyd": {
+     "sha256": "9da721822a592f8c4e9a96ebaa4517c45768d7737582e0e5b933066f453a2e5e",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_overlapped.pyd": {
+     "sha256": "c8a0e2c0d7f82cedb839d2c0b827cf139113faa4aba05f2345c80e2cf3335b8a",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_queue.pyd": {
+     "sha256": "73cade82ee139459fe5841e5631274fc9caf7f579418b613f278125435653539",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_socket.pyd": {
+     "sha256": "62d0493ced6ca33e2fd8141649dd9889c23b2e9afc5fdf56edb4f888c88fb823",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_sqlite3.pyd": {
+     "sha256": "c2161b71db9ce8c518d65e8a36c9ec67cd6d039ff732203b8adbe2c7ea883f6d",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "sqlite-3.45.3"
+     ],
+     "evidence": [
+      "sqlite3_"
+     ]
+    },
+    "_ssl.pyd": {
+     "sha256": "e94f0195363c5c9babfc4c17ec6fb1aa8bbabf59e377db66ce6a79c4c58bbd07",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "openssl-3.0.15"
+     ],
+     "evidence": [
+      "OPENSSL_"
+     ]
+    },
+    "_uuid.pyd": {
+     "sha256": "cde836ef0bde1c15c1c3750de54b50d2285864c512abbfc9e2c94f0ff5aa5ca2",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_wmi.pyd": {
+     "sha256": "afad80f9e62a57814779cf3e48352b583c1a0697b11a23cc9db3f4e43f7f8664",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "_zoneinfo.pyd": {
+     "sha256": "00187806174f9ff81365112bbcd941b3afec0f2999a26b72196d4dee735f1c5d",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "libcrypto-3.dll": {
+     "sha256": "4e5d5d20d6d31e72ab341c81e97b89e514326c4c861b48638243bdf0918cfa43",
+     "components": [
+      "msvc-distributable",
+      "openssl-3.0.15"
+     ],
+     "evidence": [
+      "OpenSSL 3\\.0\\.15 3 Sep 2024"
+     ]
+    },
+    "libffi-8.dll": {
+     "sha256": "eff52743773eb550fcc6ce3efc37c85724502233b6b002a35496d828bd7b280a",
+     "components": [
+      "libffi-3.4.4"
+     ],
+     "evidence": [
+      "ffi_call",
+      "ffi_prep_cif"
+     ]
+    },
+    "libssl-3.dll": {
+     "sha256": "2e4d35b681a172d3298caf7dc670451be7a8ba27c26446efc67470742497a950",
+     "components": [
+      "msvc-distributable",
+      "openssl-3.0.15"
+     ],
+     "evidence": [
+      "OPENSSL_"
+     ]
+    },
+    "pyexpat.pyd": {
+     "sha256": "3a4830342ab562e41ab93b4bc2dc45fe0ab760815e7c3ec4a7fddc914ec99982",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "expat-2.6.4"
+     ],
+     "evidence": [
+      "expat_2\\.6\\.4\\b"
+     ]
+    },
+    "python.exe": {
+     "sha256": "03573716a7fcbd8b7fed8fe0163bbfbd3a852546920d6a666123f307c8dac7d9",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "python3.dll": {
+     "sha256": "c1de4bfe57dc4a5be8c72c865d617dc39dfd8162fcd2ce1fac9f401cf9efb504",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "python313.dll": {
+     "sha256": "78b1dd211c0e66a0603df48da2c9b67a915ab3258701b9285d3faa255ed8dc25",
+     "components": [
+      "cpython",
+      "msvc-distributable",
+      "mersenne-twister",
+      "siphash",
+      "dtoa",
+      "cfuhash",
+      "hacl-star",
+      "mimalloc-2.1.2",
+      "zlib-1.3.1",
+      "blake2"
+     ],
+     "evidence": [
+      "\\x003\\.13\\.1\\x00",
+      "Mersenne Twister",
+      "Hacl_Hash_SHA3",
+      "mimalloc",
+      "incorrect header check",
+      "\\x001\\.3\\.1\\x00"
+     ]
+    },
+    "pythonw.exe": {
+     "sha256": "2bea4fc941b7d9436afa1be8cb46551c0694deed23b3fec87b969054238be099",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "select.pyd": {
+     "sha256": "81f124b01a85882e362a42e94a13c0eff2f4ccd72d461821dc5457a789554413",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    },
+    "sqlite3.dll": {
+     "sha256": "afb50a080d3c79d9c89d134b006fb2b0779b5ffeeb703762d163141b15eb03bb",
+     "components": [
+      "msvc-distributable",
+      "sqlite-3.45.3"
+     ],
+     "evidence": [
+      "\\b3\\.45\\.3\\x00",
+      "2024-04-15 13:34:05 8653b758870e6ef0c98d46b3ace27849054af85da891eb121e9aaa537f1e8355"
+     ]
+    },
+    "unicodedata.pyd": {
+     "sha256": "3f462ee6e7743a87e5791181936539642e3761c55de3de980a125f91fe21f123",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": [
+      "\\x0015\\.1\\.0\\x00"
+     ]
+    },
+    "vcruntime140.dll": {
+     "sha256": "36585912e5eaf83ba9fea0631534f690ccdc2d7ba91537166fe53e56c221e153",
+     "components": [
+      "msvc-distributable"
+     ],
+     "evidence": [
+      "Microsoft"
+     ]
+    },
+    "vcruntime140_1.dll": {
+     "sha256": "82a2f9ae1e6146ae3cb0f4bc5a62b7227e0384209d9b1aef86bbcc105912f7cd",
+     "components": [
+      "msvc-distributable"
+     ],
+     "evidence": [
+      "Microsoft"
+     ]
+    },
+    "winsound.pyd": {
+     "sha256": "24425a943d388c3afd3797cc368522a4232a53152eafd8178f93cd1195cbe30b",
+     "components": [
+      "cpython",
+      "msvc-distributable"
+     ],
+     "evidence": []
+    }
+   },
+   "other_files": {
+    "python313.zip": {
+     "sha256": "a909c9e1622ddfc553ef38f31e942f27fb9261b7d580d7105060138e2cc5ad83",
+     "components": [
+      "cpython",
+      "asyncio"
+     ]
+    }
+   }
+  }
+ },
+ "open_questions": {
+  "unicodedata.pyd": "Contains tables generated from the Unicode Character Database 15.1.0 (Unicode License V3). Unicode publishes no licence file with UCD 15.1.0 (https://www.unicode.org/Public/15.1.0/ucd/ReadMe.txt points at terms_of_use.html); https://www.unicode.org/license.txt is the current text (Copyright 1991-2026), not the 15.1.0-era one. CPython itself ships no Unicode notice. Not added; recorded for review."
+ }
+}

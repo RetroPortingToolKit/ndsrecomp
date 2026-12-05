@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import zipfile
 
+from . import python_notices, static_notices
 from .release import sha256
 
 PE_SUFFIXES = {'.exe', '.dll', '.pyd'}
@@ -82,29 +83,57 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
     # follows the actual owner, rather than a list of expected DLL names.
     prefix = compiler.parent
     database = prefix.parent/'var/lib/pacman/local'
-    wanted = {prefix.name+'/lib/crt2.o', prefix.name+'/include/_mingw.h'}
+    installed = {}
+    for entry in sorted(database.iterdir()):
+        if (entry/'files').is_file() and (entry/'desc').is_file():
+            installed[entry.name] = (_fields(entry/'desc'), entry/'files')
+    wanted = {prefix.name+'/include/_mingw.h'} | {prefix.name+'/'+name for name in static_notices.STATIC_CRT}
+    package_dlls = set()
     for path in stage.rglob('*'):
         if path.is_file() and path.suffix.lower() in PE_SUFFIXES:
             source = compiler/path.name
             if source.is_file() and sha256(source) == sha256(path):
                 wanted.add(prefix.name+'/bin/'+path.name)
+                package_dlls.add(path)
+    # Statically linked toolchain code: libgcc/libgcc_eh in every MinGW
+    # program (the driver's -lgcc -lgcc_eh), and any other toolchain library
+    # whose marker bytes or COFF symbols a shipped PE carries.
+    static_evidence = {}
+    for path in sorted(stage.rglob('*')):
+        if (path.is_file() and path.suffix.lower() in PE_SUFFIXES and path not in package_dlls
+                and not path.is_relative_to(output)):
+            found = static_notices.toolchain_evidence(path.read_bytes())
+            if found:
+                static_evidence[path.relative_to(stage).as_posix()] = found
+    driver = prefix.name+'/bin/gcc.exe'
+    gcc_files = [files for _, files in installed.values() if driver in files.read_text(encoding='utf-8').splitlines()]
+    if len(gcc_files) != 1:
+        raise ValueError(f'Cannot attribute the compiler driver: {driver}')
+    gcc_listing = gcc_files[0].read_text(encoding='utf-8').splitlines()
+    always = []
+    for leaf in static_notices.ALWAYS_LINKED_GCC:
+        matches = [name for name in gcc_listing if name.startswith(prefix.name+'/lib/gcc/')
+                   and name.rsplit('/', 1)[-1] == leaf]
+        if len(matches) != 1:
+            raise ValueError(f'Cannot attribute statically linked toolchain library: {leaf}')
+        always.append(matches[0])
+    wanted.update(always)
+    archives = {library: prefix.name+'/'+archive for library, archive, _, _ in static_notices.STATIC_LIBRARIES}
+    for found in static_evidence.values():
+        wanted.update(archives[library] for library in found)
     owners = {}
-    for entry in sorted(database.iterdir()):
-        listing = entry/'files'
-        if not listing.is_file():
-            continue
+    for package, (_, listing) in installed.items():
         files = listing.read_text(encoding='utf-8').splitlines()
         for name in wanted.intersection(files):
             if name in owners:
                 raise ValueError(f'Ambiguous toolchain package: {name}')
-            owners[name] = (entry.name, files)
+            owners[name] = (package, files)
     if wanted != owners.keys():
         raise ValueError(f'Unattributed toolchain files: {sorted(wanted-owners.keys())}')
     for package, files in owners.values():
         if package in packages:
             continue
-        licences = [name for name in files if name.startswith(prefix.name+'/share/licenses/')
-                    and not name.endswith('/')]
+        licences = _licence_files(prefix, package, files, installed)
         if not licences:
             raise ValueError(f'Installed package has no licence texts: {package}')
         packages[package] = [text(prefix.parent/name, 'windows/'+name.split('/share/licenses/', 1)[1])
@@ -112,8 +141,13 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
     crt = 'licenses/windows/crt/COPYING.MinGW-w64-runtime.txt'
     if crt not in texts:
         raise ValueError('Static MinGW-w64 runtime notice is missing')
+    mingw_static = list(dict.fromkeys(
+        name for archive in [prefix.name+'/lib/crt2.o', *always] for name in packages[owners[archive][0]]))
     original_bundles = {}
     bundle_sources = {}
+    python_root, static_root = root/'python', root/'static'
+    python_catalog = python_notices.load_catalog(python_root)
+    python_payloads = {}
     for archive, digest, relative, licence in bundles:
         if sha256(archive) != digest:
             raise ValueError(f'Bundled tool archive identity differs: {archive.name}')
@@ -127,6 +161,17 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
                 if Path(name).suffix.lower() in PE_SUFFIXES:
                     original_bundles[(Path(relative)/name).as_posix()] = (
                         hashlib.sha256(package.read(name)).hexdigest(), notice)
+            embedded_python = any(Path(name).name.lower().startswith('python3') and
+                                  Path(name).suffix.lower() == '.dll' for name in package.namelist())
+        distribution = python_notices.distribution(python_catalog, digest)
+        if embedded_python and distribution is None:
+            raise ValueError(f'Embedded Python distribution is not in the reviewed notice catalog: {archive.name}')
+        if distribution is not None:
+            plan = python_notices.plan(stage/relative, distribution, python_catalog, stage/licence, python_root)
+            python_payloads[relative] = {
+                name: (components, [notice if key == 'bundle' else
+                                    text(python_root/key, 'third-party/python/'+key) for key in keys])
+                for name, (components, keys) in plan.items()}
 
     programs = {
         'nds-recomp.exe': build/'app/nds-recomp.exe',
@@ -139,6 +184,28 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
     artwork = {sha256(p) for folder in (ui_assets/'common/img', ui_assets/'consoles/nds')
                for p in folder.rglob('*') if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES}
     ui_notice = 'licenses/recomp-ui.txt'
+    static_catalog = static_notices.load_catalog(static_root)
+    static_records = {}
+
+    def static_texts(relative, data):
+        """Notices for third-party code found inside one shipped PE."""
+        names, result = [], []
+        for name, entry in static_notices.third_party(data, relative, engine, build, static_catalog, static_root):
+            names.append(name)
+            for notice in entry['notices']:
+                if 'file' in notice:
+                    result.append(text(static_root/notice['file'], 'third-party/static/'+notice['file']))
+                    continue
+                staged = stage/notice['staged']
+                if notice['staged'] not in texts or not staged.is_file():
+                    raise ValueError(f'{relative}: {name} notice is not staged: {notice["staged"]}')
+                if 'sha256_lf' in notice and static_notices.lf_sha256(staged) != notice['sha256_lf']:
+                    raise ValueError(f'{relative}: {name} notice differs from its upstream text: {notice["staged"]}')
+                if 'contains' in notice and notice['contains'].encode('utf-8') not in \
+                        staged.read_bytes().replace(b'\r\n', b'\n'):
+                    raise ValueError(f'{relative}: {name} notice lacks its licence text: {notice["staged"]}')
+                result.append(notice['staged'])
+        return names, result
     for path in sorted(stage.rglob('*')):
         if not path.is_file() or path.is_relative_to(output):
             continue
@@ -167,7 +234,10 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
             digest = sha256(path)
             source = compiler/path.name
             mingw = True
-            if source.is_file() and digest == sha256(source):
+            payload = next((prefix_ for prefix_ in python_payloads
+                            if relative.startswith(prefix_.rstrip('/')+'/')), None)
+            attributed_package = source.is_file() and digest == sha256(source)
+            if attributed_package:
                 package = owners[prefix.name+'/bin/'+path.name][0]
                 notices, owner = packages[package], package
             elif relative in programs and digest == sha256(programs[relative]):
@@ -177,17 +247,85 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
                 notices, owner = project, 'compiled native game code'
             elif relative in original_bundles and original_bundles[relative][0] == digest:
                 notices, owner = [original_bundles[relative][1]], 'pinned tool distribution'
-                mingw = b'Mingw-w64 runtime failure:' in path.read_bytes()
+                mingw = static_notices.MINGW_MARKER in path.read_bytes()
             else:
                 raise ValueError(f'Binary has no exact licence attribution: {relative}')
-            notices = list(dict.fromkeys([*notices, *([crt] if mingw else [])]))
+            extra, static = [], {}
+            if mingw:
+                # crt2.o/libmingw*.a and libgcc/libgcc_eh are in every MinGW program.
+                extra += [crt, *mingw_static]
+            for library in static_evidence.get(relative, {}):
+                extra += packages[owners[archives[library]][0]]
+            if static_evidence.get(relative):
+                static['toolchain'] = static_evidence[relative]
+            if payload is not None:
+                name = relative[len(payload.rstrip('/'))+1:]
+                if name not in python_payloads[payload]:
+                    raise ValueError(f'Embedded Python module has no reviewed notice entry: {relative}')
+                components, keys = python_payloads[payload][name]
+                extra += keys
+                static['python_components'] = components
+            elif not attributed_package:
+                components, keys = static_texts(relative, path.read_bytes())
+                extra += keys
+                if components:
+                    static['third_party'] = components
+            if static:
+                static_records[relative] = static
+            notices = list(dict.fromkeys([*notices, *extra]))
         if notices is not None:
             records[relative] = dict(sha256=digest, owner=owner, notices=notices)
-    receipt = dict(schema=1, files=records, texts=texts, windows_packages=packages, tool_archives=bundle_sources,
-                   static_runtime=crt, upstream_texts=catalog['texts'])
+    for payload, modules in python_payloads.items():
+        for name, (components, keys) in modules.items():
+            relative = (Path(payload)/name).as_posix()
+            if '!' in name or Path(name).suffix.lower() in PE_SUFFIXES:
+                continue
+            records[relative] = dict(sha256=sha256(stage/relative), owner='pinned tool distribution',
+                                     notices=keys)
+            static_records[relative] = dict(python_components=components)
+    receipt = dict(schema=2, files=records, texts=texts, windows_packages=packages, tool_archives=bundle_sources,
+                   static_runtime=crt, static_code=static_records, upstream_texts=catalog['texts'],
+                   static_upstream_texts=static_catalog['texts'], python_upstream_texts=python_catalog['texts'])
     (output/'SOURCES.json').write_text(json.dumps(receipt, indent=2)+'\n', encoding='utf-8')
     validate(stage)
     return receipt
+
+
+def _fields(path):
+    """%KEY% blocks of a pacman desc file."""
+    result, key = {}, None
+    for line in Path(path).read_text(encoding='utf-8').splitlines():
+        if len(line) > 2 and line[0] == line[-1] == '%':
+            key = line.strip('%')
+            result[key] = []
+        elif not line:
+            key = None
+        elif key:
+            result[key].append(line)
+    return result
+
+
+def _licence_files(prefix, package, files, installed):
+    """A package's installed licence texts, else those of its split sibling.
+
+    MSYS2 splits one source package into several binary packages and only one
+    of them carries the shared texts (for GCC: gcc-libs). A sibling must have
+    the same base package and the exact same version.
+    """
+    def own(listing):
+        return [name for name in listing if name.startswith(prefix.name+'/share/licenses/')
+                and not name.endswith('/')]
+    if own(files):
+        return own(files)
+    description = installed[package][0]
+    base = (description.get('BASE') or description['NAME'])[0]
+    for other, (fields, listing) in installed.items():
+        if (other != package and (fields.get('BASE') or fields['NAME'])[0] == base
+                and fields['VERSION'] == description['VERSION']):
+            texts = own(listing.read_text(encoding='utf-8').splitlines())
+            if texts:
+                return texts
+    return []
 
 
 def validate(stage):
@@ -197,6 +335,14 @@ def validate(stage):
     for relative, digest in receipt['texts'].items():
         if not (stage/relative).is_file() or sha256(stage/relative) != digest:
             raise ValueError(f'Missing or changed licence text: {relative}')
+    for relative, record in receipt['files'].items():
+        if not (stage/relative).is_file() or sha256(stage/relative) != record['sha256']:
+            raise ValueError(f'Recorded payload is missing or changed: {relative}')
+        if not record['notices'] or any(name not in receipt['texts'] for name in record['notices']):
+            raise ValueError(f'Incomplete notices: {relative}')
+    for relative, static in receipt.get('static_code', {}).items():
+        if relative not in receipt['files']:
+            raise ValueError(f'Statically linked code has no payload record: {relative}')
     for path in stage.rglob('*'):
         if not path.is_file() or path.is_relative_to(stage/'licenses'):
             continue
