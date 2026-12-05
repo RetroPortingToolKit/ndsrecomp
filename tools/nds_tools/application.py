@@ -166,6 +166,7 @@ def package(engine,args):
     build=args.build_dir.resolve()
     cache=(build/'runner/CMakeCache.txt').read_text()
     for setting in ('NDS_DIAGNOSTIC_RINGS:INTERNAL=OFF','NDS_LEAN_DIAGNOSTICS:BOOL=ON',
+                    'NDS_REVIEW_INTERFACE:INTERNAL=OFF',
                     'NDS_RETAIL_BIOS_BANKS:BOOL=OFF','CMAKE_BUILD_TYPE:STRING=Release'):
         if setting not in cache:
             raise ValueError('Release runner must be optimized, use FreeBIOS and disable all development sampling/rings/listeners')

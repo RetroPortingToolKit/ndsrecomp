@@ -218,7 +218,8 @@ struct WidescreenChoice {
     int width;
 };
 
-constexpr std::array<WidescreenChoice, 7> kWidescreenChoices{{
+const std::vector<WidescreenChoice> kWidescreenChoices=[] {
+    std::vector<WidescreenChoice> choices{
     {"adaptive", "Fit to screen", 0},
     {"fixed-4-3", "4:3", 256},
     {"fixed-5-3", "5:3", 320},
@@ -228,7 +229,12 @@ constexpr std::array<WidescreenChoice, 7> kWidescreenChoices{{
     // stay stable, and the runner renders the extra geometry at this width.
     {"fixed-16-9", "16:9", 342},
     {"fixed-32-9", "32:9", 684},
-}};
+    };
+    choices.erase(std::remove_if(choices.begin(),choices.end(),[](const auto& choice) {
+        return choice.width>NDS_TITLE_WIDESCREEN_MAX_WIDTH;
+    }),choices.end());
+    return choices;
+}();
 
 struct SensitivityChoice {
     int percent;
@@ -1927,6 +1933,16 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
 #endif
 
     const RunnerLaunchProfile profile = runner_launch_profile(mods);
+    std::string review_port;
+    if(const char* review=std::getenv("NDS_OWNER_REVIEW");review && !std::strcmp(review,"1")) {
+        if(const char* requested=std::getenv("NDS_OWNER_REVIEW_PORT");requested && *requested) {
+            char* end=nullptr;const unsigned long port=std::strtoul(requested,&end,10);
+            if(!end || *end || port==0 || port>65535) {
+                show_launch_error("The review connection port is invalid.");return false;
+            }
+            review_port=std::to_string(port);
+        }
+    }
     const std::filesystem::path runner = game_dir / profile.runner;
     const std::filesystem::path config = game_dir / "game.toml";
 
@@ -2036,6 +2052,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         L" --startup-mode automatic --boot direct";
 
     append_arg(command, L"--network", widen(profile.network));
+    if(!review_port.empty())append_arg(command,L"--port",widen(review_port.c_str()));
     append_arg(command, L"--wfc", widen(profile.wfc));
     append_arg(command, L"--wfc-provider", widen(profile.wfc_provider));
 
@@ -2146,6 +2163,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_arg(args, "--startup-mode", "automatic");
     append_arg(args, "--boot", "direct");
     append_arg(args, "--network", profile.network);
+    if(!review_port.empty())append_arg(args,"--port",review_port);
     append_arg(args, "--wfc", profile.wfc);
     append_arg(args, "--wfc-provider", profile.wfc_provider);
     append_arg(args, "--firmware-state-path", firmware_state.string());

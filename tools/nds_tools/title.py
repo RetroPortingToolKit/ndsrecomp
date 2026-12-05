@@ -46,6 +46,7 @@ def launcher_header(manifest, output, profile='quick'):
                    CONTROLS_AUTHOR=ui.get('controls_author','ndsrecomp'),
                    CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
     values = dict(WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
+                  WIDESCREEN_MAX_WIDTH=display.get('adaptive_width',684),
                   HD_RENDERING=ui.get('hd_rendering', False),
                   # Both accelerated presenters own the upper-screen swap;
                   # neither currently exposes a blendable output texture.

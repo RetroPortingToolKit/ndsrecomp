@@ -2319,7 +2319,7 @@ void debug_framing_error(void*, DiagServer* server, const char* reason) {
     diag_server_reply(server, response.c_str());
 }
 DiagServer* debug_server_create(uint16_t port, DiagCommand dispatch) {
-    if (!NDS_DIAGNOSTIC_RINGS) return nullptr;
+    if (!NDS_DIAGNOSTIC_RINGS && !NDS_REVIEW_INTERFACE) return nullptr;
     DiagServer* server = diag_server_create(port);
     if (!server) return nullptr;
     if (!diag_server_protocol(server, kDebugLineLimit, kDebugResponseLimit,
@@ -2401,7 +2401,7 @@ void pump_io_thread() {
 } // namespace
 
 bool debug_pump_start(uint16_t port) {
-    if (!NDS_DIAGNOSTIC_RINGS) return false;
+    if (!NDS_DIAGNOSTIC_RINGS && !NDS_REVIEW_INTERFACE) return false;
     g_transport_closing.store(false, std::memory_order_relaxed);
     g_pump_server = debug_server_create(port, pump_dispatch);
     if (!g_pump_server) {

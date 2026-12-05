@@ -2112,6 +2112,10 @@ int main(int argc, char** argv) {
             nds_adaptive_screens_name(frontend_options.adaptive_supported));
         return 2;
     }
+    // Shared title data selects the existing SM64 presentation hook without
+    // depending on its retired private bank-registration build path.
+    sm64ds_wide_policy = sm64ds_wide_policy ||
+        (rom_sha1 == "1367529f2cb23e76ef295cb1727333ae8f0a6cd7" && adaptive_guest_culling);
     bool adaptive_sky_repair = true;
     if (const char* value = std::getenv("NDS_ADAPTIVE_SKY_REPAIR")) {
         if (value[0] == '0' && value[1] == '\0')

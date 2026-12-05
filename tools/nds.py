@@ -101,7 +101,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--title',type=Path,required=True)
     p.add_argument('--build-dir',type=Path,required=True)
-    p.add_argument('--profile',choices=['quick','release','lle','qa-stop-on-miss'],default='quick')
+    p.add_argument('--profile',choices=['quick','review','release','lle','qa-stop-on-miss'],default='quick')
     p.add_argument('--rom',type=Path)
     p.add_argument('--toolchain-bin',type=Path)
     p.add_argument('--ui-root',type=Path)

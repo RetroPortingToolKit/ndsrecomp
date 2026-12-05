@@ -817,7 +817,8 @@ set_target_properties(nds_runner PROPERTIES ENABLE_EXPORTS ON)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsMods.cmake")
 ndsrecomp_link_mods(nds_runner)
 target_compile_definitions(nds_runner PRIVATE
-    NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>)
+    NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>
+    NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>)
 if(NDS_NATIVE_CPU AND NDS_ARM9_DYNARMIC_ENABLED)
     target_compile_definitions(nds_runner PRIVATE NDS_NATIVE_CPU=1
         NDS_NATIVE_ROM_SHA1="${NDS_TITLE_ROM_SHA1}")

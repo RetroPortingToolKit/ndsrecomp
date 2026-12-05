@@ -37,6 +37,11 @@ there without a player setting. Exit lines report native versus interpreted
 guest instruction counts separately for each processor, across resets and
 current-build state loads. Whole services that replace execution do not invent
 guest instruction counts from host calls or approximate cycle charges.
+The `review` profile uses optimized Release code with sampling and trace rings
+off, retaining only a private development connection for prepared scenes and
+pause/resume. The release profile compiles this review connection out too.
+It cannot be packaged as a release. Presentation choices are limited by each
+title's declared `display.adaptive_width` capability.
 Release also disables host, emulation, dispatch and PC sampling, plus card,
 DMA and network trace writes. Environment variables cannot re-enable them.
 Development builds keep those diagnostic surfaces available. The existing
@@ -84,6 +89,8 @@ Unattended game windows also use `NDS_FRONTEND_HIDDEN=1` and
 For an offline review through that same Play handler, combine
 `NDS_OWNER_REVIEW=1` with `NDS_OWNER_REVIEW_OFFLINE=1`; the shared launcher then
 disables network/WFC startup without changing its normal connected default.
+`NDS_OWNER_REVIEW_PORT` forwards the existing runner port selection during
+owner review, allowing isolated background checks beside a live playtest.
 
 The engine's `package` command accepts only release-profile output and clean
 source on default-branch history. It stages pinned live-provider tools, licenses
