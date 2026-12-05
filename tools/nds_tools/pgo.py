@@ -34,8 +34,10 @@ def signature(engine: Path, args) -> str:
     digest.update(args.title.read_bytes())
     compiler = args.toolchain_bin / 'g++.exe'
     digest.update(subprocess.check_output([str(compiler), '--version']))
+    game = title.load(args.title)[1]['game']
+    original_sha1 = hashlib.file_digest(args.rom.open('rb'), 'sha1').hexdigest() if game.get('kind') == 'firmware' else game['sha1']
     digest.update(json.dumps({'profile': args.profile, 'ipo': args.ipo, 'lto_jobs':args.lto_jobs or args.jobs,
-                              'rom': title.load(args.title)[1]['game']['sha1'],
+                              'rom': original_sha1,
                               'sdk': str(args.sdk_root), 'ui': str(args.ui_root)}, sort_keys=True).encode())
     return digest.hexdigest()
 
@@ -88,7 +90,9 @@ def training_rom(root: Path, rom: Path, game: dict) -> Path:
     shutil.copyfile(rom, copy)
     with copy.open('rb') as image:
         digest = hashlib.file_digest(image, 'sha1').hexdigest()
-    if digest != game['sha1']:
+    firmware = game.get('kind') == 'firmware'
+    expected = hashlib.file_digest(rom.open('rb'), 'sha1').hexdigest() if firmware else game['sha1']
+    if digest != expected or (firmware and copy.stat().st_size not in {0x20000, 0x40000}):
         raise ValueError(f'Training cartridge copy does not match the title identity: {copy}')
     return copy
 

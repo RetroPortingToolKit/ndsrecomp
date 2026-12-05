@@ -69,6 +69,7 @@ constexpr bool kNativeGlPreview = NDS_TITLE_NATIVE_GL;
 
 struct ModState {
     rmod_context* catalog = nullptr;
+    std::string catalog_image_sha256 = NDS_TITLE_ROM_SHA256;
     bool adaptive_widescreen = NDS_TITLE_WIDESCREEN;
     std::string widescreen_mode = "adaptive";
     // Owner-selected HD default. internal_resolution
@@ -139,6 +140,8 @@ struct ModState {
     std::filesystem::path settings_path;
     std::string last_error;
 };
+
+bool ensure_firmware_catalog(ModState& state, const char* image);
 
 std::string stylus_key_name(int code) {
     if (code <= 0 || code >= SDL_SCANCODE_COUNT) return "None";
@@ -1477,6 +1480,10 @@ int mod_feature_set_option(void* context, const char* package_id,
 int mod_commit(void* context, const char* image) {
     if(!context)return 0;
     auto& state=*static_cast<ModState*>(context);
+    if(NDS_TITLE_FIRMWARE && image && *image) {
+        if(!ensure_firmware_catalog(state,image))return 0;
+        state.rom_path=image;
+    }
     if(!save_mod_state(state))return 0;
     if(!image||!*image)return 1;
     if(!rmod_commit(state.catalog,image)){state.last_error=rmod_error(state.catalog);return 0;}
@@ -1787,6 +1794,34 @@ int nds_bios_verify(const char* bios_path, RecompLauncherCBiosVerify* out) {
     }
 }
 
+bool ensure_firmware_catalog(ModState& state, const char* image) {
+    if(!NDS_TITLE_FIRMWARE || !image || !*image)return true;
+    std::ifstream input(std::filesystem::u8path(image),std::ios::binary|std::ios::ate);
+    const auto length=input.tellg();
+    if(length!=0x20000 && length!=0x40000) {
+        state.last_error="Choose an original 128 or 256 KiB Nintendo DS firmware dump.";
+        return false;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    input.seekg(0);std::array<uint8_t,32> digest{};
+    if(!input.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())) ||
+       !rmod_sha256_bytes(bytes.data(),bytes.size(),digest.data())) {
+        state.last_error="Could not read the selected firmware.";return false;
+    }
+    constexpr char hex[]="0123456789abcdef";
+    std::string target;
+    for(uint8_t byte:digest){target+=hex[byte>>4];target+=hex[byte&15];}
+    if(state.catalog && target==state.catalog_image_sha256)return true;
+    auto* next=rmod_create();
+    const auto root=state.settings_path.parent_path()/"mods";
+    if(!next || !rmod_register_plugin(next,"nds.memory-plan","",+[]{}) ||
+       !rmod_initialize(next,root.string().c_str(),NDS_TITLE_GAME_ID,target.c_str())) {
+        state.last_error=rmod_error(next);if(next)rmod_destroy(next);return false;
+    }
+    if(state.catalog)rmod_destroy(state.catalog);
+    state.catalog=next;state.catalog_image_sha256=target;return true;
+}
+
 int nds_persist_setup(void* context, const char* rom_path,
                       const char* bios_path) {
     if (!context) return 1;
@@ -1797,6 +1832,7 @@ int nds_persist_setup(void* context, const char* rom_path,
     // fires this on BIOS browse too, and clearing on those would resurrect the
     // original bug.
     if (rom_path && rom_path[0]) state->rom_path = rom_path;
+    if(NDS_TITLE_FIRMWARE && rom_path && *rom_path && !ensure_firmware_catalog(*state,rom_path))return 1;
     state->bios_path = bios_path ? bios_path : "";
     return save_mod_state(*state) ? 0 : 1;
 }
@@ -2595,6 +2631,13 @@ int main(int argc, char** argv) {
         const std::filesystem::path remembered(mod_state.rom_path);
         if (std::filesystem::is_regular_file(remembered, rom_error))
             default_rom = remembered;
+    }
+    if(NDS_TITLE_FIRMWARE && firmware_image_valid(default_rom)) {
+        const auto utf8=default_rom.u8string();
+        mod_state.rom_path.assign(utf8.begin(),utf8.end());
+        if(!ensure_firmware_catalog(mod_state,mod_state.rom_path.c_str())) {
+            std::fprintf(stderr,"%s\n",mod_state.last_error.c_str());return 3;
+        }
     }
     char selected_rom[1024]{};
     const int result = recomp_launcher_run_window(

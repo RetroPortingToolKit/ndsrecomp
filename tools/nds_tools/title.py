@@ -143,8 +143,6 @@ def prepare(manifest, rom_path, build, profile):
     path, data = load(manifest)
     image = Path(rom_path).read_bytes()
     digest = hashlib.sha1(image).hexdigest()
-    if digest != data['game']['sha1'] or len(image) != data['game']['rom_size']:
-        raise ValueError('The original image does not match this title edition')
     if data['game'].get('kind') == 'firmware':
         if len(image) not in {0x20000, 0x40000} or data['build'].get('banks'):
             raise ValueError('Firmware titles use the runtime loader, without captured banks')
@@ -154,6 +152,8 @@ def prepare(manifest, rom_path, build, profile):
         write_text_if_changed(build / 'recomp/registration-order.txt', '')
         write_text_if_changed(build / 'prepared.stamp', digest)
         return
+    if digest != data['game']['sha1'] or len(image) != data['game']['rom_size']:
+        raise ValueError('The original image does not match this title edition')
     import ndspy.rom
     rom = ndspy.rom.NintendoDSRom(image)
     build = Path(build).resolve(); inputs = build / 'inputs'; inputs.mkdir(parents=True, exist_ok=True)

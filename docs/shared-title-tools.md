@@ -18,6 +18,11 @@ programs; the normal native CPU providers and counted fallback execute them.
 This is distinct from cartridge direct boot with built-in FreeBIOS/generated
 firmware, which remains unchanged. Firmware input paths and an existing
 mutable firmware settings file may be declared as legacy data in the title.
+Firmware settings vary between consoles: the manifest's image hashes identify
+the reference input, not a player allowlist. Preparation and isolated training
+accept original supported-size firmware, bind caches to its actual hash, and
+the launcher/runtime bind mod plans to the selected original before loading a
+mutable console profile. Cartridge edition checks remain exact.
 
 `cartridge.arm_images` decompresses ARM9 without shortening raw input.
 `extract_overlay` validates size and address overflow before writing its image

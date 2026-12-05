@@ -1300,7 +1300,9 @@ extern "C" int nds_slice_over(void) {
     return (g_cycle_cap != 0 && g_runtime_cycles >= g_cycle_cap) ? 1 : 0;
 }
 extern "C" uint32_t nds_exception_base(void) {
-    return g_ctx[g_nds_active].exc_base;
+    // Vector selection is CPU state, independent of whether a static BIOS
+    // dispatch bank was compiled. A counted BIOS miss uses the same vectors.
+    return g_nds_active == NDS_ARM9 && g_cp15.high_vectors ? 0xFFFF0000u : 0u;
 }
 
 // Terminal halt for the active CPU: unwind now and don't resume it.
@@ -2321,7 +2323,7 @@ extern "C" void runtime_swi(uint32_t swi_imm) {
     unsigned ob = mode_to_bank(saved), nb = mode_to_bank(nc);
     if (ob != nb) { bank_out(ob, saved); bank_in(nb, nc); }
     g_cpu.cpsr = nc; g_cpu.banked_spsr[nb] = saved; g_cpu.R[14] = ret;
-    uint32_t base = g_ctx[g_nds_active].exc_base;
+    uint32_t base = nds_exception_base();
     g_cpu.R[15] = base + 0x08u;
     // ARM7: flat 3 (2S+1N), matching the static base table exactly (unchanged).
     // ARM9: melonDS charges SWI entry as a taken branch to the exception vector
@@ -2350,7 +2352,7 @@ extern "C" void runtime_irq(uint32_t return_address) {
     unsigned ob = mode_to_bank(saved), nb = mode_to_bank(nc);
     if (ob != nb) { bank_out(ob, saved); bank_in(nb, nc); }
     g_cpu.cpsr = nc; g_cpu.banked_spsr[nb] = saved; g_cpu.R[14] = return_address + 4u;
-    uint32_t base = g_ctx[g_nds_active].exc_base;
+    uint32_t base = nds_exception_base();
     g_cpu.R[15] = base + 0x18u;
     const uint32_t refill = g_nds_active == NDS_ARM9
         ? arm9_refill_cycles(base + 0x18u)

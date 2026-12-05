@@ -111,7 +111,8 @@ def build_once(args):
     app_flags=[f'-DNDS_TITLE_BOXART={title.relative(manifest.parent,boxart)}'] if boxart else []
     run([cmake,'-S',ENGINE/'launcher'/'app','-B',app,*flags,f'-DNDS_TITLE_MANIFEST={manifest}',*app_flags])
     run([cmake,'--build',app,'--target','nds-recomp','--parallel',str(args.jobs)])
-    identity={'profile':args.profile,'ipo':ipo,'pgo':mode,'title_sha1':data['game']['sha1'],
+    image_sha1 = hashlib.file_digest(args.rom.open('rb'),'sha1').hexdigest() if firmware else data['game']['sha1']
+    identity={'profile':args.profile,'ipo':ipo,'pgo':mode,'title_sha1':image_sha1,
               'local_main':audit_main,'declared_engine_pin':audit_pin,'manifest_sha256':audit_manifest,
               'engine':subprocess.check_output(['git','-C',str(ENGINE),'rev-parse','HEAD'],text=True).strip(),
               'title':subprocess.check_output(['git','-C',str(manifest.parent),'rev-parse','HEAD'],text=True).strip(),
