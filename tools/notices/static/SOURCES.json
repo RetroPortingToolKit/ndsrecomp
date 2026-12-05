@@ -1,0 +1,587 @@
+{
+ "about": "Third-party code statically inside shipped Windows PEs (every PE outside the embedded Python payload and the attributed MSYS2 package DLLs). A library family whose pattern matches a PE needs a reviewed component of that family whose evidence bytes match the PE and whose source checks hold (source paths are engine-relative, build: paths are build-relative, sha256_lf is SHA-256 with CRLF folded to LF); else packaging refuses. Notices are committed upstream files (file, sha256 of the committed bytes) or texts the stage already carries (staged, sha256_lf of the upstream text, or contains). release_programs lists components a release program must show, so a build whose evidence disappears (for example a stripped symbol table) refuses instead of passing silently. Patterns are Python regular expressions over the file bytes.",
+ "texts": {
+  "tinyfiledialogs-3.21.3-notice.txt": {
+   "component": "tinyfiledialogs",
+   "version": "3.21.3",
+   "sha256": "dc4db0367e18812bf862e1c41ea60481d5189fe023c7e9132b829dd8a0a26561",
+   "upstream": "https://sourceforge.net/p/tinyfiledialogs/code/ci/4a8dbdaab18b65dda28ee7bf1f06ec9e9520e73f/tree/tinyfiledialogs.c",
+   "excerpt": "lines 1-50 (copyright and licence header) of tinyfiledialogs.c at commit 4a8dbdaab18b65dda28ee7bf1f06ec9e9520e73f (v3.21.3); upstream has no standalone licence file. Identical to lines 1-50 of the vendored third_party/recomp-ui/src/third_party/tinyfiledialogs.c (line endings aside); same file as snesrecomp tools/release/licenses/static/tinyfiledialogs-3.21.3-notice.txt"
+  },
+  "stb-LICENSE.txt": {
+   "component": "stb (stb_image 2.27, stb_image_write 1.16, stb_truetype 1.26; Dear ImGui imstb_* copies)",
+   "version": "LICENSE blob of 49cbedfab6623f38a8fa65b32d10ab4b2fefd872",
+   "sha256": "bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63",
+   "upstream": "https://raw.githubusercontent.com/nothings/stb/af1a5bc352164740c1cc1354942b1c6b72eacb8a/LICENSE",
+   "also": "identical at 6e9f34d5429cf16790ec43c9bac3f1ee4ad1f760 and 49cbedfab6623f38a8fa65b32d10ab4b2fefd872; vendored stb_image.h equals af1a5bc, stb_image_write.h and stb_truetype.h equal 6e9f34d (line endings aside)"
+  },
+  "xxHash-0.7.4-LICENSE.txt": {
+   "component": "xxHash",
+   "version": "4b1237686209490cfd2ff447ea2793a197f5fe86 (0.7.4 development, as vendored by melonDS 1.0rc)",
+   "sha256": "9da63520e9293d82c4b1613be5c84058cadb82b02f5972179bad13731d589910",
+   "upstream": "https://raw.githubusercontent.com/Cyan4973/xxHash/4b1237686209490cfd2ff447ea2793a197f5fe86/LICENSE",
+   "also": "identical to the v0.7.4 tag LICENSE; vendored xxhash.h equals 4b12376 (line endings aside)"
+  },
+  "glad-0.1.36-LICENSE.txt": {
+   "component": "glad (generated OpenGL loader)",
+   "version": "0.1.36",
+   "sha256": "3d6e8bb9a06887b182a1da966937678b69fb8faeacf05dbf058cec8d0e4dc872",
+   "upstream": "https://raw.githubusercontent.com/Dav1dde/glad/v0.1.36/LICENSE"
+  },
+  "tomlplusplus-3.4.0-LICENSE.txt": {
+   "component": "toml++",
+   "version": "3.4.0",
+   "sha256": "529bc3900a9571e49db285b0df432397e70b881cc3bf48de6667ae74ff4b06d8",
+   "upstream": "https://raw.githubusercontent.com/marzer/tomlplusplus/v3.4.0/LICENSE"
+  }
+ },
+ "families": {
+  "tinyfiledialogs": [
+   "tinyfd_",
+   "tiny file dialogs"
+  ],
+  "stb_image": [
+   "stbi__"
+  ],
+  "stb_image_write": [
+   "stbiw__",
+   "stbi_write_"
+  ],
+  "stb_truetype": [
+   "stbtt_"
+  ],
+  "stb_rect_pack": [
+   "stbrp_"
+  ],
+  "stb_textedit": [
+   "stb_textedit_",
+   "STB_TEXTEDIT"
+  ],
+  "imgui": [
+   "Dear ImGui",
+   "N5ImGui",
+   "ImGui::"
+  ],
+  "xxhash": [
+   "XXH(?:32|64|128)\\b",
+   "XXH3_"
+  ],
+  "glad": [
+   "gladLoadGL"
+  ],
+  "tomlplusplus": [
+   "N4toml"
+  ],
+  "fmt": [
+   "N3fmt"
+  ],
+  "mcl": [
+   "N3mcl"
+  ],
+  "robin-map": [
+   "N3tsl"
+  ],
+  "xbyak": [
+   "N5Xbyak"
+  ],
+  "zydis": [
+   "Zydis[A-Z][a-z]"
+  ],
+  "zycore": [
+   "Zyan[A-Z][a-z]+(?:Init|Append|Destroy)",
+   "Zycore"
+  ],
+  "dynarmic": [
+   "N8Dynarmic"
+  ],
+  "boost": [
+   "N5boost"
+  ],
+  "melonds": [
+   "N7melonDS"
+  ],
+  "libslirp": [
+   "slirp_(?:new|input|pollfds_fill)",
+   "libslirp"
+  ],
+  "freebios": [
+   "freebios_arm[79]"
+  ],
+  "zlib": [
+   "(?:in|de)flate \\d+\\.\\d+(?:\\.\\d+)? Copyright",
+   "incorrect header check",
+   "zlib-ng"
+  ],
+  "libpng": [
+   "libpng"
+  ],
+  "lz4": [
+   "LZ4_compress",
+   "LZ4_decompress"
+  ],
+  "zstd": [
+   "ZSTD_"
+  ],
+  "openssl": [
+   "OpenSSL \\d",
+   "OPENSSL_init"
+  ],
+  "sqlite": [
+   "SQLite format 3"
+  ],
+  "libjpeg": [
+   "libjpeg"
+  ],
+  "freetype": [
+   "FT_Init_FreeType"
+  ],
+  "harfbuzz": [
+   "hb_buffer_create"
+  ],
+  "lua": [
+   "lua_pcall",
+   "Lua \\d\\.\\d"
+  ],
+  "capstone": [
+   "cs_disasm"
+  ],
+  "nlohmann-json": [
+   "N8nlohmann"
+  ],
+  "spdlog": [
+   "N6spdlog"
+  ],
+  "miniz": [
+   "mz_inflate",
+   "miniz"
+  ],
+  "libpcap": [
+   "libpcap version"
+  ],
+  "SDL-static": [
+   "SDL_hid_init",
+   "SDL_JoystickDriver"
+  ],
+  "lodepng": [
+   "lodepng"
+  ],
+  "enet": [
+   "enet_host_create"
+  ],
+  "libuv": [
+   "uv_loop_init"
+  ],
+  "cubeb": [
+   "cubeb_init"
+  ]
+ },
+ "components": {
+  "tinyfiledialogs-3.21.3": {
+   "families": [
+    "tinyfiledialogs"
+   ],
+   "evidence": [
+    "\\x003\\.21\\.3\\x00"
+   ],
+   "source": [
+    {
+     "path": "third_party/recomp-ui/src/third_party/tinyfiledialogs.c",
+     "sha256_lf": "08a6f1e82c2dc88e90e21f279ccf75c96ad6ae860e60f5cdbc7c6e0419e35e54"
+    }
+   ],
+   "notices": [
+    {
+     "file": "tinyfiledialogs-3.21.3-notice.txt"
+    }
+   ]
+  },
+  "stb_image-2.27": {
+   "families": [
+    "stb_image"
+   ],
+   "source": [
+    {
+     "path": "third_party/recomp-ui/src/third_party/stb_image.h",
+     "sha256_lf": "91f435e0fc6a620018b878b9859c74dff60d28046f87e649191ad6f35a98c722"
+    }
+   ],
+   "notices": [
+    {
+     "file": "stb-LICENSE.txt"
+    }
+   ]
+  },
+  "stb_image_write-1.16": {
+   "families": [
+    "stb_image_write"
+   ],
+   "source": [
+    {
+     "path": "third_party/recomp-ui/src/third_party/stb_image_write.h",
+     "sha256_lf": "cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05"
+    }
+   ],
+   "notices": [
+    {
+     "file": "stb-LICENSE.txt"
+    }
+   ]
+  },
+  "stb_truetype-1.26": {
+   "families": [
+    "stb_truetype"
+   ],
+   "source": [
+    {
+     "path": "third_party/recomp-ui/src/third_party/stb_truetype.h",
+     "sha256_lf": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab"
+    }
+   ],
+   "notices": [
+    {
+     "file": "stb-LICENSE.txt"
+    }
+   ]
+  },
+  "imgui-stb-1.91.9b": {
+   "families": [
+    "stb_truetype",
+    "stb_rect_pack",
+    "stb_textedit"
+   ],
+   "source": [
+    {
+     "path": "third_party/recomp-ui/src/third_party/imgui/imstb_truetype.h",
+     "sha256_lf": "87f08919ae8e7223451d0e9d06b62829075d3e920c9e6ad436db9d7e7427ffce"
+    },
+    {
+     "path": "third_party/recomp-ui/src/third_party/imgui/imstb_rectpack.h",
+     "sha256_lf": "2efa3d5f7d003c19743b15155dad9f46d9f9fc783a18893d703b431d3c990972"
+    },
+    {
+     "path": "third_party/recomp-ui/src/third_party/imgui/imstb_textedit.h",
+     "sha256_lf": "77010e494caf72c178b573569612aec409d24380409676325a31d02de0ec64b7"
+    }
+   ],
+   "notices": [
+    {
+     "file": "stb-LICENSE.txt"
+    }
+   ]
+  },
+  "imgui-1.91.9b": {
+   "families": [
+    "imgui"
+   ],
+   "evidence": [
+    "Dear ImGui 1\\.91\\.9b"
+   ],
+   "source": [
+    {
+     "path": "third_party/recomp-ui/src/third_party/imgui/imgui.h",
+     "contains": "#define IMGUI_VERSION       \"1.91.9b\""
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/imgui.txt",
+     "sha256_lf": "c80c5789748d955c4a650562baa0d750494e2c7128c2ca66aaebe2e3c4e198bf",
+     "upstream": "https://raw.githubusercontent.com/ocornut/imgui/v1.91.9b/LICENSE.txt"
+    }
+   ]
+  },
+  "xxhash-0.7.4-dev": {
+   "families": [
+    "xxhash"
+   ],
+   "source": [
+    {
+     "path": "runner/vendor/melonds/xxhash/xxhash.h",
+     "sha256_lf": "ee3a451a65623fc0dbb9d644a08565e9b8c69809cd905b9aced30801d908aab2"
+    },
+    {
+     "path": "runner/vendor/melonds/xxhash/xxhash.c",
+     "sha256_lf": "0ae36c075eb8ae22769f0ea38f4f892413499c347d0ffd50cccca338d138c58d"
+    },
+    {
+     "path": "runner/vendor/melonds/xxhash/xxh3.h",
+     "sha256_lf": "4a9201883b43bed37c638fea3ece45b78e57d84c84dc6ed4fc02fdc4744e0e24"
+    }
+   ],
+   "notices": [
+    {
+     "file": "xxHash-0.7.4-LICENSE.txt"
+    }
+   ]
+  },
+  "glad-0.1.36": {
+   "families": [
+    "glad"
+   ],
+   "source": [
+    {
+     "path": "runner/vendor/melonds/glad/glad.c",
+     "sha256_lf": "f3682f365a28a1b91b2de23c3e19301395647c346fd1f29dc765d5ed0700309d"
+    },
+    {
+     "path": "runner/vendor/melonds/glad/glad.h",
+     "sha256_lf": "f3ff7b51259b7826cc120ebe21faf6a83a14ae411778ddaa1cfe89bb31021b4a"
+    }
+   ],
+   "notices": [
+    {
+     "file": "glad-0.1.36-LICENSE.txt"
+    }
+   ]
+  },
+  "tomlplusplus-3.4.0": {
+   "families": [
+    "tomlplusplus"
+   ],
+   "evidence": [
+    "N4toml2v3"
+   ],
+   "source": [
+    {
+     "path": "cmake/NdsTomlPlusPlus.cmake",
+     "contains": "\"6b5172ad4dd6519aec67b919181fa7a38a2234131e5b2afa232dfe444819783e\""
+    }
+   ],
+   "notices": [
+    {
+     "file": "tomlplusplus-3.4.0-LICENSE.txt"
+    }
+   ]
+  },
+  "fmt-10.1.0": {
+   "families": [
+    "fmt"
+   ],
+   "evidence": [
+    "N3fmt3v10"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/externals/fmt/include/fmt/core.h",
+     "contains": "#define FMT_VERSION 100100"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic-externals/fmt/LICENSE.rst",
+     "sha256_lf": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8",
+     "upstream": "https://raw.githubusercontent.com/fmtlib/fmt/10.1.0/LICENSE.rst"
+    }
+   ]
+  },
+  "mcl-0.1.12": {
+   "families": [
+    "mcl"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/externals/mcl/CMakeLists.txt",
+     "contains": "project(mcl LANGUAGES CXX VERSION 0.1.12)"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic-externals/mcl/LICENSE",
+     "sha256_lf": "63343a4ec1a8ae9a0183dafe2663c1ea5a95eb583c1447ec2e93c9c9f02817ee",
+     "upstream": "https://raw.githubusercontent.com/merryhime/mcl/0.1.12/LICENSE"
+    }
+   ]
+  },
+  "robin-map-0.6.2-post": {
+   "families": [
+    "robin-map"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/externals/robin-map/CMakeLists.txt",
+     "contains": "project(tsl-robin-map VERSION 0.6.2)"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic-externals/robin-map/LICENSE",
+     "sha256_lf": "11f2c685ba565a31aef1219f63a7a8845602c97bff70016b9e3278dfe51a2ec5",
+     "upstream": "https://raw.githubusercontent.com/Tessil/robin-map/c3e86d3935689cce72dadaa695abd22073f61582/LICENSE",
+     "also": "identical to the v0.6.3 tag LICENSE; the subtree is past v0.6.2 (copyright line changed in c3e86d3)"
+    }
+   ]
+  },
+  "xbyak-7.05": {
+   "families": [
+    "xbyak"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/externals/xbyak/xbyak/xbyak.h",
+     "contains": "VERSION = 0x7050"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic-externals/xbyak/COPYRIGHT",
+     "sha256_lf": "084ff0bd80b35911ee4fa702d41330038212e7cc50611bfaa868091d69301b6c",
+     "upstream": "https://raw.githubusercontent.com/herumi/xbyak/v7.05/COPYRIGHT"
+    }
+   ]
+  },
+  "zydis-4.0.0": {
+   "families": [
+    "zydis"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/externals/zydis/include/Zydis/Zydis.h",
+     "contains": "#define ZYDIS_VERSION (ZyanU64)0x0004000000000000"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic-externals/zydis/LICENSE",
+     "sha256_lf": "1218751ea297d1559d768da22dfb95248d6b7c6fdcf3aedecd53a818694b6bf9",
+     "upstream": "https://raw.githubusercontent.com/zyantific/zydis/v4.0.0/LICENSE"
+    }
+   ]
+  },
+  "zycore-1.4.0": {
+   "families": [
+    "zycore"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/externals/zycore/CMakeLists.txt",
+     "contains": "project(Zycore VERSION 1.4.0.0 LANGUAGES C)"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic-externals/zycore/LICENSE",
+     "sha256_lf": "bad974d260b4697edfdf3a126c33d451a512947b5265f6014fb66173f42ccab3",
+     "upstream": "https://raw.githubusercontent.com/zyantific/zycore-c/v1.4.0/LICENSE"
+    }
+   ]
+  },
+  "dynarmic-6.7.0": {
+   "families": [
+    "dynarmic"
+   ],
+   "source": [
+    {
+     "path": "external/dynarmic/CMakeLists.txt",
+     "contains": "project(dynarmic LANGUAGES C CXX ASM VERSION 6.7.0)"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/dynarmic/LICENSE.txt",
+     "sha256_lf": "14ef8e5ce8e564bbbe28bc7a306de80c786124de34955b2b4e868cb64bbe9faa",
+     "upstream": "https://raw.githubusercontent.com/lioncash/dynarmic/a41c380246d3d9f9874f0f792d234dc0cc17c180/LICENSE.txt"
+    }
+   ]
+  },
+  "boost-1.85.0": {
+   "families": [
+    "boost"
+   ],
+   "source": [
+    {
+     "path": "build:dependencies/boost_1_85_0/boost/version.hpp",
+     "contains": "#define BOOST_LIB_VERSION \"1_85\""
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/Boost.txt",
+     "sha256_lf": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+     "upstream": "https://raw.githubusercontent.com/boostorg/boost/boost-1.85.0/LICENSE_1_0.txt"
+    }
+   ]
+  },
+  "melonds-1.0rc": {
+   "families": [
+    "melonds"
+   ],
+   "source": [
+    {
+     "path": "THIRD_PARTY_ATTRIBUTION.md",
+     "contains": "Vendored unmodified from tag `1.0rc`"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/LICENSE-GPL",
+     "contains": "GNU GENERAL PUBLIC LICENSE\n                       Version 3, 29 June 2007",
+     "upstream": "https://github.com/melonDS-emu/melonDS/blob/1.0rc/LICENSE (GPL-3.0-or-later; the project LICENSE-GPL carries the full GPLv3 text)"
+    }
+   ]
+  },
+  "libslirp-4.8.0": {
+   "families": [
+    "libslirp"
+   ],
+   "source": [
+    {
+     "path": "runner/vendor/melonds/net/libslirp/meson.build",
+     "contains": "version : '4.8.0'"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/libslirp.txt",
+     "sha256_lf": "b28aecf4796a6a22054167f0a976de13d9db335669d37afd2dc7ea4c335e1e13",
+     "upstream": "https://gitlab.freedesktop.org/slirp/libslirp/-/raw/v4.8.0/COPYRIGHT"
+    }
+   ]
+  },
+  "freebios": {
+   "families": [
+    "freebios"
+   ],
+   "source": [
+    {
+     "path": "third_party/freebios/LICENSE.txt",
+     "sha256_lf": "1d70f3c1918715fb2add407c8058b57fdbea8f3ea1bb6b574281c9bd21a6d197"
+    }
+   ],
+   "notices": [
+    {
+     "staged": "licenses/freebios.txt",
+     "sha256_lf": "1d70f3c1918715fb2add407c8058b57fdbea8f3ea1bb6b574281c9bd21a6d197",
+     "upstream": "third_party/freebios/LICENSE.txt (FreeBIOS, Copyright (c) 2013 Gilead Kutnick)"
+    }
+   ]
+  }
+ },
+ "release_programs": {
+  "nds-recomp.exe": [
+   "tinyfiledialogs-3.21.3",
+   "stb_image-2.27",
+   "stb_image_write-1.16",
+   "stb_truetype-1.26",
+   "imgui-1.91.9b",
+   "imgui-stb-1.91.9b"
+  ],
+  "nds_runner.exe": [
+   "xxhash-0.7.4-dev",
+   "glad-0.1.36",
+   "tomlplusplus-3.4.0",
+   "fmt-10.1.0",
+   "mcl-0.1.12",
+   "robin-map-0.6.2-post",
+   "xbyak-7.05",
+   "zydis-4.0.0",
+   "dynarmic-6.7.0",
+   "boost-1.85.0",
+   "melonds-1.0rc",
+   "libslirp-4.8.0",
+   "freebios"
+  ],
+  "overlay_toolchain/nds_recompile.exe": [
+   "tomlplusplus-3.4.0"
+  ]
+ }
+}
