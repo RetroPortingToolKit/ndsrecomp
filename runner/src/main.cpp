@@ -771,7 +771,7 @@ int main(int argc, char** argv) {
                 "[--pip-main-screen top|bottom] "
                 "[--fullscreen off|borderless|exclusive] [--start-paused] "
                 "[--adaptive-widescreen none|top|bottom|both] "
-                "[--widescreen-width 256|320|342|384|448|682] "
+                "[--widescreen-width 256|320|342|384|448|684] "
                 "[--supersampling 1|2|3|4] "
                 "[--internal-resolution 1..12] "
                 "[--window-scale 1..8] "
@@ -897,7 +897,7 @@ int main(int argc, char** argv) {
         if (!nds_parse_widescreen_width(value, &width)) {
             std::fprintf(stderr,
                          "invalid NDS_WIDESCREEN_WIDTH "
-                         "(expected 256, 320, 342, 384, 448, or 682)\n");
+                         "(expected 256, 320, 342, 384, 448, or 684)\n");
             return 2;
         }
         apply_adaptive_width(width);
@@ -1024,7 +1024,7 @@ int main(int argc, char** argv) {
         if (!nds_parse_widescreen_width(cli_widescreen_width, &width)) {
             std::fprintf(stderr,
                          "invalid --widescreen-width "
-                         "(expected 256, 320, 342, 384, 448, or 682)\n");
+                         "(expected 256, 320, 342, 384, 448, or 684)\n");
             return 2;
         }
         apply_adaptive_width(width);

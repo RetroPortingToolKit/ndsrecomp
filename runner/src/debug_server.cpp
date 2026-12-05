@@ -1267,7 +1267,9 @@ std::string handle(const std::string& line) {
                ",\"site_applied\":[" +
                std::to_string(s.mph_adventure_wide_site_applied[0]) + "," +
                std::to_string(s.mph_adventure_wide_site_applied[1]) + "," +
-               std::to_string(s.mph_adventure_wide_site_applied[2]) + "]" +
+               std::to_string(s.mph_adventure_wide_site_applied[2]) + "," +
+               std::to_string(s.mph_adventure_wide_site_applied[3]) + "," +
+               std::to_string(s.mph_adventure_wide_site_applied[4]) + "]" +
                ",\"frames_active\":" +
                std::to_string(s.mph_adventure_wide_frames_active) +
                ",\"frames_inactive\":" +

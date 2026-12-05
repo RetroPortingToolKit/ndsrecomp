@@ -227,7 +227,7 @@ constexpr std::array<WidescreenChoice, 7> kWidescreenChoices{{
     // Round 192 * 16 / 9 to the nearest even raster width. Existing IDs/indices
     // stay stable, and the runner renders the extra geometry at this width.
     {"fixed-16-9", "16:9", 342},
-    {"fixed-32-9", "32:9", 682},
+    {"fixed-32-9", "32:9", 684},
 }};
 
 struct SensitivityChoice {

@@ -4495,6 +4495,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         }
 #endif
         if (!presentation_ticks.ok) {
+            std::fprintf(stderr,"[sdl] screen presentation failed\n");
             compute_failed = true;
             running = false;
             break;

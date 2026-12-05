@@ -49,10 +49,10 @@ constexpr int32_t kMphBriefingMenuValue = 0x021DB9CCu;
 
 // AMHE0 adventure mode builds every frustum from a 4:3 literal and from two
 // aspect numerators baked into Camera_SetupProjection and Rooms_TraverseAndDraw.
-// Widening those three words in place makes the guest itself produce band-wide
+// Widening this guarded word group makes the guest itself produce band-wide
 // frusta, sub-frusta and portal screen bboxes; the neighbours are residency
 // guards, so multiplayer overlays and menus simply fail the match.
-constexpr uint32_t kMphWideSiteCount = 3u;
+constexpr uint32_t kMphWideSiteCount = 5u;
 struct MphWideSite {
     uint32_t addr;
     uint32_t native;
@@ -63,6 +63,8 @@ constexpr MphWideSite kMphWideSites[kMphWideSiteCount] = {
     {0x02110820u, 0x00001555u, 0x0211081Cu, 0x021230CCu},
     {0x0211C620u, 0xE2810001u, 0x0211C618u, 0xE59A1670u},
     {0x02110FF8u, 0xE5990670u, 0x02110FFCu, 0xE5991664u},
+    {0x0211C624u, 0xE3A01B02u, 0x0211C62Cu, 0xE2A21000u},
+    {0x0211C628u, 0xE0933001u, 0x0211C618u, 0xE59A1670u},
 };
 constexpr uint32_t kMphWidthShiftAddress = 0x02111000u;
 constexpr uint32_t kMphWidthShiftNative = 0xE1A00600u; // mov r0,r0,lsl#12
@@ -163,7 +165,7 @@ bool encode_arm_mov_r0_imm(uint32_t value, uint32_t* out) {
 }
 
 bool materialize_mph_width(uint32_t width, uint32_t* words, uint32_t* shift) {
-    if (width < 256u || width > 510u) return false;
+    if (width < 256u || width > kNdsMaxAdaptiveWidth) return false;
     uint32_t mov = 0;
     bool half_width = false;
     if (!encode_arm_mov_r0_imm(width, &mov)) {
@@ -172,8 +174,18 @@ bool materialize_mph_width(uint32_t width, uint32_t* words, uint32_t* shift) {
         half_width = true;
     }
     words[0] = (kNativeAspect * width + 128u) / 256u;
-    words[1] = 0xE2810000u | (width - 255u);
+    words[1] = 0xE2810000u | (std::min)(width - 255u, 255u);
     words[2] = mov;
+    words[3] = kMphWideSites[3].native;
+    words[4] = kMphWideSites[4].native;
+    if (width > 510u) {
+        // The original sequence adds one to the viewport span, loads 2048
+        // into r1, adds it to r3 with flags, then overwrites r1 with ADC.
+        // Split the wider span across two immediate ADDs and fold the 2048
+        // into ADDS. Live registers and the carry into ADC are unchanged.
+        words[3] = 0xE2800000u | (width - 510u); // add r0,r0,#remaining
+        words[4] = 0xE2933B02u;                // adds r3,r3,#2048
+    }
     // Rooms_TraverseAndDraw shifts this numerator after its unchanged r1
     // load. MOV 171 + LSL 13 produces 342<<12 on the original ARM ISA.
     *shift = half_width ? 0xE1A00680u : kMphWidthShiftNative;
@@ -223,7 +235,9 @@ void patch_mph_adventure_wide() {
         std::equal(words, words + kMphWideSiteCount, g_mph_wide_words);
     if (!known_group && (words[1] & 0xFFFFFF00u) == 0xE2810000u) {
         uint32_t expected[kMphWideSiteCount] = {}, expected_shift = 0;
-        const uint32_t restored_width = (words[1] & 0xFFu) + 255u;
+        const uint32_t restored_width = words[1] == 0xE28100FFu &&
+            (words[3] & 0xFFFFFF00u) == 0xE2800000u && words[4] == 0xE2933B02u
+                ? 510u + (words[3] & 0xFFu) : (words[1] & 0xFFu) + 255u;
         known_group = materialize_mph_width(restored_width, expected, &expected_shift) &&
             shift == expected_shift &&
             std::equal(words, words + kMphWideSiteCount, expected);
@@ -421,7 +435,7 @@ void nds_title_patches_set_mph_adventure_wide(bool enabled,
     g_mph_adventure_wide = false;
     g_mph_adventure_width = 0;
     if (enabled && matching_title) {
-        if (adaptive_width < 256u || adaptive_width > 510u) {
+        if (adaptive_width < 256u || adaptive_width > kNdsMaxAdaptiveWidth) {
             std::fprintf(stderr,
                 "[mph] adaptive width %u is out of range for the adventure "
                 "wide frustum; leaving it disabled\n",

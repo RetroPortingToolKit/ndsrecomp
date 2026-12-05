@@ -6,7 +6,7 @@ struct NdsTitlePatchDebugState {
     bool mph_adventure_wide_enabled;
     bool mph_adventure_wide_active;
     uint16_t mph_adventure_wide_width;
-    uint64_t mph_adventure_wide_site_applied[3];
+    uint64_t mph_adventure_wide_site_applied[5];
     uint64_t mph_adventure_wide_frames_active;
     uint64_t mph_adventure_wide_frames_inactive;
     bool mkds_object_wide_enabled;
