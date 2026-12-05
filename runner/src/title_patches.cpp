@@ -305,7 +305,10 @@ uint32_t sm64ds_clipper_aspect() {
 void patch_sm64ds_clipper() {
     if (!g_sm64ds_title) return;
     const auto& arm9 = g_nds_active == NDS_ARM9 ? g_cpu : scheduler_cpu_state(NDS_ARM9);
-    // Never change a partially executed SetFields sequence.
+    // An exception handler may have suspended a partially executed setter.
+    // It has no ordinary nested calls before its final tail transfer.
+    const uint32_t mode = arm9.cpsr & 0x1Fu;
+    if (mode != 0x10u && mode != 0x1Fu) return;
     if (arm9.R[15] >= kSm64dsSetClipper && arm9.R[15] < kSm64dsSetClipper + 28u)
         return;
     uint32_t current[8]{};
