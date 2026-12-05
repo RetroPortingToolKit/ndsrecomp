@@ -6,7 +6,7 @@
 #include "nds_screen_layout_settings.h"
 #include "sha1.h"
 #include "recomp_mod.h"
-#include <SDL.h>
+#include <SDL3/SDL.h>
 
 #ifdef _WIN32
 #include <windows.h>
