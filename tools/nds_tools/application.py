@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import urllib.request
 import zipfile
-from . import release, title
+from . import notices, release, title
 
 TOOLS = (
     ('python-3.13.1-embed-amd64.zip', 'https://www.python.org/ftp/python/3.13.1/python-3.13.1-embed-amd64.zip',
@@ -128,26 +128,16 @@ def stage(engine, args):
     # recomp-ui stages its selected console artwork and fonts beside the app.
     shutil.copytree(build/'app/assets',destination/'assets',dirs_exist_ok=True)
     for name,source in release.runtime_dll_files(compiler,['SDL3']).items():copy(source,destination/name)
-    boost_notice=build/'dependencies/boost_1_85_0/LICENSE_1_0.txt'
-    if boost_notice.is_file():copy(boost_notice,destination/'licenses/Boost.txt')
-    for dependency in (engine/'external').iterdir():
-        if not dependency.is_dir():continue
-        for name in ('LICENSE','LICENSE.txt','LICENSE-SCOPE.md','UPSTREAM.md'):
-            if (dependency/name).is_file():copy(dependency/name,destination/'licenses'/dependency.name/name)
-    for name in ('gcc-libs','SDL3','libiconv','libwinpthread'):
-        notices=compiler.parent/'share/licenses'/name
-        if notices.is_dir():
-            for notice in notices.rglob('*'):
-                if notice.is_file():copy(notice,destination/'licenses'/name/notice.relative_to(notices))
-    for source in (engine/'external/dynarmic/externals').glob('*/LICENSE*'):
-        if source.is_file():copy(source,destination/'licenses/dynarmic-externals'/source.parent.name/source.name)
-    # Title-specific component credits/notices are data, never a private packager.
-    for source in data.get('package',{}).get('notices',[]):
-        path=title.relative(manifest.parent,source);copy(path,destination/'licenses'/path.name)
     identity=json.loads((build/'build-identity.json').read_text())
     (destination/'build-identity.json').write_text(json.dumps(identity,indent=2)+'\n',encoding='utf-8')
     live_provider(engine,build,destination,compiler)
     prebuilt_shards(engine,build,destination,compiler,args,data)
+    notices.collect(engine,build,destination,compiler,manifest,data,[
+        (build/'downloads'/TOOLS[0][0],TOOLS[0][2],'overlay_toolchain/python',
+         'overlay_toolchain/python/LICENSE.txt'),
+        (build/'downloads'/TOOLS[1][0],TOOLS[1][2],'overlay_toolchain',
+         'overlay_toolchain/tcc/COPYING'),
+    ])
     (destination/'SOURCE.txt').write_text(
         'Built from source with the shared ndsrecomp build.\n'
         'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
@@ -182,5 +172,6 @@ def package(engine,args):
     pinned=subprocess.check_output(['git','-C',str(manifest.parent),'ls-tree','HEAD','ndsrecomp'],text=True).split()
     if len(pinned)<3 or pinned[2]!=identity['engine']:raise ValueError('Title must pin the built engine source commit')
     destination=stage(engine,args)
+    notices.validate(destination)
     # The existing archive validator checks names/private payload and DLL closure.
     return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe',embedded_python=True)

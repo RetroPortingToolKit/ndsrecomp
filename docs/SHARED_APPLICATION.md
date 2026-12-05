@@ -115,3 +115,5 @@ image. Select that cache with `--shard-cache-dir`, or keep it under the build's
 and emits compiled libraries and a relative index, excluding snapshots, logs
 and intermediate source. Titles declaring `package.prebuilt_native_shards`
 cannot package a release without those precompiled libraries.
+
+Windows staging attributes each shipped binary to its build, installed MSYS2 package or pinned tool archive. Font and image identities require their full upstream notices; the static MinGW-w64 runtime and companion texts are mandatory. The package records exact file/notice hashes in `licenses/SOURCES.json` and refuses missing or unattributed files. A title with cover artwork declares `[package.asset_notices]` entries keyed by staged image path, with `source` and `notice` paths relative to its manifest. The source image hash must match the staged image; cover ownership notices are separate from the source-code licence.

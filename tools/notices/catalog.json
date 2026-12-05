@@ -1,0 +1,73 @@
+{
+  "format_version": 1,
+  "texts": {
+    "fonts/Lato/OFL.txt": {
+      "url": "https://raw.githubusercontent.com/hakger/latolatin-webfont/4a7162e18a6a01f2ce87dec05c4e4605d8167eb6/OFL.txt",
+      "upstream_blob": "8a7280ecca85087ff31c749538491284abcbec64",
+      "sha256": "636351bc82f621d9bb4fe37848513baea767701f679ec015d1140b853b7a16e5"
+    },
+    "fonts/NotoSansSymbols2/OFL.txt": {
+      "url": "https://raw.githubusercontent.com/notofonts/symbols/25b00f0d3f40873a005287514ba2a48558655314/OFL.txt",
+      "upstream_blob": "7c95767f5c669c448148e7e6c8fc4ee2c85128b1",
+      "sha256": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0"
+    },
+    "fonts/OpenMoji/LICENSE.txt": {
+      "url": "https://raw.githubusercontent.com/hfg-gmuend/openmoji/005bf5bc62392a9f90e1b6429c163d17610a791e/LICENSE.txt",
+      "upstream_blob": "cc3e2459dc5c46f1936b6e3b54137099063818e0",
+      "sha256": "5e436ff8ffbb77d8607220e9bce20c8915d860010feeb6c1ebef5a85688e9b39"
+    },
+    "images/NotoColorEmoji/LICENSE": {
+      "url": "https://raw.githubusercontent.com/googlefonts/noto-emoji/99701e07d3d1fe1bdbcdb14964547f0fd592966f/LICENSE",
+      "upstream_blob": "d09d3d0e09169f6747754e6b25faf5ba5ef6402d",
+      "sha256": "500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b"
+    }
+  },
+  "fonts": {
+    "LatoLatin-Regular.ttf": {
+      "sha256": "d785334ac4e7810f571def986bbad41161f68ac385db8813f798bf04d71478e1",
+      "family": "Lato",
+      "license": "OFL-1.1",
+      "version": "2.015",
+      "texts": [
+        "fonts/Lato/OFL.txt"
+      ]
+    },
+    "LatoLatin-Bold.ttf": {
+      "sha256": "74dc638cf436cce77a0217a2a55ce7906a4cc9e4c595c6f1dcd9dd858078c1b6",
+      "family": "Lato",
+      "license": "OFL-1.1",
+      "version": "2.015",
+      "texts": [
+        "fonts/Lato/OFL.txt"
+      ]
+    },
+    "NotoSansSymbols2-Regular.ttf": {
+      "sha256": "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d",
+      "family": "NotoSansSymbols2",
+      "license": "OFL-1.1",
+      "version": "2.008",
+      "texts": [
+        "fonts/NotoSansSymbols2/OFL.txt"
+      ]
+    },
+    "OpenMoji-black-glyf.ttf": {
+      "sha256": "1c64be3236fd7a400fb701af4c47210b736b69057ab6fb71182dd6892bde13f7",
+      "family": "OpenMoji",
+      "license": "CC-BY-SA-4.0",
+      "version": "15.1.0",
+      "texts": [
+        "fonts/OpenMoji/LICENSE.txt"
+      ]
+    }
+  },
+  "images": {
+    "flags.png": {
+      "sha256": "811d6bf008ad5a995d96ec3f57d83627b2f2d7f556771e2e49279828b6086138",
+      "family": "NotoColorEmoji",
+      "license": "OFL-1.1",
+      "texts": [
+        "images/NotoColorEmoji/LICENSE"
+      ]
+    }
+  }
+}
