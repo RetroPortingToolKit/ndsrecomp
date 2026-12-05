@@ -34,4 +34,4 @@ foreach(_nds_service NDS_MKDS_IMPLEMENTATION NDS_MKDS_MODEL_IMPLEMENTATION
                      NDS_MPH_MATH_IMPLEMENTATION NDS_MPH_SUBMIT_IMPLEMENTATION)
     set(${_nds_service} "${_nds_service_implementation}" CACHE STRING "Engine service implementation" FORCE)
 endforeach()
-message(STATUS "DS engine profile: ${NDS_BUILD_PROFILE}; development rings/listener: ${NDS_DIAGNOSTIC_RINGS}")
+message(STATUS "DS engine profile: ${NDS_BUILD_PROFILE}; development rings: ${NDS_DIAGNOSTIC_RINGS}; private review interface: ${NDS_REVIEW_INTERFACE}")

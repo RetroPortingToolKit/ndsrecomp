@@ -52,6 +52,7 @@
 #include "guest_job_profile.h"
 #include "diagnostics.h"
 #include "headroom.h"
+#include "path_audit.h"
 #include "dispatch_timing.h"
 #include "emu_profile.h"
 // Generated at BUILD time into the binary dir (cmake/NdsBuildIdScript.cmake),
@@ -361,8 +362,10 @@ std::filesystem::path exe_dir_from_argv(const char* argv0) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::atexit(nds_path_audit_report);
     std::atexit(nds_headroom_report);
     nds_headroom_native_provider(nds_arm9_native_counters);
+    nds_headroom_gpu_provider(nds_gpu3d_headroom_counters);
     nds_headroom_calibrate();
     std::atexit([]{
         if(nds_diagnostics_enabled()) {
@@ -2556,6 +2559,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    nds_path_audit_configure(frontend_options);
     if (interactive) {
         // Development rings record from startup. Player builds have neither
         // rings nor a listener; the shared engine build profile owns both.

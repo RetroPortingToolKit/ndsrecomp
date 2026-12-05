@@ -738,6 +738,12 @@ endif()
 add_library(nds_armv4t STATIC ${NDS_ARM_RECOMP_SOURCES})
 add_library(nds_headroom STATIC src/headroom.cpp)
 target_include_directories(nds_headroom PRIVATE src)
+add_executable(headroom_cost_probe EXCLUDE_FROM_ALL tests/headroom_cost_probe.cpp)
+target_include_directories(headroom_cost_probe PRIVATE src)
+target_link_libraries(headroom_cost_probe PRIVATE nds_headroom)
+if(NDS_CORE_IPO)
+  set_property(TARGET headroom_cost_probe PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
 target_link_libraries(nds_armv4t PUBLIC nds_headroom)
 target_include_directories(nds_armv4t PUBLIC
     ${NDS_ARM_RECOMP_INCLUDE_DIRS})
@@ -749,6 +755,7 @@ if(EXISTS "${NDS_RECOMP_UI_ROOT}/src/common/launcher_theme_overrides.c")
 endif()
 add_executable(nds_runner
     src/arm9_native.cpp
+    src/path_audit.cpp
     src/runtime_arm.cpp
     src/execution_region.cpp
     src/execution_model.cpp
@@ -827,7 +834,13 @@ add_executable(nds_runner
 set_target_properties(nds_runner PROPERTIES ENABLE_EXPORTS ON)
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsMods.cmake")
 ndsrecomp_link_mods(nds_runner)
+set(NDS_AUDIT_MAIN_SHA "unavailable" CACHE STRING "Local origin/main at build time")
+set(NDS_AUDIT_DECLARED_PIN "unavailable" CACHE STRING "Title-declared engine source pin")
+set(NDS_AUDIT_MANIFEST_SHA256 "unavailable" CACHE STRING "Compiled title manifest identity")
 target_compile_definitions(nds_runner PRIVATE
+    NDS_AUDIT_MAIN_SHA="${NDS_AUDIT_MAIN_SHA}"
+    NDS_AUDIT_DECLARED_PIN="${NDS_AUDIT_DECLARED_PIN}"
+    NDS_AUDIT_MANIFEST_SHA256="${NDS_AUDIT_MANIFEST_SHA256}"
     NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>
     NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>)
 if(NDS_NATIVE_CPU AND NDS_ARM9_DYNARMIC_ENABLED)

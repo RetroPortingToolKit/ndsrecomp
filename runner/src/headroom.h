@@ -16,6 +16,8 @@ void nds_headroom_report();
 bool nds_headroom_dump(const char* path);
 void nds_headroom_calibrate();
 void nds_headroom_native_provider(void (*provider)(NdsNativeCounters (&)[2]));
+struct NdsHeadroomGpuCounters {uint64_t commands=0,swaps=0,readback_bytes=0;};
+void nds_headroom_gpu_provider(void (*provider)(NdsHeadroomGpuCounters&));
 enum NdsHeadroomDetail {NDS_HEADROOM_SPU,NDS_HEADROOM_3D_KICK,NDS_HEADROOM_DETAILS};
 void nds_headroom_detail(NdsHeadroomDetail detail,uint64_t begin,uint64_t units=1);
 void nds_headroom_switch();

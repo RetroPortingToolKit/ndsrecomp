@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,7 +63,14 @@ def build_once(args):
     runner=out/'runner'
     ipo = args.ipo == 'on' or (args.ipo == 'auto' and args.profile in {'review', 'release'})
     mode = {'auto':'OFF', 'off':'OFF', 'generate':'GENERATE', 'use':'USE'}[args.pgo]
+    main_ref=subprocess.run(['git','-C',str(ENGINE),'rev-parse','refs/remotes/origin/main'],capture_output=True,text=True)
+    audit_main=main_ref.stdout.strip() if main_ref.returncode==0 else 'unavailable'
+    audit_pin=data.get('framework',{}).get('pin','unavailable')
+    if not isinstance(audit_pin,str) or len(audit_pin)!=40 or any(c not in '0123456789abcdef' for c in audit_pin):audit_pin='unavailable'
+    audit_manifest=hashlib.sha256(manifest.read_bytes()).hexdigest()
     runtime_flags=[f'-DNDS_ACCELERATED_RENDERER={data.get("build",{}).get("renderer","OPENGL")}',
+                   f'-DNDS_AUDIT_MAIN_SHA={audit_main}',f'-DNDS_AUDIT_DECLARED_PIN={audit_pin}',
+                   f'-DNDS_AUDIT_MANIFEST_SHA256={audit_manifest}',
                    f'-DNDS_CORE_IPO={"ON" if ipo else "OFF"}', f'-DNDS_PGO_MODE={mode}',
                    f'-DNDS_CORE_IPO_JOBS={args.lto_jobs or args.jobs}', '-DNDS_PGO_REQUIRE_PROFILE=ON']
     # CPU execution is the engine default. Only the deliberate LLE build opts
@@ -101,6 +109,7 @@ def build_once(args):
     run([cmake,'-S',ENGINE/'launcher'/'app','-B',app,*flags,f'-DNDS_TITLE_MANIFEST={manifest}',*app_flags])
     run([cmake,'--build',app,'--target','nds-recomp','--parallel',str(args.jobs)])
     identity={'profile':args.profile,'ipo':ipo,'pgo':mode,'title_sha1':data['game']['sha1'],
+              'local_main':audit_main,'declared_engine_pin':audit_pin,'manifest_sha256':audit_manifest,
               'engine':subprocess.check_output(['git','-C',str(ENGINE),'rev-parse','HEAD'],text=True).strip(),
               'title':subprocess.check_output(['git','-C',str(manifest.parent),'rev-parse','HEAD'],text=True).strip(),
               'banks':[b['name'] for b in json.loads((banks/'bank-plan.json').read_text())]}

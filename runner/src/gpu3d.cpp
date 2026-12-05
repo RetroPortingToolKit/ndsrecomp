@@ -61,6 +61,7 @@ using NdsAcceleratedRenderer = melonDS::ComputeRenderer;
 namespace {
 
 melonDS::NDS g_nds;
+uint64_t g_headroom_readback_bytes=0;
 #if defined(NDS_NATIVE_3D)
 nds_native_3d::Service g_native_3d;
 void native_3d_irq() {
@@ -379,6 +380,7 @@ void compute_submit_readback() {
         return;
     }
     g_compute_readback_pending = true;
+    g_headroom_readback_bytes+=uint64_t(g_nds.GPU.GPU3D.GetRenderWidth())*192u*4u;
 }
 
 // Publish the native display job while CPU simulation can still overlap it.
@@ -933,6 +935,12 @@ bool nds_gpu3d_use_compute_renderer() {
 #endif
 }
 
+void nds_gpu3d_headroom_counters(NdsHeadroomGpuCounters& out) {
+    out={};out.readback_bytes=g_headroom_readback_bytes;
+#if defined(NDS_NATIVE_3D)
+    const auto& c=g_native_3d.Counters();out.commands=c.commands;out.swaps=c.swaps;
+#endif
+}
 bool nds_gpu3d_capture_copy_counts(uint64_t* texture, uint64_t* palette) {
 #if defined(NDS_USE_NATIVE_GL)
     *texture = g_capture_reference.TextureBytesCopied();

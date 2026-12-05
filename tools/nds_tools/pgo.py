@@ -90,7 +90,7 @@ def train(engine: Path, args):
                NDS_FRONTEND_HIDDEN='1', NDS_FRONTEND_AUDIO_MUTE='1',
                NDS_FRONTEND_MAX_FRAMES='900', NDS_PGO_TRAINING='1')
     log = root / 'training-launcher.log'
-    print('[pgo] Training 900 guest fields through normal hidden, muted Play', flush=True)
+    print('[pgo] Training 900 frontend iterations through normal hidden, muted Play', flush=True)
     with log.open('wb') as output:
         completed = subprocess.run([str(stage / 'nds-recomp.exe')], cwd=stage, env=env,
                                    stdout=output, stderr=subprocess.STDOUT,
@@ -106,7 +106,9 @@ def train(engine: Path, args):
     files = profiles(build)
     if not files:
         raise ValueError('PGO training produced no profiles; refusing an untrained optimized build')
-    receipt = {'fields': 900, 'route': 'normal cartridge boot', 'launcher_exit': completed.returncode,
+    receipt = {'frontend_iterations': 900, 'route': 'normal cartridge boot',
+               'scope': 'compiler training only; frontend iterations do not prove guest video progress',
+               'launcher_exit': completed.returncode,
                'runner_exit': code, 'runner_log': match[2], 'profile_files': len(files),
                'runner_sha256': hashlib.file_digest((stage / 'nds_runner.exe').open('rb'), 'sha256').hexdigest(),
                'unvisited_code': 'retains normal optimization through partial training'}

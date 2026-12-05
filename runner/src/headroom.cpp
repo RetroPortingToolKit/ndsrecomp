@@ -35,6 +35,7 @@ struct Record {
     uint64_t switches=0;
     double wall=0,emu=0,present=0,work=0;
     NdsNativeCounters native[2]{};
+    NdsHeadroomGpuCounters gpu{};
 };
 constexpr size_t capacity=16384;
 std::array<Record,capacity> ring{};
@@ -42,7 +43,7 @@ std::array<Record,capacity> stalls{};
 uint64_t fields=0,stall_count=0,stall_dropped=0,rounds=0,last_rounds=0;
 std::array<uint64_t,NDS_HEADROOM_STAGE_COUNT> totals{},previous{};
 uint64_t phase_start=0;
-constexpr unsigned stage_sample_period=16;
+constexpr unsigned stage_sample_period=31;
 bool sample_phase=false;
 uint64_t field_record_ticks=0,detail_calls=0;
 NdsHeadroomStage phase=NDS_HEADROOM_OTHER;
@@ -53,6 +54,8 @@ double ticks_per_ms=use_tsc?0:1e6;
 double boundary_cost_ns=0;
 Record sums{};
 void (*native_provider)(NdsNativeCounters (&)[2])=nullptr;
+void (*gpu_provider)(NdsHeadroomGpuCounters&)=nullptr;
+NdsHeadroomGpuCounters last_gpu{};
 std::array<uint64_t,NDS_HEADROOM_DETAILS> detail_ticks{},detail_previous{},detail_units{},units_previous{};
 uint64_t switches=0,last_switches=0;
 bool keep_next=false;
@@ -67,7 +70,8 @@ std::string record_json(const Record& r) {
         ",\"spu_samples\":"+std::to_string(r.units[NDS_HEADROOM_SPU])+
         ",\"frame_3d_kick_ms\":"+std::to_string(r.details[NDS_HEADROOM_3D_KICK])+
         ",\"new_3d_pictures\":"+std::to_string(r.units[NDS_HEADROOM_3D_KICK]);
-    out+=",\"native\":[";
+    out+=",\"gx_commands\":"+std::to_string(r.gpu.commands)+",\"gx_swaps\":"+std::to_string(r.gpu.swaps)+
+        ",\"readback_bytes\":"+std::to_string(r.gpu.readback_bytes)+",\"native\":[";
     for(unsigned i=0;i<2;++i) {
         const auto& n=r.native[i];if(i)out+=",";
         out+="{\"compiled_blocks\":"+std::to_string(n.compiled)+",\"full_clears\":"+std::to_string(n.clears)+
@@ -116,6 +120,7 @@ void nds_headroom_calibrate() {
 }
 void nds_headroom_switch(){++switches;}
 void nds_headroom_native_provider(void (*provider)(NdsNativeCounters (&)[2])){native_provider=provider;}
+void nds_headroom_gpu_provider(void (*provider)(NdsHeadroomGpuCounters&)){gpu_provider=provider;}
 void nds_headroom_detail(NdsHeadroomDetail detail,uint64_t begin,uint64_t units) {
     ++detail_calls;
     detail_ticks[detail]+=nds_headroom_clock()-begin;detail_units[detail]+=units;
@@ -148,6 +153,10 @@ void nds_headroom_field(uint64_t field,double wall,double emu,double present,dou
     for(unsigned i=0;i<2;++i) {
         r.native[i]=counters[i]-last_native[i];last_native[i]=counters[i];sums.native[i]+=r.native[i];
     }
+    NdsHeadroomGpuCounters gpu;if(gpu_provider)gpu_provider(gpu);
+    const auto delta=[](uint64_t now,uint64_t old){return now>=old?now-old:now;};
+    r.gpu={delta(gpu.commands,last_gpu.commands),delta(gpu.swaps,last_gpu.swaps),delta(gpu.readback_bytes,last_gpu.readback_bytes)};
+    last_gpu=gpu;sums.gpu.commands+=r.gpu.commands;sums.gpu.swaps+=r.gpu.swaps;sums.gpu.readback_bytes+=r.gpu.readback_bytes;
     const bool stalled=work>1000.0/59.8261*1.5;
     auto retain=[&](const Record& v){if(stall_count<capacity)stalls[stall_count++]=v;else ++stall_dropped;};
     if(stalled&&fields&&!keep_next)retain(ring[(fields-1)%capacity]);

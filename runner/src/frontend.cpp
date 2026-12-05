@@ -29,6 +29,7 @@
 #include "debug_server.h"
 #include "diagnostics.h"
 #include "headroom.h"
+#include "path_audit.h"
 #include "gpu2d.h"
 #include "gpu3d.h"
 #include "melonds_compute/TextureUpscale.h"
@@ -4682,6 +4683,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     nds_set_touch(0, 0, false);
     nds_set_key_mask(0x0FFFu);
     g_capture.finish(static_cast<long>(shown_frames));
+    nds_path_audit_frontend_closed(g_live_stats);
     g_live_stats.active = 0;
     g_input_debug.active = 0;
     nds_diagnostics_stop_performance_log();

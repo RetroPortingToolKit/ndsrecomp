@@ -31,6 +31,7 @@ std::string nds_arm9_native_preparation_json() { return "{\"available\":false}";
 #include "arm9_native_ir.h"
 #include "arm9_native_watch.h"
 #include "native_code_watch.h"
+#include "native_write_census.h"
 #include "arm9_native_options.h"
 #if defined(NDS_NATIVE_CONTROL) || defined(NDS_ARM9_OBSERVATION_SERVICE)
 #include "native_control.h"
@@ -125,7 +126,7 @@ struct PreparationProgress {
     bool checked=false,matched=false;
 };
 #endif
-class Native final : public Dynarmic::A32::UserCallbacks {
+class Native final : public Dynarmic::A32::UserCallbacks,public NdsNativeWriteCensus {
 public:
     const NdsCpu cpu;
     std::unique_ptr<Dynarmic::A32::Jit> jit;
@@ -158,16 +159,13 @@ public:
     uint64_t remaining=0,entries=0,instructions=0,floors=0,devices=0,invalidations=0;
     uint64_t write_notifications=0,deferred_notifications=0,write_batches=0;
     uint64_t precise_notifications=0,precise_code_hits=0;
-    uint64_t range_invalidations=0,changed_code_words=0,unchanged_code_writes=0;
+    uint64_t range_invalidations=0;
     uint64_t mapping_clears=0,cp15_clears=0,restore_clears=0;
     uint64_t capacity_clears=0;
     bool requested_cache_invalidation=false;
     uint64_t compile_bearing_run_ns=0;
     uint64_t sampled_run_ns=0,run_samples=0;
     std::chrono::steady_clock::time_point compile_start{};
-    struct WriteCause {uint32_t writer,pc,page,changed;};
-    std::array<WriteCause,256> write_causes{};
-    uint64_t write_cause_count=0;
     uint32_t pending_pc=0;
     bool pending=false,known_write=false,running=false,device_halted=false;
     bool observation_service=false;
@@ -579,9 +577,7 @@ public:
         requested_cache_invalidation=true;
     }
     void note_write(uint64_t changed,uint32_t page=0) {
-        changed_code_words+=changed;
-        if(!changed)++unchanged_code_writes;
-        write_causes[write_cause_count++%write_causes.size()]={uint32_t(g_nds_active),g_cpu.R[15],page,uint32_t(changed)};
+        record(changed,uint32_t(g_nds_active),g_cpu.R[15],page);
     }
     void validate_pages(const uint32_t* first,uint32_t count) {
         const uint64_t before=watches.checks;
@@ -714,7 +710,7 @@ bool nds_arm9_native_run() {
     n.requested_cache_invalidation=false;
     // Sample the actual executor separately from scheduler/register bookkeeping.
     // Compile-bearing samples are excluded; this answers the sound-port size gate.
-    const bool sample_run=(n.entries&63u)==0;
+    const bool sample_run=(n.entries%61u)==0;
     const auto run_start=sample_run?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
     const uint64_t blocks_before=n.compiled_blocks;
     {Native::Running running(n);n.jit->Run();}
