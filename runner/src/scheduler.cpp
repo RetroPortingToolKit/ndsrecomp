@@ -22,6 +22,7 @@
 #include "gpu3d.h"
 #include "live_overlay.h"
 #include "pc_profile.h"
+#include "profile_report.h"
 #include "spu.h"
 #include "wifi.h"
 #if defined(NDS_OFFLINE_ARM7)
@@ -222,6 +223,7 @@ void run_slice(int cpu, uint32_t quantum) {
     // breakdowns carve those back out (the first exclusively, the other two as
     // non-additive samples), so what remains is native execution.
     NdsEmuScope emu_region(cpu == 0 ? NDS_EMU_EXEC_ARM9 : NDS_EMU_EXEC_ARM7);
+    NdsInstructionCountScope instruction_count(cpu);
     nds_slice_begin(cap);
     if (nds_cpu_halted(cpu)) {
         if (cpu == 1) ++g_profile.arm7_wakes;

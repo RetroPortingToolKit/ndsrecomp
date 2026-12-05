@@ -1,69 +1,30 @@
-# Pinned Dynarmic SDK
+# Pinned native CPU SDK
 
-The optional native ARM9 implementation uses Dynarmic commit
-`a41c380246d3d9f9874f0f792d234dc0cc17c180` with the patches below. Start
-from a fresh, isolated checkout of that commit. Keep builds outside the SDK
-source directory and leave any SDK used by another build untouched.
+The Windows/x64 native ARM implementation uses the engine submodule
+`external/dynarmic`, from `RetroPortingToolKit/nds-dynarmic` default-branch
+commit `edc803ba852cbeb3e935335bae48b4a7865b576e`.
 
-Apply these existing patches in order:
+Initialize it with the other engine dependencies:
 
-1. [`dynarmic-readonly-pages.patch`](../runner/cmake/dynarmic-readonly-pages.patch)
-2. [`dynarmic-cold-register-allocation.patch`](../runner/cmake/dynarmic-cold-register-allocation.patch)
-3. [`dynarmic-prepared-blocks.patch`](../runner/cmake/dynarmic-prepared-blocks.patch)
-4. [`dynarmic-observation-callbacks.patch`](../runner/cmake/dynarmic-observation-callbacks.patch)
-
-For example, with absolute paths to the framework and isolated SDK:
-
-```powershell
-$framework = (Resolve-Path 'path/to/ndsrecomp').Path
-$sdk = (Resolve-Path 'path/to/isolated-dynarmic').Path
-git -C $sdk checkout --detach a41c380246d3d9f9874f0f792d234dc0cc17c180
-foreach ($name in @('readonly-pages', 'cold-register-allocation',
-                    'prepared-blocks', 'observation-callbacks')) {
-    $patch = Join-Path $framework "runner/cmake/dynarmic-$name.patch"
-    git -C $sdk apply --check $patch
-    if ($LASTEXITCODE -ne 0) { throw "SDK patch check failed: $name" }
-    git -C $sdk apply $patch
-    if ($LASTEXITCODE -ne 0) { throw "SDK patch failed: $name" }
-}
-git -C $sdk diff --check
+```sh
+git submodule update --init --recursive
 ```
 
-The first three patches supply the common native SDK requirements. The fourth
-adds guarded IRQ-mask writes and live MMIO callback timing for
-`NDS_ARM9_OBSERVATION_SERVICE=ON`; its SDK features remain disabled unless
-requested by the consumer. The engine retains portable execution when the
-optional Windows/x64 native host is unavailable.
+The source contains the existing read-only page table, cold register allocation,
+prepared-block and observation-callback integrations. It matches the previously
+qualified upstream `a41c380246d3d9f9874f0f792d234dc0cc17c180` plus those four
+patches. See the dependency's `UPSTREAM.md` for provenance and retained notices.
+The engine does not apply patches to a dependency's working tree.
 
-This observation-service profile uses `NDS_NATIVE_PUBLISHED_STORES=OFF`.
-[`dynarmic-published-stores.patch`](../runner/cmake/dynarmic-published-stores.patch)
-is a separate feature described in
-[`native-published-stores-20261028.md`](native-published-stores-20261028.md);
-it is not part of this SDK recipe.
+The shared build selects this pin automatically. `NDS_ARM9_DYNARMIC_ROOT` is an
+explicit development source override; build its library and consumer together
+so headers and callback ABI agree. The portable recompiled/interpreted CPU path
+remains available on hosts without the qualified Windows/x64 implementation.
+Current CMake versions may require `CMAKE_POLICY_VERSION_MINIMUM=3.5` for the
+SDK's bundled dependencies.
 
-The ordered recipe was applied to a clean base and compared with the qualified
-SDK. Every library, header, backend, frontend, allocator and test source file
-matches. The recipe keeps upstream `CMakeLists.txt`: the qualification workspace
-also contained an unrelated research executable with local source paths, which
-is unnecessary for either `dynarmic` or `dynarmic_tests` and must not be copied.
-No additional functional SDK patch is required.
-
-Before creating build outputs, the exact patched source tree can be checked
-without making a commit:
-
-```powershell
-git -C $sdk add --update
-git -C $sdk write-tree
-# Expected: f85ff954eb4f794a15bbcfa12cd02b781c47cba1
-```
-
-Point the title's existing supported runner configuration at this source using
-`NDS_ARM9_DYNARMIC_ROOT=<absolute-sdk-path>`. For the observation-service build,
-also select `NDS_ARM9_OBSERVATION_SERVICE=ON` and leave published stores OFF.
-Rebuild the SDK and its consumers together: the callback/configuration ABI must
-match, so an older SDK archive cannot be mixed with these headers. Current
-CMake versions may require `CMAKE_POLICY_VERSION_MINIMUM=3.5` for the bundled
-dependencies. The runner configures the SDK as its A32-only subproject; a
-standalone SDK build can use `DYNARMIC_FRONTENDS=A32`, `DYNARMIC_TESTS=ON` and
-the existing `dynarmic_tests` filter `[nds-observation],arm: svc` for the focused
-callback/control checks.
+`runner/cmake/dynarmic-published-stores.patch` is retained as the historical
+source proposal for the separately documented published-store experiment. It
+is not applied, included in the pinned SDK, or enabled in normal builds.
+`NDS_NATIVE_PUBLISHED_STORES=ON` still requires a source dependency that already
+implements that interface; it does not cause the build to patch any files.

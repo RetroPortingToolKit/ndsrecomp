@@ -1,4 +1,6 @@
 #include "vram.h"
+#include "runtime_arm.h"
+#include "build_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -420,6 +422,7 @@ namespace {
 // palette uploads of identical data) are not events, so the ring retains
 // many seconds of genuine colour animation.
 void note_palette_store(uint32_t offset, uint16_t value) {
+    if (!NDS_DIAGNOSTIC_RINGS) return;
     const uint16_t old = static_cast<uint16_t>(
         g_palette[offset] | (g_palette[offset + 1u] << 8));
     if (old == value) return;
@@ -588,6 +591,27 @@ bool nds_video_get_region(const char* name, const uint8_t** ptr, uint32_t* len) 
     if (std::strcmp(name, "palB") == 0) { *ptr = g_palette.data()+0x400; *len = 0x400; return true; }
     if (std::strcmp(name, "oam") == 0) { *ptr = g_oam.data(); *len = 0x800; return true; }
     return false;
+}
+
+bool nds_video_mod_write_region(const char* name, uint32_t offset,
+                                 const uint8_t* bytes, uint32_t size) {
+    const uint8_t* data = nullptr; uint32_t length = 0;
+    if (!bytes || !size || !nds_video_get_region(name, &data, &length) ||
+        offset > length || size > length - offset) return false;
+    // get_region fenced renderer readers. Publish the same physical code-page
+    // generations as guest VRAM stores, including rollback writes.
+    std::memcpy(const_cast<uint8_t*>(data) + offset, bytes, size);
+    if (std::strncmp(name, "vram", 4) == 0) {
+        const uint32_t physical = static_cast<uint32_t>(data - g_vram.data()) + offset;
+        std::fill(g_vram_written.begin() + physical, g_vram_written.begin() + physical + size, uint8_t{1});
+        for (uint32_t page = physical >> kExecPageShift;
+             page <= (physical + size - 1u) >> kExecPageShift; ++page) {
+            if (++g_vram_generation[page] == 0) g_vram_generation[page] = 1;
+        }
+        runtime_note_code_write();
+    }
+    ++g_texture_generation;
+    return true;
 }
 
 uint32_t nds_vram_read_bg(int engine, uint32_t addr, uint32_t width) {

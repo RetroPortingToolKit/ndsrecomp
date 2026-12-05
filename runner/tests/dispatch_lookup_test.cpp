@@ -325,15 +325,11 @@ int main() {
             return 1;
     }
 
-    if (!expect(nds_dispatch_miss_decision(true, true) ==
+    if (!expect(nds_dispatch_miss_decision(true) ==
                     NdsDispatchMissDecision::Tier3,
-                "written mapped RAM miss should enter Tier 3"))
+                "mapped executable miss should enter Tier 3 regardless of provenance"))
         return 1;
-    if (!expect(nds_dispatch_miss_decision(true, false) ==
-                    NdsDispatchMissDecision::Fatal,
-                "clean mapped RAM miss should remain fatal"))
-        return 1;
-    if (!expect(nds_dispatch_miss_decision(false, false) ==
+    if (!expect(nds_dispatch_miss_decision(false) ==
                     NdsDispatchMissDecision::Fatal,
                 "unmapped bogus miss should remain fatal"))
         return 1;

@@ -227,8 +227,13 @@ inline NdsTier3FileDecision nds_tier3_file_decision(bool dormant_covered,
 }
 
 inline NdsDispatchMissDecision nds_dispatch_miss_decision(
-        bool mapped_writable_ram, bool has_write_provenance) {
-    return (mapped_writable_ram && has_write_provenance)
+        bool mapped_executable) {
+#if defined(NDS_QA_STOP_ON_MISS)
+    (void)mapped_executable;
+    return NdsDispatchMissDecision::Fatal;
+#else
+    return mapped_executable
         ? NdsDispatchMissDecision::Tier3
         : NdsDispatchMissDecision::Fatal;
+#endif
 }

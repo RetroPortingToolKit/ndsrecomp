@@ -48,11 +48,8 @@ interoperability explicitly unverified (owner waived that test). Larger CPU
 windows are never enabled while ARM7 is running. Direct reads use the existing
 timing profile and still require checks.
 
-Direct reads require pinned Dynarmic
-`a41c380246d3d9f9874f0f792d234dc0cc17c180` plus
-[`dynarmic-readonly-pages.patch`](../runner/cmake/dynarmic-readonly-pages.patch).
-Apply that patch to the explicitly configured SDK source before configuring.
-The patch adds opt-in read-only page-table lowering and a translation-time
+Direct reads use the [pinned native SDK](dynarmic-sdk.md), whose committed
+source includes read-only page-table lowering and a translation-time
 eligibility filter to the x64 emitter; default SDK behavior is unchanged. It is
 not a general all-architecture SDK feature. Optional native execution remains
 Windows/x64 gated and checks CPU support before running. Builds without the

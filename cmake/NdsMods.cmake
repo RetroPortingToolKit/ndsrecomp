@@ -1,0 +1,12 @@
+include_guard(GLOBAL)
+function(ndsrecomp_link_mods target)
+    if(NOT TARGET recomp-mod-core::core)
+        set(BUILD_TESTING OFF)
+        get_directory_property(_nds_parent_links LINK_LIBRARIES)
+        set_property(DIRECTORY PROPERTY LINK_LIBRARIES "")
+        add_subdirectory("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../external/recomp-mod-core"
+                         "${CMAKE_BINARY_DIR}/shared-mod-core" EXCLUDE_FROM_ALL)
+        set_property(DIRECTORY PROPERTY LINK_LIBRARIES "${_nds_parent_links}")
+    endif()
+    target_link_libraries(${target} PRIVATE recomp-mod-core::core)
+endfunction()

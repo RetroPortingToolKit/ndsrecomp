@@ -16,6 +16,16 @@ NdsExecutionModel selected = NdsExecutionModel::Faithful;
 }
 bool nds_execution_model_select(const std::string& name, const std::string& sha1,
                                 std::string& error) {
+    if (name == "default") {
+#if defined(NDS_NATIVE_CPU) && defined(NDS_ARM9_DYNARMIC)
+        if (sha1 == NDS_NATIVE_ROM_SHA1 && nds_arm9_native_supported()) {
+            selected = NdsExecutionModel::Performance;
+            return true;
+        }
+#endif
+        selected = NdsExecutionModel::Faithful;
+        return true;
+    }
     if (name == "faithful") {
         selected = NdsExecutionModel::Faithful;
         return true;
@@ -25,6 +35,9 @@ bool nds_execution_model_select(const std::string& name, const std::string& sha1
         return false;
     }
     bool supported = false;
+#if defined(NDS_NATIVE_CPU)
+    supported |= sha1 == NDS_NATIVE_ROM_SHA1;
+#endif
 #if defined(NDS_MKDS_PERFORMANCE)
     supported |= sha1 == "691e00d9a5dd80b04f80cc7559503e8b06848785";
 #endif

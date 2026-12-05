@@ -56,18 +56,12 @@ operations and their order. Unusually long lists retain a heap fallback.
 Register choices, IR validation, instruction boundaries, simulated cycle timing,
 backend selection and CPU capability checks remain unchanged.
 
-Apply both patches to the pinned Dynarmic a41c380 SDK before configuring:
-
-The complete current SDK patch order, including prepared blocks and the
-observation service, is documented in [the pinned SDK recipe](dynarmic-sdk.md).
-
-```powershell
-git -C <isolated-sdk> apply <framework>/runner/cmake/dynarmic-readonly-pages.patch
-git -C <isolated-sdk> apply <framework>/runner/cmake/dynarmic-cold-register-allocation.patch
-```
+The [pinned SDK source](dynarmic-sdk.md) contains the read-only page-table,
+allocator, prepared-block and observation-service changes as committed source.
+Initialize that dependency; no build-time patch application is needed.
 
 The existing optional Windows/x64 SDK gate remains. Other hosts/builds retain
-portable execution. Native build identity includes both patch digests; this
+portable execution. Native build identity includes the SDK source revision; this
 does not establish compatibility with older builds or relax netplay checks.
 
 The differential check compiles the actual candidate selector against the
@@ -150,9 +144,9 @@ unknown ROMs, unsupported hosts and no-audio/no-slack paths retain demand
 execution. `NDS_NATIVE_PREPARE=0` is a developer mechanism control. The game UI
 does not expose a new switch.
 
-All native SDK consumers require both the existing read-only-page/allocator
-patches and `runner/cmake/dynarmic-prepared-blocks.patch`. The latter supplies
-the common tested API and cache epoch, so its hash is in both title identities;
+All native SDK consumers use the pinned source with the read-only-page,
+allocator and prepared-block interfaces. Its revision identifies the common
+API and cache epoch in both title identities;
 only MKDS includes and identifies the PC seed. ARM64 has an explicit unsupported
 preparation result while preserving ordinary SDK execution; the engine's
 portable no-SDK adapter remains functional.

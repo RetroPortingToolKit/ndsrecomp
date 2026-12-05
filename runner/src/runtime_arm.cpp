@@ -8,6 +8,7 @@
 // always-on trace ring, the cooperative yield/halt, and lifecycle.
 
 #include "runtime_arm.h"
+#include "build_policy.h"
 #include "physical_write.h"
 #if defined(NDS_WHOLE_ASSETS)
 #include "whole_asset_service.h"
@@ -16,7 +17,7 @@
 #include "arm9_native.h"
 #endif
 #include "guest_job_profile.h"
-#if defined(NDS_MKDS_PERFORMANCE) || defined(NDS_MPH_PERFORMANCE)
+#if defined(NDS_MKDS_PERFORMANCE) || defined(NDS_MPH_PERFORMANCE) || defined(NDS_NATIVE_CPU)
 #include "execution_model.h"
 #endif
 #if defined(NDS_MPH_MATH_HLE)
@@ -1336,10 +1337,11 @@ const char* trace_kind_name(uint32_t k) {
 }
 }  // namespace
 
-extern "C" uint32_t g_runtime_deep_trace = 1u;
+extern "C" uint32_t g_runtime_deep_trace = NDS_DIAGNOSTIC_RINGS;
 
 extern "C" void runtime_set_deep_trace(uint32_t on) {
-    g_runtime_deep_trace = on ? 1u : 0u;
+    (void)on; // ABI compatibility; ring policy is fixed by the engine build.
+    g_runtime_deep_trace = NDS_DIAGNOSTIC_RINGS;
     nds_insn_hook_recompute();
 }
 
@@ -1353,8 +1355,8 @@ extern "C" void runtime_trace_event_slow(uint32_t kind, uint32_t pc,
                                         uint32_t addr, uint32_t value,
                                         uint32_t aux) {
     // The trace ring is diagnostic state, not guest-visible state. Avoid all
-    // recording overhead during normal play; the debug server can enable it
-    // live with the deep_trace command when a trace is needed.
+    // recording overhead in release builds. Development builds record under
+    // the engine property; debug commands query this policy without changing it.
     if (!g_runtime_deep_trace) return;
     RuntimeTraceEntry& e = g_trace[g_trace_w];
     e.seq = ++g_trace_seq; e.cycles = g_runtime_cycles; e.kind = kind;
@@ -1824,7 +1826,7 @@ void runtime_dispatch_impl(uint32_t target_pc, NdsLinkSlot* linked) {
         if (entering_static) {
             guard_scope.invoke();
             if (!tail.state.pending) {
-#if defined(NDS_MKDS_PERFORMANCE) || defined(NDS_MPH_PERFORMANCE)
+#if defined(NDS_MKDS_PERFORMANCE) || defined(NDS_MPH_PERFORMANCE) || defined(NDS_NATIVE_CPU)
                 // Flat regions carry returns in guest LR/stack, not the old
                 // host call stack. A reference/HLE callee can complete while
                 // an older native caller is still on that host stack. Unwind
@@ -1839,27 +1841,20 @@ void runtime_dispatch_impl(uint32_t target_pc, NdsLinkSlot* linked) {
             linked = tail.state.linked;
             continue;
         }
-        if (g_discover_static_misses && static_bios_pc(pc)) {
-            runtime_discovery_note_static(pc, thumb ? 1u : 0u);
-            tier3_run(pc);
-            return;
-        }
-        // Tier 3: code copied into RAM at runtime (firmware boot, menu, and the
-        // ITCM-resident IRQ handler) has no static bank — run the guest's OWN
-        // bytes through the interpreter (PRINCIPLES.md "the one exception"),
-        // never an HLE model. The bus owns the memory map (covers ITCM mirror).
-        const bool mapped_writable = bus_addr_is_writable_ram(pc);
-        const bool has_provenance = mapped_writable &&
-            bus_range_has_write_provenance(pc, thumb ? 2u : 4u);
-        if (nds_dispatch_miss_decision(mapped_writable, has_provenance) ==
+        // A coverage miss is not an invalid address. Execute mapped guest
+        // bytes through the counted floor on both CPUs, including BIOS and
+        // clean RAM; live-byte guards still govern translated-bank admission.
+        const bool executable = bus_range_is_executable(pc, thumb ? 2u : 4u);
+        if (nds_dispatch_miss_decision(executable) ==
             NdsDispatchMissDecision::Tier3) {
+            if (g_discover_static_misses && static_bios_pc(pc))
+                runtime_discovery_note_static(pc, thumb ? 1u : 0u);
             live_overlay_note_lookup(g_nds_active, pc, target_pc, g_cpu.R[14],
                                      g_cpu.cpsr, nullptr, nullptr, 0u,
                                      "tier3");
             tier3_run(pc);
             return;
         }
-        if (mapped_writable) tier3_note_clean_ram_reject();
         live_overlay_note_lookup(g_nds_active, pc, target_pc, g_cpu.R[14],
                                  g_cpu.cpsr, nullptr, nullptr, 0u,
                                  "fatal");
@@ -2070,15 +2065,15 @@ extern "C" void runtime_dispatch_bad_entry(uint32_t target_pc) {
     const bool thumb = (g_cpu.cpsr & CPSR_T_BIT) != 0;
     const uint32_t pc = target_pc & (thumb ? ~1u : ~3u);
     g_cpu.R[15] = pc;
-    const bool mapped_writable = bus_addr_is_writable_ram(pc);
-    const bool has_provenance = mapped_writable &&
-        bus_range_has_write_provenance(pc, thumb ? 2u : 4u);
-    if (nds_dispatch_miss_decision(mapped_writable, has_provenance) ==
+    const bool executable = bus_range_is_executable(pc, thumb ? 2u : 4u);
+    if (nds_dispatch_miss_decision(executable) ==
         NdsDispatchMissDecision::Tier3) {
         live_overlay_note_lookup(g_nds_active, pc, target_pc, g_cpu.R[14],
                                  g_cpu.cpsr, nullptr, nullptr, 0u,
                                  "bad-entry-tier3");
-        tier3_run(pc);
+        // This owner has no resume label at pc. Do not immediately select
+        // that same owner again inside tier3_run; retire one real instruction.
+        tier3_step_one(pc);
         return;
     }
     live_overlay_note_lookup(g_nds_active, pc, target_pc, g_cpu.R[14],
@@ -2096,11 +2091,9 @@ extern "C" void runtime_dispatch_miss(uint32_t target_pc) {
         "[dispatch-miss] cpu=%s pc=0x%08X %s (lr=0x%08X)\n",
         cpu, t, mode, g_cpu.R[14]);
 
-    // A miss INSIDE recompiled static ROM is a real non-function-start entry
-    // PC (a BIOS-ABI landing pad reached by a runtime-computed branch), NOT a
-    // Tier-3/HLE case. The finder's landing-pad discovery should normally seed
-    // it; if one slips through, it is a genuine entry fact — declare it. Never
-    // route static ROM to Tier-3.
+    // In the named stop-on-miss QA build, retain a useful entry-point hint
+    // for uncovered BIOS landing pads. Player builds already use the counted
+    // instruction floor for mapped BIOS bytes.
     const bool arm9 = (g_nds_active == NDS_ARM9);
     const bool in_static_rom =
         (arm9 && t >= 0xFFFF0000u) || (!arm9 && t < 0x00004000u);
@@ -2121,7 +2114,7 @@ extern "C" void runtime_dispatch_miss(uint32_t target_pc) {
             "  [!] dispatch miss INSIDE executable static %s BIOS ROM at 0x%08X\n"
             "      real non-function-start entry reached by a computed branch.\n"
             "      The finder's landing-pad discovery should seed it; if not,\n"
-            "      add this entry_point to the bank config (do NOT interpret ROM):\n",
+            "      this entry_point can improve the bank's translated coverage:\n",
             arm9 ? "ARM9" : "ARM7", t);
         if (have_range)
             std::fprintf(stderr,

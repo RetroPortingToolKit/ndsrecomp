@@ -1,4 +1,5 @@
 #include "debug_server.h"
+#include "build_policy.h"
 #include <diagnostics_server.h>
 #include "savestate_slots.h"
 
@@ -1823,12 +1824,8 @@ std::string handle(const std::string& line) {
             ",\"emu_modulus\":" + std::to_string(nds_emu_modulus()) + "}";
     }
     if (cmd == "deep_trace") {
-        // Live toggle for the per-access payload policy (bus ring, mem_r/w
-        // events, per-insn register images + the B3 inline bus fast path,
-        // which engages while this is off). Play mode has a query surface,
-        // so the payloads are armable on demand.
-        runtime_set_deep_trace(
-            static_cast<uint32_t>(json_u64(line, "on", 1)));
+        // Query only: development rings are already recording. A request
+        // cannot arm player diagnostics or disable development evidence.
         return "{\"deep_trace\":" + std::to_string(g_runtime_deep_trace) + "}";
     }
     if (cmd == "sched_state") {
@@ -2320,6 +2317,7 @@ void debug_framing_error(void*, DiagServer* server, const char* reason) {
     diag_server_reply(server, response.c_str());
 }
 DiagServer* debug_server_create(uint16_t port, DiagCommand dispatch) {
+    if (!NDS_DIAGNOSTIC_RINGS) return nullptr;
     DiagServer* server = diag_server_create(port);
     if (!server) return nullptr;
     if (!diag_server_protocol(server, kDebugLineLimit, kDebugResponseLimit,
@@ -2401,6 +2399,7 @@ void pump_io_thread() {
 } // namespace
 
 bool debug_pump_start(uint16_t port) {
+    if (!NDS_DIAGNOSTIC_RINGS) return false;
     g_transport_closing.store(false, std::memory_order_relaxed);
     g_pump_server = debug_server_create(port, pump_dispatch);
     if (!g_pump_server) {

@@ -22,6 +22,7 @@
 #include "scheduler.h"
 #include "direct_boot.h"
 #include "firmware_boot.h"
+#include "firmware_image.h"
 #if defined(NDS_WHOLE_ASSETS)
 #include "whole_asset_service.h"
 #endif
@@ -71,6 +72,7 @@
 #include "sha1.h"
 #include "title_banks.h"
 #include "execution_model.h"
+#include "mod_runtime.h"
 #include "coverage_manifest.h"
 #include "title_patches.h"
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -80,10 +82,12 @@
 #endif
 
 // Generated per-CPU dispatch tables (C linkage).
+#if defined(NDS_RETAIL_BIOS_BANKS)
 extern "C" const DispatchEntry g_dispatch_arm9_bios[];
 extern "C" const unsigned g_dispatch_arm9_bios_len;
 extern "C" const DispatchEntry g_dispatch_arm7_bios[];
 extern "C" const unsigned g_dispatch_arm7_bios_len;
+#endif
 extern "C" const DispatchEntry g_dispatch_freebios_arm9[];
 extern "C" const unsigned g_dispatch_freebios_arm9_len;
 extern "C" const DispatchEntry g_dispatch_freebios_arm7[];
@@ -356,6 +360,8 @@ std::filesystem::path exe_dir_from_argv(const char* argv0) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Also runs on ordinary error exits, independent of optional profiling.
+    std::atexit(nds_instruction_share_report);
     // stderr is the runner's diagnostic stream and is read from files by
     // harnesses and field-bundle collectors. Under Windows UCRT a redirected
     // stderr becomes BLOCK buffered, so a force-killed process loses its tail
@@ -442,7 +448,7 @@ int main(int argc, char** argv) {
     bool cli_freebios = false;
     std::string cli_instance_index;
     std::string cli_save_path;
-    std::string cli_execution_model = "faithful";
+    std::string cli_execution_model = "default";
     std::string cli_diagnostics;
     std::string cli_diagnostics_dir;
     std::string cli_diagnostics_interval_ms;
@@ -952,7 +958,7 @@ int main(int argc, char** argv) {
     if (const char* value = std::getenv("NDS_BOOT_MODE")) {
         if (!nds_parse_boot_mode(value, &frontend_options.boot_mode)) {
             std::fprintf(stderr,
-                         "invalid NDS_BOOT_MODE (expected lle or direct)\n");
+                         "invalid NDS_BOOT_MODE (expected lle, direct, or firmware)\n");
             return 2;
         }
     }
@@ -1757,10 +1763,10 @@ int main(int argc, char** argv) {
         // Already synthesized and reported above; nothing to verify.
     } else if (cli_firmware_path.empty()) {
         ok = ok & verify(fw, "ae22de59fbf3f35ccfbeacaeba6fa87ac5e7b14b", "firmware");
-    } else if (fw.size() != 262144u) {
+    } else if (!nds_firmware_image_size_valid(fw.size())) {
         std::fprintf(stderr,
-            "refusing to start: --firmware-path %s has %zu bytes, expected 262144\n",
-            cli_firmware_path.c_str(), fw.size());
+            "refusing to start: --firmware-path %s has %zu bytes; %s\n",
+            cli_firmware_path.c_str(), fw.size(), kNdsFirmwareImageSizeMessage);
         return 1;
     } else {
         std::fprintf(stderr,
@@ -1804,6 +1810,14 @@ int main(int argc, char** argv) {
         }
     }
     std::string execution_error;
+    if(!rom.empty()) {
+        const auto catalog=cli_runtime_settings_path.empty()
+            ? std::filesystem::path("mods")
+            : std::filesystem::path(cli_runtime_settings_path).parent_path()/"mods";
+        if(!nds_mods_initialize(catalog,rom_path,rom,execution_error)) {
+            std::fprintf(stderr,"refusing to start: mods: %s\n",execution_error.c_str());return 1;
+        }
+    }
     if (!nds_execution_model_select(cli_execution_model, rom_sha1, execution_error)) {
         std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
         return 1;
@@ -1812,6 +1826,12 @@ int main(int argc, char** argv) {
     service_request.performance = nds_performance_execution();
     service_request.offline_arm7_env = std::getenv("NDS_OFFLINE_ARM7");
     service_request.whole_assets_env = std::getenv("NDS_WHOLE_ASSETS");
+#if !defined(NDS_OFFLINE_ARM7)
+    service_request.offline_arm7_env = "0";
+#endif
+#if !defined(NDS_WHOLE_ASSETS)
+    service_request.whole_assets_env = "0";
+#endif
     service_request.network = resolved_network.enabled;
     service_request.wfc = resolved_network.wfc_enabled;
     service_request.local_wireless = resolved_network.local_wireless_enabled;
@@ -1837,8 +1857,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,"refusing to start whole asset services for this image\n");return 1;
     }
 #endif
+    std::string mod_identity;
+    constexpr char mod_hex[]="0123456789abcdef";
+    for(size_t i=0;i<32;++i) {
+        const uint8_t byte=nds_mods_identity()[i];
+        mod_identity+=mod_hex[byte>>4];mod_identity+=mod_hex[byte&15];
+    }
     const std::string execution_build_id = std::string(NDS_RUNNER_BUILD_ID) +
-        "-" + nds_execution_model_identity();
+        "-" + nds_execution_model_identity()+"-mods-"+mod_identity;
     std::fprintf(stderr, "[execution] %s\n", nds_execution_model_identity());
     std::string save_path;
     if (!rom.empty() && !save_disabled) {
@@ -2229,10 +2255,12 @@ int main(int argc, char** argv) {
             nds_register_dispatch(NDS_ARM7, g_dispatch_freebios_arm7,
                                   g_dispatch_freebios_arm7_len, 0x00000000u);
         } else {
+#if defined(NDS_RETAIL_BIOS_BANKS)
             nds_register_dispatch(NDS_ARM9, g_dispatch_arm9_bios,
                                   g_dispatch_arm9_bios_len, 0xFFFF0000u);
             nds_register_dispatch(NDS_ARM7, g_dispatch_arm7_bios,
                                   g_dispatch_arm7_bios_len, 0x00000000u);
+#endif
         }
 #ifndef NDS_BOOTSTRAP_FIRMWARE
         nds_register_dispatch(NDS_ARM9, g_dispatch_fw_arm9_early,
@@ -2419,6 +2447,11 @@ int main(int argc, char** argv) {
                                  "entry state established, firmware not "
                                  "executed\n");
         }
+        std::string mod_error;
+        if(!nds_mods_activate(mod_error)) {
+            std::fprintf(stderr,"refusing to boot: mods: %s\n",mod_error.c_str());
+            std::exit(1);
+        }
         nds_gpu3d_set_threaded(gpu3d_threaded);
         nds_gpu2d_set_threaded(gpu2d_threaded, gpu2d_workers);
         nds_gpu2d_set_adaptive_workers(gpu2d_adaptive_workers);
@@ -2494,12 +2527,8 @@ int main(int argc, char** argv) {
 #endif
 
     if (interactive) {
-        // The per-access deep-trace payloads (bus ring, mem_r/mem_w events,
-        // per-insn register images) default OFF in play mode for real-time
-        // headroom — the B3 inline bus fast path engages while they are off.
-        // The play-mode TCP surface below can re-arm them on demand
-        // (`deep_trace` command); event counters always advance.
-        runtime_set_deep_trace(0);
+        // Development rings record from startup. Player builds have neither
+        // rings nor a listener; the shared engine build profile owns both.
         // Play-mode debug surface (sibling-recomp model): an I/O thread owns
         // the socket, commands execute on the frontend thread between frames
         // via debug_pump(). Execution stays frontend-owned (run_to_* are
@@ -2524,14 +2553,6 @@ int main(int argc, char** argv) {
     }
 
     if (serve) {
-        // Optional: NDS_DEEP_TRACE=0 drops the per-access payloads (bus
-        // ring, mem_r/mem_w events, per-insn register images) in serve
-        // mode too — the bus fast path then engages exactly as in the
-        // interactive frontend. Used to prove fast-path execution
-        // equivalence under the G3 byte-lock and for honest serve-mode
-        // perf A/B (deep trace otherwise masks bank/bus wins).
-        if (const char* dt = std::getenv("NDS_DEEP_TRACE"))
-            if (dt[0] == '0' && dt[1] == '\0') runtime_set_deep_trace(0);
         std::fprintf(stderr, "[run] debug server mode from reset\n");
         debug_set_reset_fn(reset_machine);
         debug_serve(port);

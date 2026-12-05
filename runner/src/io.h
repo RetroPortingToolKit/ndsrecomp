@@ -11,6 +11,10 @@
 
 #include "cartridge_config.h"
 
+// Guarded mod transactions address only the loaded cartridge, never its file.
+bool nds_io_mod_cartridge_read(uint32_t offset, uint8_t* out, uint32_t size);
+bool nds_io_mod_cartridge_write(uint32_t offset, const uint8_t* data, uint32_t size);
+
 uint32_t nds_io_read(uint32_t addr, uint32_t width);
 void     nds_io_write(uint32_t addr, uint32_t value, uint32_t width);
 // ARM9 native service callers supply live, already-accounted CPU cycles.
