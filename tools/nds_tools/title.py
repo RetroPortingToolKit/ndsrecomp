@@ -35,6 +35,7 @@ def launcher_header(manifest, output, profile='quick'):
     adaptive = display.get('adaptive_capability', 'none')
     if adaptive not in {'none', 'top', 'bottom', 'both'}:
         raise ValueError('Unsupported adaptive screen declaration')
+    renderer=data.get('build',{}).get('renderer','OPENGL')
     strings = dict(NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
@@ -49,7 +50,7 @@ def launcher_header(manifest, output, profile='quick'):
                   # Both accelerated presenters own the upper-screen swap;
                   # neither currently exposes a blendable output texture.
                   FRAME_INTERPOLATION=ui.get('frame_interpolation', False) and
-                      data.get('build',{}).get('renderer','COMPUTE') not in {'COMPUTE','OPENGL'},
+                      renderer not in {'COMPUTE','OPENGL'},
                   ONLINE=ui.get('online', False), PIP_SWAP=ui.get('pip_swap', True),
                   PIP_LEFT_FIRST=ui.get('pip_left_first', False),
                   SCREEN_LAYOUT=ui.get('screen_layout', 1),
@@ -60,7 +61,7 @@ def launcher_header(manifest, output, profile='quick'):
     for key in ('legacy_settings','save_path'):
         if ui.get(key):relative(path.parent,ui[key])
     values['LLE'] = profile=='lle'
-    values['NATIVE_GL'] = data.get('build',{}).get('renderer','COMPUTE') == 'OPENGL'
+    values['NATIVE_GL'] = renderer == 'OPENGL'
     lines = ['// Generated from title data; do not commit.', '#pragma once']
     for key, value in strings.items():
         literal = json.dumps(str(value), ensure_ascii=True)

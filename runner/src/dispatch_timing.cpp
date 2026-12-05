@@ -37,6 +37,7 @@ using WallClock = std::chrono::steady_clock;
 bool g_calibrated = false;
 
 uint64_t parse_modulus() {
+    if (!NDS_DIAGNOSTIC_RINGS) return 0;
     const char* v = std::getenv("NDS_PROFILE_DISPATCH");
     if (!v || !v[0]) return kNdsLeanDiagnostics ? 0u : 1009u;
     if (std::strcmp(v, "off") == 0 || std::strcmp(v, "0") == 0)
@@ -114,6 +115,7 @@ void ensure_calibrated() {
     if (g_calibrated) return;
     g_calibrated = true;
     g_modulus = parse_modulus();
+    if (!NDS_DIAGNOSTIC_RINGS) return;
     g_ns_per_tick = measure_ns_per_tick();
     g_overhead_ticks = measure_overhead_ticks();
 }

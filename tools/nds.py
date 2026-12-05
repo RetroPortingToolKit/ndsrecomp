@@ -54,7 +54,7 @@ def build(args):
         for bank, config, image in [('arm9_bios','biosnds9.toml','biosnds9.rom'),('arm7_bios','biosnds7.toml','biosnds7.rom')]:
             run([recompiler,'--config',ENGINE/'bios'/config,'--bin',args.bios_dir/image,'--out',bios,'--bank',bank])
     runner=out/'runner'
-    runtime_flags=[f'-DNDS_ACCELERATED_RENDERER={data.get("build",{}).get("renderer","COMPUTE")}']
+    runtime_flags=[f'-DNDS_ACCELERATED_RENDERER={data.get("build",{}).get("renderer","OPENGL")}']
     # CPU execution is the engine default. Only the deliberate LLE build opts
     # out; image-specific whole services are separate declared capabilities.
     native=args.profile!='lle'
@@ -113,6 +113,7 @@ def main():
     p.add_argument('--bank')
     p.add_argument('--recompiler',type=Path)
     p.add_argument('--stage-dir',type=Path)
+    p.add_argument('--shard-cache-dir',type=Path,help='Runtime-produced native shard cache to stage; defaults to the build native-shards directory')
     p.add_argument('--archive',type=Path)
     p.add_argument('command',choices=['plan','prepare','bank','header','build','stage','package'])
     args=p.parse_args()
@@ -121,8 +122,8 @@ def main():
     if args.jobs<1: p.error('--jobs must be positive')
     if args.command in {'stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
     if args.command=='package' and (args.profile!='release' or not args.archive):p.error('Packaging needs --profile release and --archive')
-    if args.command=='package' and (args.ui_root or args.sdk_root):
-        p.error('Release packaging uses pinned dependencies; development source overrides are not allowed')
+    if args.command=='package' and (args.ui_root or args.sdk_root or args.bios_dir):
+        p.error('Release packaging uses pinned dependencies and FreeBIOS; development overrides and BIOS dumps are not allowed')
     args.build_dir.mkdir(parents=True,exist_ok=True)
     # Process-local output roots also cover compilers and cached dependencies.
     out=args.build_dir.resolve()

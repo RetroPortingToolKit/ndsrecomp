@@ -1,6 +1,8 @@
 """Shared application staging, existing live-provider payload and releases."""
 from pathlib import Path
 import json
+import argparse
+import importlib.util
 import shutil
 import subprocess
 import urllib.request
@@ -60,6 +62,60 @@ def live_provider(engine, build, stage, compiler):
     copy(notice,tools/'tcc/COPYING')
 
 
+def prebuilt_shards(engine, build, destination, compiler, args, data):
+    """Stage compatible compiled code; exclude private snapshots and work files.
+
+    The existing provider produces the source cache while the original image
+    runs. Packages receive DLLs and a relative index, with no runtime captures.
+    """
+    source=(args.shard_cache_dir or build/'native-shards').resolve()
+    index_path=source/'live-index.json'
+    required=args.profile=='release' and data.get('package',{}).get('prebuilt_native_shards',False)
+    if not index_path.is_file():
+        if required:raise ValueError('This title release requires its runtime-produced native shard cache')
+        return 0
+    index=json.loads(index_path.read_text(encoding='utf-8-sig'))
+    if index.get('rom_sha1')!=data['game']['sha1']:raise ValueError('Native shard cache belongs to another cartridge')
+    spec=importlib.util.spec_from_file_location('nds_live_provider',engine/'tools/compile_live_shards.py')
+    provider=importlib.util.module_from_spec(spec);spec.loader.exec_module(provider)
+    expected={}
+    for backend in ('gcc','tcc'):
+        expected[backend]=provider.provider_identity(argparse.Namespace(
+            compiler=backend,gcc=str(compiler/'gcc.exe'),
+            tcc=str(destination/'overlay_toolchain/tcc/tcc.exe'),
+            recompiler=build/'generation/recompiler/nds_recompile.exe',
+            runtime_include=[engine/'recompiler/armv4t',engine/'external/arm-recomp-core/common'],
+            generated_opt='-O2',max_function_bytes=512))
+    projected={'schema':2,'rom_sha1':data['game']['sha1'],'captures':{}}
+    hashes={}
+    allowed=('candidate_id','provider_id','generation_id','cpu','page','page_sha1','entries','entry_roots')
+    cache=destination/'live-shard-cache'
+    for key,entry in sorted(index.get('captures',{}).items()):
+        if not entry.get('dll'):continue
+        path=Path(entry['dll'])
+        if not path.is_absolute():path=source/path
+        path=path.resolve();relative=path.relative_to(source)
+        if len(relative.parts)!=2 or relative.parts[0] not in expected:
+            raise ValueError('Indexed native shard is outside its backend directory')
+        if path.suffix.lower()!='.dll' or path.name.endswith('.stage.dll'):
+            raise ValueError('Only completed native code libraries can be staged')
+        if entry.get('provider_id')!=expected[relative.parts[0]]:continue
+        if not path.is_file():raise ValueError('Indexed native shard is missing')
+        target=cache/relative
+        if path!=target.resolve():copy(path,target)
+        selected={name:entry[name] for name in allowed if name in entry}
+        selected['dll']=relative.as_posix()
+        projected['captures'][key]=selected
+        hashes[relative.as_posix()]=release.sha256(path)
+    if required and not hashes:raise ValueError('No native shards match the built provider identity')
+    if hashes:
+        cache.mkdir(parents=True,exist_ok=True)
+        (cache/'live-index.json').write_text(json.dumps(projected,indent=2)+'\n',encoding='utf-8')
+        (cache/'shard-manifest.json').write_text(json.dumps(hashes,indent=2)+'\n',encoding='utf-8')
+    print(f'[package] staged {len(hashes)} precompiled native shard(s)',flush=True)
+    return len(hashes)
+
+
 def stage(engine, args):
     manifest,data=title.load(args.title);build=args.build_dir.resolve()
     destination=(args.stage_dir or build/'player').resolve()
@@ -91,6 +147,7 @@ def stage(engine, args):
     identity=json.loads((build/'build-identity.json').read_text())
     (destination/'build-identity.json').write_text(json.dumps(identity,indent=2)+'\n',encoding='utf-8')
     live_provider(engine,build,destination,compiler)
+    prebuilt_shards(engine,build,destination,compiler,args,data)
     (destination/'SOURCE.txt').write_text(
         'Built from source with the shared ndsrecomp build.\n'
         'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
@@ -108,8 +165,10 @@ def package(engine,args):
         default_source(engine/line.split()[1])
     build=args.build_dir.resolve()
     cache=(build/'runner/CMakeCache.txt').read_text()
-    if 'NDS_DIAGNOSTIC_RINGS:INTERNAL=OFF' not in cache or 'CMAKE_BUILD_TYPE:STRING=Release' not in cache:
-        raise ValueError('Release runner must be optimized with diagnostic rings/listener disabled')
+    for setting in ('NDS_DIAGNOSTIC_RINGS:INTERNAL=OFF','NDS_LEAN_DIAGNOSTICS:BOOL=ON',
+                    'NDS_RETAIL_BIOS_BANKS:BOOL=OFF','CMAKE_BUILD_TYPE:STRING=Release'):
+        if setting not in cache:
+            raise ValueError('Release runner must be optimized, use FreeBIOS and disable all development sampling/rings/listeners')
     identity=json.loads((build/'build-identity.json').read_text())
     if identity['profile']!='release':raise ValueError('Quick artifacts cannot be packaged as a release')
     for repo,key in [(engine,'engine'),(manifest.parent,'title')]:

@@ -10,6 +10,7 @@
 
 namespace nds_pc_detail {
 const bool g_enabled = [] {
+    if (!NDS_DIAGNOSTIC_RINGS) return false;
     const char* value = std::getenv("NDS_PC_PROFILE");
     if (!value || !*value) return !kNdsLeanDiagnostics;
     return std::strcmp(value, "0") != 0 && std::strcmp(value, "off") != 0;

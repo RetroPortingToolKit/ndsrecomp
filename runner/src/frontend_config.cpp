@@ -193,7 +193,7 @@ bool nds_parse_widescreen_width(const std::string& value, uint16_t* out) {
     const long parsed = std::strtol(value.c_str(), &end, 10);
     if (!end || *end != '\0' ||
         (parsed != 256 && parsed != 320 && parsed != 342 &&
-         parsed != 384 && parsed != 448)) {
+         parsed != 384 && parsed != 448 && parsed != 682)) {
         return false;
     }
     *out = static_cast<uint16_t>(parsed);
@@ -696,7 +696,7 @@ bool nds_load_frontend_config(const std::string& path,
                 if (error) {
                     *error =
                         "display.adaptive_width must be 256, 320, 342, 384, "
-                        "or 448";
+                        "448, or 682";
                 }
                 return false;
             }

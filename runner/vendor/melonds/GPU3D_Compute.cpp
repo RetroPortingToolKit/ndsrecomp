@@ -1,3 +1,4 @@
+#include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
 
@@ -381,7 +382,7 @@ void ComputeRenderer::SetRenderSettings(int scale, bool highResolutionCoordinate
 void ComputeRenderer::SetRenderWidth(u32 width)
 {
     const int newWidth =
-        std::clamp<int>(static_cast<int>(width), 256, 448) & ~1;
+        std::clamp<int>(static_cast<int>(width), 256, kNdsMaxAdaptiveWidth) & ~1;
     // ScreenWidth is compiled into the shaders and sizes all result buffers.
     // The runner configures width before SetRenderSettings; changing it later
     // requires a complete renderer reconstruction.

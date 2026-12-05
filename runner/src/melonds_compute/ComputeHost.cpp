@@ -1,3 +1,4 @@
+#include "../display_limits.h"
 // GPL-3.0-or-later; see ComputeHost.h and THIRD_PARTY_ATTRIBUTION.md.
 #include "ComputeHost.h"
 
@@ -427,7 +428,7 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
     const auto diagnostic_begin = ticks->diagnostic ? SDL_GetPerformanceCounter() : 0;
     if (!sdl_make_current(g_window, g_context)) return false;
     const int width = direct_frame ? direct_frame->width : fallback_width;
-    if (width <= 0 || width > 448) return false;
+    if (width <= 0 || width > kNdsMaxAdaptiveWidth) return false;
     if (g_texture_width != width) {
         for (int i = 0; i < 2; ++i) {
             configure_integer_texture(g_fallback_texture[i], width);

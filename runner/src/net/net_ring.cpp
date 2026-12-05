@@ -8,6 +8,7 @@
 // meantime.
 
 #include "net_ring.h"
+#include "build_policy.h"
 
 #include <algorithm>
 #include <cctype>
@@ -107,6 +108,7 @@ uint64_t net_ring_push(NdsNetEventKind kind, uint8_t direction,
                        uint32_t src_ipv4, uint32_t dst_ipv4,
                        uint16_t src_port, uint16_t dst_port,
                        uint16_t payload_len, uint32_t aux) {
+    if (!NDS_DIAGNOSTIC_RINGS) return 0;
     const uint32_t slot = g_net_trace_w;
     NdsNetTraceEntry& e = g_net_trace[slot];
     e = {};
@@ -140,6 +142,7 @@ uint64_t net_ring_push(NdsNetEventKind kind, uint8_t direction,
 }
 
 void net_ring_set_hostname(uint64_t count, const char* hostname) {
+    if (!NDS_DIAGNOSTIC_RINGS) return;
     if (!hostname || count == 0) return;
     const uint32_t idx = static_cast<uint32_t>((count - 1) % kNetTraceSize);
     NdsNetTraceEntry& e = g_net_trace[idx];

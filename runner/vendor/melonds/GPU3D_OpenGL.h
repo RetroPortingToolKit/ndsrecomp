@@ -1,3 +1,4 @@
+#include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
     Modified 2026-11-12 by ndsrecomp: depth-equality reference resources and
@@ -178,7 +179,7 @@ private:
     GLuint PackShader {}, HiResShader {}, HiResOutputTex {}, HiResFramebuffer {};
     bool UploadsInitialized = false, SoftwareFrame = false;
     std::unique_ptr<SoftRenderer> CaptureRenderer;
-    u32 Framebuffer[448*192] {};
+    u32 Framebuffer[kNdsMaxAdaptiveWidth*192] {};
 };
 }
 #endif

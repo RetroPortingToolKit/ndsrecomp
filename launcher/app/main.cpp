@@ -149,8 +149,12 @@ struct RunnerLaunchProfile {
     const char* wfc_provider;
 };
 RunnerLaunchProfile runner_launch_profile(const ModState&) {
+    const char* review=std::getenv("NDS_OWNER_REVIEW");
+    const char* offline=std::getenv("NDS_OWNER_REVIEW_OFFLINE");
+    const bool connected=NDS_TITLE_ONLINE && !(review && offline &&
+        !std::strcmp(review,"1") && !std::strcmp(offline,"1"));
     return {runner_filename_arg(), runner_execution_model_arg(), kNativePerformance,
-            NDS_TITLE_ONLINE ? "on" : "off", NDS_TITLE_ONLINE ? "on" : "off", "wiimmfi"};
+            connected ? "on" : "off", connected ? "on" : "off", "wiimmfi"};
 }
 
 const char* runner_files_error(const std::filesystem::path& directory) {
@@ -214,7 +218,7 @@ struct WidescreenChoice {
     int width;
 };
 
-constexpr std::array<WidescreenChoice, 6> kWidescreenChoices{{
+constexpr std::array<WidescreenChoice, 7> kWidescreenChoices{{
     {"adaptive", "Fit to screen", 0},
     {"fixed-4-3", "4:3", 256},
     {"fixed-5-3", "5:3", 320},
@@ -223,6 +227,7 @@ constexpr std::array<WidescreenChoice, 6> kWidescreenChoices{{
     // Round 192 * 16 / 9 to the nearest even raster width. Existing IDs/indices
     // stay stable, and the runner renders the extra geometry at this width.
     {"fixed-16-9", "16:9", 342},
+    {"fixed-32-9", "32:9", 682},
 }};
 
 struct SensitivityChoice {
@@ -1743,8 +1748,8 @@ std::wstring env_value(const wchar_t* name) {
 //      to the bundled toolchain and synthesizes the command from paths it
 //      discovers beside its own exe (runner main.cpp bundled_tcc_command),
 //      which keeps the launcher from having to know the toolchain's layout.
-//      The cache is game_dir\live-shard-cache -- exactly where make_release
-//      stages the prebuilt gcc shards, so they are scanned on the first poll.
+//      The cache is game_dir\live-shard-cache, where the shared engine
+//      stager puts precompiled native shards for the first cache scan.
 //
 // This function used to probe for a sibling ndsrecomp-live-overlay-provider
 // tree plus C:\msys64 gcc and check THAT first. On any machine that had such a

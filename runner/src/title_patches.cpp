@@ -1,3 +1,4 @@
+#include "display_limits.h"
 #include "title_patches.h"
 
 #include <cmath>
@@ -398,7 +399,7 @@ void nds_title_patches_set_sm64ds_adaptive(bool enabled) {
 }
 
 void nds_title_patches_set_mkds_adaptive(bool enabled, uint16_t adaptive_width) {
-    g_mkds_adaptive = enabled && adaptive_width > 256u && adaptive_width <= 448u;
+    g_mkds_adaptive = enabled && adaptive_width > 256u && adaptive_width <= kNdsMaxAdaptiveWidth;
     g_mkds_adaptive_width = adaptive_width;
     g_mkds_object_wide_active = false;
     g_mkds_object_wide_applied = 0;

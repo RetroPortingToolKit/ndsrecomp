@@ -2,7 +2,8 @@
 
 #include <cstddef>
 
-// Shared by the picker, runner and original-firmware loader.
+// Runner and original-firmware loader accept these structural sizes. The
+// optional launcher's verified retail-dump preset has a narrower identity.
 inline constexpr bool nds_firmware_image_size_valid(std::size_t bytes) {
     return bytes == 128u * 1024u || bytes == 256u * 1024u;
 }

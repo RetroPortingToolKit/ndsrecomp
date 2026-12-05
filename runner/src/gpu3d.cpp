@@ -1,3 +1,4 @@
+#include "display_limits.h"
 // Bridge between the runner and the vendored melonDS GPU3D device model.
 // Owns the melonDS::NDS shim instance and implements the shim interfaces
 // declared in runner/vendor/melonds/{NDS.h, GPU.h, Platform.h} in terms of
@@ -180,7 +181,7 @@ bool g_compute_frame_ready = false;
 bool g_compute_display_deferred = false;
 bool g_compute_shader_setup_failed = false;
 bool g_compute_runtime_failed = false;
-constexpr uint32_t kComputeMaxWidth = 448u;
+constexpr uint32_t kComputeMaxWidth = kNdsMaxAdaptiveWidth;
 uint32_t g_compute_zero_line[kComputeMaxWidth] = {};
 uint32_t g_compute_frame[kComputeMaxWidth * 192u] = {};
 uint32_t g_compute_attr_frame[kComputeMaxWidth * 192u] = {};
@@ -1631,7 +1632,7 @@ const uint32_t* nds_gpu3d_line(int line) {
 }
 
 bool nds_gpu3d_set_output_width(uint16_t width) {
-    if (width < 256u || width > 448u || (width & 1u)) return false;
+    if (width < 256u || width > kNdsMaxAdaptiveWidth || (width & 1u)) return false;
     if (g_nds.GPU.GPU3D.IsRendererAccelerated() &&
         width != g_nds.GPU.GPU3D.GetRenderWidth())
         return false;

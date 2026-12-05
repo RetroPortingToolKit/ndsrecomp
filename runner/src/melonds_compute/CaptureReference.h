@@ -1,3 +1,4 @@
+#include "../display_limits.h"
 // Copyright 2026 Matthew Stanley. GPL-3.0-or-later.
 // Derived from the melonDS GPU/render interfaces.
 #pragma once
@@ -21,6 +22,6 @@ private:
     bool SnapshotValid = false;
     u64 TextureVersion = 0, PaletteVersion = 0;
     u64 TextureCopies = 0, PaletteCopies = 0;
-    u32 ZeroLine[448] {};
+    u32 ZeroLine[kNdsMaxAdaptiveWidth] {};
 };
 }
