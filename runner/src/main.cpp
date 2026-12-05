@@ -1802,6 +1802,10 @@ int main(int argc, char** argv) {
             gba::sha1(fw.data(), fw.size()).hex().c_str());
     }
     if (!ok) { std::fprintf(stderr, "refusing to start: dump verification failed\n"); return 1; }
+    // The selected original is the mod target; the mutable console profile
+    // is runtime state and must not change that identity.
+    const auto firmware_original = frontend_options.boot_mode == NdsBootMode::Firmware
+        ? fw : std::vector<uint8_t>{};
     if (!cli_firmware_state_path.empty()) {
         std::string state_error;
         const NdsFirmwareStateLoadResult state_result =
@@ -1837,11 +1841,17 @@ int main(int argc, char** argv) {
         }
     }
     std::string execution_error;
-    if(!rom.empty()) {
+    if(!rom.empty() || !firmware_original.empty()) {
         const auto catalog=cli_runtime_settings_path.empty()
             ? std::filesystem::path("mods")
             : std::filesystem::path(cli_runtime_settings_path).parent_path()/"mods";
-        if(!nds_mods_initialize(catalog,rom_path,rom,execution_error)) {
+        const bool firmware_title = rom.empty();
+        const char* input_id = frontend_options.title_id.empty()
+            ? "nds-firmware" : frontend_options.title_id.c_str();
+        const auto original = firmware_title
+            ? (cli_firmware_path.empty() ? dir + "/firmware.bin" : cli_firmware_path) : rom_path;
+        if(!nds_mods_initialize(catalog,original,firmware_title ? firmware_original : rom,
+                                execution_error,firmware_title ? input_id : nullptr)) {
             std::fprintf(stderr,"refusing to start: mods: %s\n",execution_error.c_str());return 1;
         }
     }

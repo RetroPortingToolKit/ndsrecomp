@@ -2201,6 +2201,16 @@ bool nds_io_flush_firmware_save() {
 const uint8_t* nds_firmware_bytes() { return g_fw.empty() ? nullptr : g_fw.data(); }
 uint32_t       nds_firmware_size()  { return static_cast<uint32_t>(g_fw.size()); }
 
+bool nds_io_mod_firmware_read(uint32_t offset, uint8_t* out, uint32_t size) {
+    if(!out||offset>g_fw.size()||size>g_fw.size()-offset)return false;
+    std::memcpy(out,g_fw.data()+offset,size);return true;
+}
+bool nds_io_mod_firmware_write(uint32_t offset,const uint8_t* data,uint32_t size) {
+    if(!data||offset>g_fw.size()||size>g_fw.size()-offset)return false;
+    std::memcpy(g_fw.data()+offset,data,size);
+    g_fw_dirty=true;return true;
+}
+
 bool nds_io_mod_cartridge_read(uint32_t offset, uint8_t* out, uint32_t size) {
     if(!out||offset>g_card_rom.size()||size>g_card_rom.size()-offset)return false;
     std::memcpy(out,g_card_rom.data()+offset,size);return true;

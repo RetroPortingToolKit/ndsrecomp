@@ -33,6 +33,7 @@ std::vector<uint8_t> bytes(const std::string& s) {
 int read(void*, const char* space, uint64_t address, uint8_t* dst, size_t size) {
     if (address>UINT32_MAX || size>UINT32_MAX) return 0;
     if (!std::strcmp(space,"cartridge")) return nds_io_mod_cartridge_read(uint32_t(address),dst,uint32_t(size));
+    if (!std::strcmp(space,"firmware")) return nds_io_mod_firmware_read(uint32_t(address),dst,uint32_t(size));
     BusRegion region{};
     if(!bus_get_region(space,&region)||address>region.len||size>region.len-address)return 0;
     std::memcpy(dst,region.ptr+address,size);return 1;
@@ -40,6 +41,7 @@ int read(void*, const char* space, uint64_t address, uint8_t* dst, size_t size) 
 int write(void*, const char* space, uint64_t address, const uint8_t* src, size_t size) {
     if(address>UINT32_MAX||size>UINT32_MAX)return 0;
     if(!std::strcmp(space,"cartridge"))return nds_io_mod_cartridge_write(uint32_t(address),src,uint32_t(size));
+    if(!std::strcmp(space,"firmware"))return nds_io_mod_firmware_write(uint32_t(address),src,uint32_t(size));
     return bus_mod_write_region(space,uint32_t(address),src,uint32_t(size));
 }
 int hook(void*,const char* id) {
@@ -94,9 +96,10 @@ void activate_memory_plan() {
 }
 }
 bool nds_mods_initialize(const std::filesystem::path& catalog,const std::filesystem::path& original,
-                         const std::vector<uint8_t>& image,std::string& error) {
-    if(image.size()<0x200){error="Mod input is not a cartridge";return false;}
-    game_id.assign(reinterpret_cast<const char*>(image.data()+0x0c),4);
+                         const std::vector<uint8_t>& image,std::string& error,const char* input_id) {
+    if(image.size()<0x200){error="Mod input image is truncated";return false;}
+    if(input_id && *input_id) game_id=input_id;
+    else game_id.assign(reinterpret_cast<const char*>(image.data()+0x0c),4);
     uint8_t hash[32]{};rmod_sha256_bytes(image.data(),image.size(),hash);
     constexpr char hex[]="0123456789abcdef";original_sha256.clear();
     for(uint8_t b:hash){original_sha256+=hex[b>>4];original_sha256+=hex[b&15];}

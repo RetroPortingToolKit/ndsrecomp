@@ -566,6 +566,7 @@ bool nds_load_frontend_config(const std::string& path,
     }
 
     if (const toml::table* game = root["game"].as_table()) {
+        options->title_id = (*game)["id"].value_or(std::string{});
         if (const auto value = (*game)["sha1"].value<std::string>()) {
             const bool invalid_length = value->size() != 40u;
             const bool invalid_character = std::any_of(
