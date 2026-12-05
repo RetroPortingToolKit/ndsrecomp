@@ -1452,8 +1452,12 @@ int catalog_resource_get(void* context,const char* p,const char* f,int index,Rec
     for(size_t n=0;n<rmod_diagnostic_count(state.catalog);++n) {
         rmod_diagnostic_info d{};
         if(rmod_diagnostic_at(state.catalog,n,&d) && !std::strcmp(d.package_id,p) &&
-           !std::strcmp(d.feature_id,f) && resource==d.resource) {
-            out->verified=0;copy_text(out->status,d.message);break;
+           !std::strcmp(d.feature_id,f)) {
+            // A target/dependency error can stop core validation before it
+            // reaches this resource. Do not infer a successful file check.
+            out->verified=0;
+            if(resource==d.resource) {copy_text(out->status,d.message);break;}
+            copy_text(out->status,"Resolve this feature's validation errors");
         }
     }
     return 1;
@@ -2287,8 +2291,8 @@ int main(int argc, char** argv) {
     mod_state.catalog=rmod_create();
     const auto catalog_root=mod_state.settings_path.parent_path()/"mods";
     if(!mod_state.catalog ||
-       !rmod_initialize(mod_state.catalog,catalog_root.string().c_str(),NDS_TITLE_GAME_ID,NDS_TITLE_ROM_SHA256)||
-       !rmod_register_plugin(mod_state.catalog,"nds.memory-plan","",+[]{})) {
+       !rmod_register_plugin(mod_state.catalog,"nds.memory-plan","",+[]{}) ||
+       !rmod_initialize(mod_state.catalog,catalog_root.string().c_str(),NDS_TITLE_GAME_ID,NDS_TITLE_ROM_SHA256)) {
         std::fprintf(stderr,"Cannot open mods: %s\n",rmod_error(mod_state.catalog));return 3;
     }
     mod_state.default_bios_dir = data_dir / "bios";
