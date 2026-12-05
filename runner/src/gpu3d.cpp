@@ -1523,13 +1523,6 @@ void nds_gpu3d_vblank() {
 #if defined(NDS_NATIVE_3D)
     NdsEmuScope region(NDS_EMU_GEOM);
     if (g_native_3d.VBlank()) native_3d_latch();
-    else {
-        auto& g=g_nds.GPU.GPU3D;
-        g.RenderFrameIdentical=nds_native_3d_registers_unchanged(g)&&
-            g.AbortFrame==!g.RenderingEnabled;
-        nds_native_3d_latch_registers(g);
-        g.AbortFrame=!g.RenderingEnabled;
-    }
     native_3d_irq();
 #else
     g_nds.GPU.GPU3D.VBlank();
@@ -1541,16 +1534,6 @@ void nds_gpu3d_vcount215() {
         nds_cpu_render_main([] { nds_gpu3d_vcount215(); }); return;
     }
     NdsHeadroomScope headroom_scope(NDS_HEADROOM_3D_KICK);
-#if defined(NDS_NATIVE_3D) && defined(NDS_USE_NATIVE_GL)
-    auto& gpu=g_nds.GPU.GPU3D;
-    if (auto* renderer=dynamic_cast<melonDS::GLRenderer*>(&gpu.GetCurrentRenderer());
-        renderer&&!gpu.AbortFrame&&renderer->CanReuseFrame(g_nds.GPU)) {
-        // The immutable display/capture image and any pending readback remain
-        // current. No draw, packing, snapshot or duplicate transfer is needed.
-        headroom_scope.units=0;
-        return;
-    }
-#endif
     // See nds_gpu3d_vcount144. The compute submit/sync/map buckets in
     // NdsGpu3dProfile are a breakdown of this region, not an addend to it.
     NdsEmuScope emu_region(NDS_EMU_GPU3D_FRAME);

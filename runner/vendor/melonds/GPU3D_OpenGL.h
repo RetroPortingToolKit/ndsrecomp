@@ -52,8 +52,6 @@ public:
 
     void VCount144(GPU& gpu) override {};
     void RenderFrame(GPU& gpu) override;
-    // Reuse includes all raster inputs and the lifetime/settings of this output.
-    bool CanReuseFrame(GPU& gpu);
     void Stop(const GPU& gpu) override;
     u32* GetLine(int line) override;
 
@@ -87,10 +85,6 @@ private:
     };
 
     GLCompositor CurGLCompositor;
-    u64 OutputTextureVersion = 0, OutputPaletteVersion = 0;
-    u32 OutputWidth = 0;
-    int OutputScale = 0;
-    bool OutputBetterPolygons = false;
     RendererPolygon PolygonList[2048] {};
 
     bool BuildRenderShader(u32 flags, const std::string& vs, const std::string& fs);

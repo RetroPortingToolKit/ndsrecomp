@@ -1239,20 +1239,6 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
 }
 
 
-bool GLRenderer::CanReuseFrame(GPU& gpu)
-{
-    if (!UploadsInitialized || SoftwareFrame || !gpu.GPU3D.RenderFrameIdentical ||
-        (gpu.GPU3D.RenderDispCnt & (1u << 14)) || OutputWidth != BaseWidth ||
-        OutputScale != ScaleFactor || OutputBetterPolygons != BetterPolygons)
-        return false;
-    NonStupidBitField<512*1024/VRAMDirtyGranularity> textureDirty{};
-    NonStupidBitField<128*1024/VRAMDirtyGranularity> paletteDirty{};
-    gpu.MakeVRAMFlat_TextureCoherent(textureDirty);
-    gpu.MakeVRAMFlat_TexPalCoherent(paletteDirty);
-    return OutputTextureVersion == gpu.TextureViewVersion &&
-        OutputPaletteVersion == gpu.TexPalViewVersion;
-}
-
 void GLRenderer::RenderFrame(GPU& gpu)
 {
     // Upstream's native renderer has no clear-bitmap implementation. Preserve
@@ -1327,12 +1313,12 @@ void GLRenderer::RenderFrame(GPU& gpu)
     const bool paletteChanged = gpu.MakeVRAMFlat_TexPalCoherent(paletteDirty);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, TexMemID);
-    if (!UploadsInitialized || textureChanged || OutputTextureVersion != gpu.TextureViewVersion)
+    if (!UploadsInitialized || textureChanged)
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 512,
             GL_RED_INTEGER, GL_UNSIGNED_BYTE, gpu.VRAMFlat_Texture);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, TexPalMemID);
-    if (!UploadsInitialized || paletteChanged || OutputPaletteVersion != gpu.TexPalViewVersion)
+    if (!UploadsInitialized || paletteChanged)
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, 64,
             GL_RGBA, GL_UNSIGNED_SHORT_1_5_5_5_REV, gpu.VRAMFlat_TexPal);
     UploadsInitialized = true;
@@ -1415,10 +1401,6 @@ void GLRenderer::RenderFrame(GPU& gpu)
         RenderSceneChunk(gpu.GPU3D, 0, 192);
     }
     ConvertOutput();
-    OutputTextureVersion = gpu.TextureViewVersion;
-    OutputPaletteVersion = gpu.TexPalViewVersion;
-    OutputWidth = BaseWidth; OutputScale = ScaleFactor;
-    OutputBetterPolygons = BetterPolygons;
 }
 
 // Publish one immutable packed output per completed native draw job. Device

@@ -69,7 +69,7 @@ std::string record_json(const Record& r) {
     out+=",\"switches\":"+std::to_string(r.switches)+",\"spu_ms\":"+std::to_string(r.details[NDS_HEADROOM_SPU])+
         ",\"spu_samples\":"+std::to_string(r.units[NDS_HEADROOM_SPU])+
         ",\"frame_3d_kick_ms\":"+std::to_string(r.details[NDS_HEADROOM_3D_KICK])+
-        ",\"new_3d_pictures\":"+std::to_string(r.units[NDS_HEADROOM_3D_KICK]);
+        ",\"frame_3d_kicks\":"+std::to_string(r.units[NDS_HEADROOM_3D_KICK]);
     out+=",\"gx_commands\":"+std::to_string(r.gpu.commands)+",\"gx_swaps\":"+std::to_string(r.gpu.swaps)+
         ",\"readback_bytes\":"+std::to_string(r.gpu.readback_bytes)+",\"native\":[";
     for(unsigned i=0;i<2;++i) {

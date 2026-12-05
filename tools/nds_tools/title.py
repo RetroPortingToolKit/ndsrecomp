@@ -29,6 +29,15 @@ def relative(root, value):
     return path
 
 
+def verify_image_digest(binary, expected, label):
+    if expected is None:
+        return
+    if not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected):
+        raise ValueError(f'Invalid original-image SHA-256 for {label}')
+    if hashlib.sha256(binary).hexdigest() != expected:
+        raise ValueError(f'Original-image recipe identity mismatch for {label}')
+
+
 def launcher_header(manifest, output, profile='quick'):
     path, data = load(manifest)
     game, display, ui = data['game'], data.get('display', {}), data.get('launcher', {})
@@ -53,6 +62,8 @@ def launcher_header(manifest, output, profile='quick'):
                   FRAME_INTERPOLATION=ui.get('frame_interpolation', False) and
                       renderer not in {'COMPUTE','OPENGL'},
                   ONLINE=ui.get('online', False), PIP_SWAP=ui.get('pip_swap', True),
+                  ONLINE_CHOICE=ui.get('online_choice', False),
+                  ONLINE_DEFAULT=ui.get('online_default', True),
                   PIP_LEFT_FIRST=ui.get('pip_left_first', False),
                   SCREEN_LAYOUT=ui.get('screen_layout', 1),
                   INTERNAL_RESOLUTION=ui.get('internal_resolution', 1),
@@ -70,6 +81,18 @@ def launcher_header(manifest, output, profile='quick'):
             literal = 'L' + literal
         lines.append(f'#define NDS_TITLE_{key} {literal}')
     lines += [f'#define NDS_TITLE_{key} {int(value)}' for key, value in values.items()]
+    aliases = ui.get('settings_aliases', {})
+    if not isinstance(aliases, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str) or
+            not re.fullmatch('[a-z][a-z0-9_]*', key) or
+            not re.fullmatch('[a-z][a-z0-9_]*', value)
+            for key, value in aliases.items()):
+        raise ValueError('Settings aliases must map simple saved keys to canonical keys')
+    if values['ONLINE_CHOICE'] and not values['ONLINE']:
+        raise ValueError('An online choice requires online capability')
+    lines.append('#define NDS_TITLE_SETTINGS_ALIASES {' + ', '.join(
+        '{'+json.dumps(key)+', '+json.dumps(value)+'}'
+        for key, value in sorted(aliases.items())) + '}')
     actions=ui.get('actions',[])
     for device, prefix, macro in [('keyboard','','KEYBOARD'),('gamepad','pad-','GAMEPAD')]:
         rows=[]
@@ -136,6 +159,7 @@ def prepare(manifest, rom_path, build, profile):
                 binary = bytearray(recipe['size'])
                 for segment in recipe['segments']:
                     source = pool[segment['source']]
+                    verify_image_digest(source, segment.get('source_sha256'), segment['source'])
                     at, offset, size = segment['at'], segment['offset'], segment['size']
                     if min(at, offset, size) < 0 or offset + size > len(source) or at + size > len(binary):
                         raise ValueError(f'Invalid source slice in {name}')
@@ -143,6 +167,7 @@ def prepare(manifest, rom_path, build, profile):
                 binary = bytes(binary)
         else:
             binary = pool[bank['image']]
+        verify_image_digest(binary, bank.get('expected_sha256'), name)
         binary_path = inputs / f'{name}.bin'
         if not binary_path.is_file() or binary_path.read_bytes() != binary:
             binary_path.write_bytes(binary)

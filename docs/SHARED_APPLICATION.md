@@ -29,6 +29,18 @@ preferences only when the shared settings file is absent; `save_path` retains
 an existing title's battery-save destination. Both are repository-relative
 data, and existing settings and save contents are never overwritten on import.
 
+`launcher.settings_aliases` maps older saved keys to the shared names. A title
+with an existing connectivity toggle declares `online_choice = true` and its
+`online_default`; online selection never changes the CPU engine. Titles with
+always-on connectivity retain that policy. The shared Controller page saves
+and forwards the generic virtual-stylus enable choice and key/pad bindings.
+HD defaults come from title data; explicit saved on/off and resolution choices
+remain authoritative.
+
+ROM-backed reconstruction recipes may declare `source_sha256` on a source
+segment and `expected_sha256` on its output bank. These are build-input checks
+against the original image; they do not restrict runtime mod writes.
+
 `quick` is the default development profile. `release` selects optimization and
 compiles diagnostic rings and the listener out. `lle` is a deliberate reference
 build; `qa-stop-on-miss` is a development coverage stop. A player build always
