@@ -1,0 +1,138 @@
+"""Engine-owned, finite normal-Play training for optimized Windows builds."""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from . import application, title
+
+
+def signature(engine: Path, args) -> str:
+    """Invalidate training on source/configuration changes, not documentation."""
+    digest = hashlib.sha256()
+    files = subprocess.check_output(
+        ['git', '-C', str(engine), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    for name in sorted(set(files.split(b'\0'))):
+        if not name:
+            continue
+        path = engine / os.fsdecode(name)
+        if path.is_file() and (path.suffix in {'.cpp', '.cc', '.cxx', '.c', '.h', '.hpp', '.inc', '.inl', '.in', '.S', '.s', '.cmake', '.py'}
+                               or path.name == 'CMakeLists.txt'):
+            digest.update(name + b'\0' + path.read_bytes())
+    digest.update(subprocess.check_output(['git', '-C', str(engine), 'submodule', 'status']))
+    for override in (args.sdk_root, args.ui_root):
+        if override:
+            digest.update(subprocess.check_output(['git', '-C', str(override), 'rev-parse', 'HEAD']))
+            digest.update(subprocess.check_output(['git', '-C', str(override), 'diff', '--binary']))
+    digest.update(args.title.read_bytes())
+    compiler = args.toolchain_bin / 'g++.exe'
+    digest.update(subprocess.check_output([str(compiler), '--version']))
+    digest.update(json.dumps({'profile': args.profile, 'ipo': args.ipo, 'lto_jobs':args.lto_jobs or args.jobs,
+                              'rom': title.load(args.title)[1]['game']['sha1'],
+                              'sdk': str(args.sdk_root), 'ui': str(args.ui_root)}, sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def profiles(build: Path):
+    return sorted((build / 'runner').rglob('*.gcda'))
+
+
+def wait_runner(pid: int) -> int:
+    # The launcher owns Play; wait for the child it reports, never enumerate or
+    # terminate another game. Finite guest fields own completion, not a timer.
+    if os.name != 'nt':
+        raise ValueError('The MinGW Play trainer requires Windows')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        while kernel.WaitForSingleObject(handle, 1000) == 258:
+            pass
+        code = ctypes.c_uint32()
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return code.value
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def train(engine: Path, args):
+    build = args.build_dir.resolve()
+    root = build / 'pgo'
+    root.mkdir(exist_ok=True)
+    stage_args = argparse.Namespace(**vars(args))
+    stage_args.stage_dir = root / 'training-player'
+    # This private instrumented stage is not a release package. Training must
+    # not depend on a player's runtime cache or create precompiled shard DLLs.
+    stage_args.profile = 'review'
+    stage_args.shard_cache_dir = root / 'training-no-shards'
+    stage = application.stage(engine, stage_args)
+    _, data = title.load(args.title)
+    appdata = root / 'appdata'
+    settings = appdata / data['launcher']['profile'] / 'mods.ini'
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text('settings_version=13\nrom_path=' + str(args.rom.resolve()).replace('\\', '/') +
+                        '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
+    env = {key: value for key, value in os.environ.items() if not key.startswith(('NDS_', 'LNG_'))}
+    env.update(APPDATA=str(appdata), LNG_SCRIPT='wait-ready;play', LNG_TEST_HIDDEN='1',
+               NDS_FRONTEND_HIDDEN='1', NDS_FRONTEND_AUDIO_MUTE='1',
+               NDS_FRONTEND_MAX_FRAMES='900', NDS_PGO_TRAINING='1')
+    log = root / 'training-launcher.log'
+    print('[pgo] Training 900 guest fields through normal hidden, muted Play', flush=True)
+    with log.open('wb') as output:
+        completed = subprocess.run([str(stage / 'nds-recomp.exe')], cwd=stage, env=env,
+                                   stdout=output, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+    if completed.returncode:
+        raise ValueError(f'PGO launcher failed ({completed.returncode}); see {log}')
+    match = re.search(r'Game started \(process (\d+)\); log: (.+)', log.read_text(errors='replace'))
+    if not match:
+        raise ValueError(f'Normal Play did not start the PGO runner; see {log}')
+    code = wait_runner(int(match[1]))
+    if code:
+        raise ValueError(f'PGO runner failed ({code}); see {match[2]}')
+    files = profiles(build)
+    if not files:
+        raise ValueError('PGO training produced no profiles; refusing an untrained optimized build')
+    receipt = {'fields': 900, 'route': 'normal cartridge boot', 'launcher_exit': completed.returncode,
+               'runner_exit': code, 'runner_log': match[2], 'profile_files': len(files),
+               'runner_sha256': hashlib.file_digest((stage / 'nds_runner.exe').open('rb'), 'sha256').hexdigest(),
+               'unvisited_code': 'retains normal optimization through partial training'}
+    (root / 'training.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+
+
+def optimized_build(engine: Path, args, build_once):
+    if args.toolchain_bin is None:
+        raise ValueError('Optimized builds require --toolchain-bin')
+    build = args.build_dir.resolve()
+    stamp = build / 'pgo' / 'source.json'
+    source = signature(engine, args)
+    reuse = stamp.is_file() and json.loads(stamp.read_text()).get('signature') == source and profiles(build)
+    if not reuse:
+        # Delete only generated compiler counters inside this exact build tree.
+        # Never delete a build tree, source, save or settings directory.
+        for path in profiles(build):
+            path.resolve().relative_to((build / 'runner').resolve())
+            if path.is_symlink():
+                raise ValueError(f'Unexpected linked profile: {path}')
+            path.unlink()
+        generate = argparse.Namespace(**vars(args)); generate.pgo = 'generate'
+        build_once(generate)
+        train(engine, generate)
+        stamp.write_text(json.dumps({'signature': source}, indent=2) + '\n', encoding='utf-8')
+    else:
+        print('[pgo] Reusing matching source/compiler/title training', flush=True)
+    use = argparse.Namespace(**vars(args)); use.pgo = 'use'
+    build_once(use)

@@ -166,12 +166,16 @@ def package(engine,args):
     build=args.build_dir.resolve()
     cache=(build/'runner/CMakeCache.txt').read_text()
     for setting in ('NDS_DIAGNOSTIC_RINGS:INTERNAL=OFF','NDS_LEAN_DIAGNOSTICS:BOOL=ON',
+                    'NDS_CORE_IPO:BOOL=ON','NDS_PGO_MODE:STRING=USE',
+                    'NDS_PGO_REQUIRE_PROFILE:BOOL=ON',
                     'NDS_REVIEW_INTERFACE:INTERNAL=OFF',
                     'NDS_RETAIL_BIOS_BANKS:BOOL=OFF','CMAKE_BUILD_TYPE:STRING=Release'):
         if setting not in cache:
             raise ValueError('Release runner must be optimized, use FreeBIOS and disable all development sampling/rings/listeners')
     identity=json.loads((build/'build-identity.json').read_text())
     if identity['profile']!='release':raise ValueError('Quick artifacts cannot be packaged as a release')
+    if not identity.get('ipo') or identity.get('pgo')!='USE':
+        raise ValueError('Release artifacts require IPO and trained PGO from the shared build')
     for repo,key in [(engine,'engine'),(manifest.parent,'title')]:
         head=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
         if identity[key]!=head:raise ValueError(f'Release artifact source changed: {key}')

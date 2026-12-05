@@ -2,6 +2,7 @@
 
 #if !defined(NDS_ARM9_DYNARMIC)
 bool nds_arm9_native_run() { return false; }
+void nds_arm9_native_counters(NdsNativeCounters (&out)[2]) {out[0]={};out[1]={};}
 bool nds_arm9_native_supported() { return false; }
 bool nds_arm9_observation_service() { return false; }
 void nds_arm9_native_note_write() {}
@@ -11,6 +12,7 @@ void nds_arm9_native_clear() {}
 void nds_arm7_native_release() {}
 void nds_arm9_native_census(bool, bool) {}
 std::string nds_arm9_native_json() { return "{\"available\":false}"; }
+std::string nds_arm9_native_invalidations_json() {return "{\"available\":false}";}
 std::string nds_arm9_native_compilation_json(bool) { return "{\"available\":false}"; }
 void nds_arm9_native_prepare_initialize(const std::string&) {}
 bool nds_arm9_native_prepare_idle(uint32_t) { return false; }
@@ -28,6 +30,7 @@ std::string nds_arm9_native_preparation_json() { return "{\"available\":false}";
 #endif
 #include "arm9_native_ir.h"
 #include "arm9_native_watch.h"
+#include "native_code_watch.h"
 #include "arm9_native_options.h"
 #if defined(NDS_NATIVE_CONTROL) || defined(NDS_ARM9_OBSERVATION_SERVICE)
 #include "native_control.h"
@@ -128,7 +131,7 @@ public:
     std::unique_ptr<Dynarmic::A32::Jit> jit;
     std::array<uint32_t,16>* registers=nullptr;
     std::array<uint32_t,64>* extensions=nullptr;
-    NdsArm9GenerationWatch watches;
+    NdsNativeCodeWatch watches;
     std::unordered_map<uint64_t,uint64_t> floor_census;
     std::unordered_map<uint64_t,uint64_t> entry_census,read_census,write_census;
     uint64_t census_dropped=0;
@@ -155,6 +158,15 @@ public:
     uint64_t remaining=0,entries=0,instructions=0,floors=0,devices=0,invalidations=0;
     uint64_t write_notifications=0,deferred_notifications=0,write_batches=0;
     uint64_t precise_notifications=0,precise_code_hits=0;
+    uint64_t range_invalidations=0,changed_code_words=0,unchanged_code_writes=0;
+    uint64_t mapping_clears=0,cp15_clears=0,restore_clears=0;
+    uint64_t capacity_clears=0;
+    bool requested_cache_invalidation=false;
+    uint64_t compile_bearing_run_ns=0;
+    std::chrono::steady_clock::time_point compile_start{};
+    struct WriteCause {uint32_t writer,pc,page,changed;};
+    std::array<WriteCause,256> write_causes{};
+    uint64_t write_cause_count=0;
     uint32_t pending_pc=0;
     bool pending=false,known_write=false,running=false,device_halted=false;
     bool observation_service=false;
@@ -171,11 +183,11 @@ public:
         }
     }
 #endif
-    void watch_code(const uint32_t* generation) {
+    void watch_code(const uint32_t* generation,const uint8_t* data,uint32_t address,unsigned offset,uint32_t word) {
 #if defined(NDS_NATIVE_PUBLISHED_STORES)
         if(!watches.contains(generation))protect_store_page(generation);
 #endif
-        watches.add(generation);
+        watches.add(generation,data,address,offset,word);
     }
     struct Running {
         Native& owner;
@@ -279,8 +291,10 @@ public:
         jit=std::make_unique<Dynarmic::A32::Jit>(conf);
         registers=&jit->Regs();extensions=&jit->ExtRegs();mapping=g_cp15;
     }
-    void clear() {
+    void clear(unsigned cause=2) {
         jit->ClearCache();watches.clear();compiled_locations.clear();++invalidations;
+        requested_cache_invalidation=true;
+        if(cause==0)++mapping_clears;else if(cause==1)++cp15_clears;else ++restore_clears;
 #if defined(NDS_NATIVE_PUBLISHED_STORES)
         store_mapping_generation=~uint64_t{0};stores_enabled=0;
 #endif
@@ -301,19 +315,21 @@ public:
         if(ram_transactions()) {
             const NdsNativeRam view=NdsNativeRam::map<uint32_t>(addr);
             if(!view||!view.has_provenance<uint32_t>())return std::nullopt;
-            if(watch)watch_code(view.generation());
-            return view.read<uint32_t>();
+            const uint32_t word=view.read<uint32_t>();
+            if(watch)watch_code(view.generation(),view.window->data+(view.offset&~4095u),addr,view.offset&4095u,word);
+            return word;
         }
         uint32_t off=0;const auto* win=nds_busf_classify(addr,&off);
         // No speculative execution from MMIO, ROM or unmapped bytes. Native
         // BIOS/C helpers and remaining executable regions retain their backend.
         if(!win||!win->data||!win->gen||uint64_t(off)+4>uint64_t(win->mask)+1||
            !bus_range_has_write_provenance(addr,4))return std::nullopt;
+        uint32_t value;std::memcpy(&value,win->data+off,4);
         if(watch) {
             const uint32_t* generation=win->gen+(off>>12);
-            watch_code(generation);
+            watch_code(generation,win->data+(off&~4095u),addr,off&4095u,value);
         }
-        uint32_t value;std::memcpy(&value,win->data+off,4);return value;
+        return value;
     }
     std::optional<uint32_t> MemoryReadCode(uint32_t addr) override {return code(addr,true);}
     void PreCodeTranslationHook(bool thumb, uint32_t pc,
@@ -374,8 +390,11 @@ public:
     }
     bool PreCodeReadHook(bool thumb,uint32_t pc,Dynarmic::A32::IREmitter& ir) override {
         const uint32_t start=Dynarmic::A32::LocationDescriptor{ir.block.Location()}.PC();
-        if(pc==start&&compilation_census()) {
+        if(pc==start) {
             ++compiled_blocks;
+            if(running&&compile_start==std::chrono::steady_clock::time_point{})compile_start=std::chrono::steady_clock::now();
+        }
+        if(pc==start&&compilation_census()) {
             const uint64_t location=ir.block.Location().Value();
             if(compiled_locations.contains(location))++recompiled_blocks;
             else if(compiled_locations.size()<65536)compiled_locations.insert(location);
@@ -514,7 +533,11 @@ public:
                 ++gx_boundary_handoffs;device();
             }
         }
-        if(generation&&watches.contains(generation))clear();
+        if(generation&&watches.contains(generation)) {
+            const auto changed=watches.written(generation,off&4095u,width,
+                [this](uint32_t address,size_t bytes){invalidate_range(address,bytes);});
+            note_write(changed,a&~4095u);
+        }
     }
     void MemoryWrite8(uint32_t a,uint8_t v) override {write(a,v);}
     void MemoryWrite16(uint32_t a,uint16_t v) override {write(a,v);}
@@ -550,12 +573,23 @@ public:
         // shortened external deadline. One odd CPU tick still makes progress.
         return std::min(remaining,std::max<uint64_t>(1,(g_nds_fast_limit-g_runtime_cycles)/cycles_per_instruction));
     }
-    void validate_writes() {
-        const uint64_t before=watches.checks;
-        const bool changed=watches.changed();
-        checks_by_cpu[g_nds_active==NDS_ARM7?1:0]+=watches.checks-before;
-        if(changed)clear();
+    void invalidate_range(uint32_t address,size_t bytes) {
+        jit->InvalidateCacheRange(address,bytes);++range_invalidations;
+        requested_cache_invalidation=true;
     }
+    void note_write(uint64_t changed,uint32_t page=0) {
+        changed_code_words+=changed;
+        if(!changed)++unchanged_code_writes;
+        write_causes[write_cause_count++%write_causes.size()]={uint32_t(g_nds_active),g_cpu.R[15],page,uint32_t(changed)};
+    }
+    void validate_pages(const uint32_t* first,uint32_t count) {
+        const uint64_t before=watches.checks;
+        const uint64_t changed=watches.validate(first,count,
+            [this](uint32_t address,size_t bytes){invalidate_range(address,bytes);});
+        checks_by_cpu[g_nds_active==NDS_ARM7?1:0]+=watches.checks-before;
+        note_write(changed,first?watches.address(first):0);
+    }
+    void validate_writes() {validate_pages(nullptr,0);}
     void flush_writes() {
         if(watches.take_pending()) {++write_batches;validate_writes();}
     }
@@ -589,6 +623,37 @@ bool supported_host() {
 }
 
 bool nds_arm9_native_supported() { return supported_host(); }
+std::string nds_arm9_native_invalidations_json() {
+    std::string out="{\"cpus\":[";
+    for(unsigned cpu=0;cpu<2;++cpu) {
+        if(cpu)out+=",";
+        const auto& n=natives[cpu];if(!n){out+="null";continue;}
+        out+="{\"full_clears_mapping\":"+std::to_string(n->mapping_clears)+
+            ",\"full_clears_cp15\":"+std::to_string(n->cp15_clears)+
+            ",\"full_clears_restore\":"+std::to_string(n->restore_clears)+
+            ",\"full_clears_capacity\":"+std::to_string(n->capacity_clears)+
+            ",\"range_invalidations\":"+std::to_string(n->range_invalidations)+
+            ",\"changed_code_words\":"+std::to_string(n->changed_code_words)+
+            ",\"unchanged_code_writes\":"+std::to_string(n->unchanged_code_writes)+
+            ",\"total_events\":"+std::to_string(n->write_cause_count)+",\"recent\":[";
+        const uint64_t first=n->write_cause_count>n->write_causes.size()?n->write_cause_count-n->write_causes.size():0;
+        for(uint64_t i=first;i<n->write_cause_count;++i) {
+            if(i!=first)out+=",";
+            const auto& c=n->write_causes[i%n->write_causes.size()];
+            out+="{\"writer_cpu\":"+std::to_string(c.writer)+",\"writer_pc\":"+std::to_string(c.pc)+
+                ",\"written_page_alias\":"+std::to_string(c.page)+",\"changed_code_words\":"+std::to_string(c.changed)+"}";
+        }
+        out+="]}";
+    }
+    return out+"]}";
+}
+void nds_arm9_native_counters(NdsNativeCounters (&out)[2]) {
+    for(unsigned i=0;i<2;++i) {
+        const auto& n=natives[i];
+        out[i]=n?NdsNativeCounters{n->compiled_blocks,n->invalidations+n->capacity_clears,n->range_invalidations,
+            n->entries,n->floors,n->compile_bearing_run_ns}:NdsNativeCounters{};
+    }
+}
 bool nds_arm9_native_run() {
 #if !defined(NDS_ARM7_NATIVE)
     if(g_nds_active!=NDS_ARM9)return false;
@@ -617,11 +682,11 @@ bool nds_arm9_native_run() {
     if(!native)native=std::make_unique<Native>(g_nds_active);
     auto& n=*native;
     if(n.code_mapping_generation!=g_busf_mapping_generation) {
-        n.clear();n.code_mapping_generation=g_busf_mapping_generation;
+        n.clear(0);n.code_mapping_generation=g_busf_mapping_generation;
     }
     if(n.mapping.control!=g_cp15.control||n.mapping.itcm_size!=g_cp15.itcm_size||
        n.mapping.dtcm_base!=g_cp15.dtcm_base||n.mapping.dtcm_size!=g_cp15.dtcm_size) {
-        n.clear();n.mapping=g_cp15;
+        n.clear(1);n.mapping=g_cp15;
     }
     n.refresh_reads();
     n.flush_writes(); // No cached native instruction executes before validation.
@@ -643,7 +708,20 @@ bool nds_arm9_native_run() {
     // already cover executed block prefixes, including MMIO observation exits
     // and the failed-CPSR-admission refund; neither is counted a second time.
     (*n.extensions)[1] = 0;
+    const uint64_t cache_epoch=n.jit->CodeCacheGeneration();
+    const uint64_t requested_on_entry=n.requested_cache_invalidation?1:0;
+    n.requested_cache_invalidation=false;
     {Native::Running running(n);n.jit->Run();}
+    const uint64_t requested_on_exit=n.requested_cache_invalidation?1:0;
+    n.requested_cache_invalidation=false;
+    const uint64_t cache_changes=n.jit->CodeCacheGeneration()-cache_epoch;
+    if(cache_changes>requested_on_entry+requested_on_exit)
+        n.capacity_clears+=cache_changes-requested_on_entry-requested_on_exit;
+    if(n.compile_start!=std::chrono::steady_clock::time_point{}) {
+        n.compile_bearing_run_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-n.compile_start).count());
+        n.compile_start={};
+    }
     nds_instruction_share_note_thumb_pairs(g_nds_active, (*n.extensions)[1]);
     n.publish();n.flush_writes();
     if(diagnostic()&&n.entries<=32)std::fprintf(stderr,"[arm9-native] leave pc=%08x cycles=%llu pending=%u floorpc=%08x\n",
@@ -733,7 +811,9 @@ bool nds_arm9_native_prepare_idle(uint32_t budget_us) {
                 // Hints never confer executable provenance. The ordinary code
                 // reader and its physical-page watches qualify the live image.
                 if(!n.code(uint32_t(location)&~3u,false)) {progress.matched=false;continue;}
-                if(!n.jit->PrepareBlock(location)) {n.preparation_full=true;break;}
+                const bool prepared=n.jit->PrepareBlock(location);
+                n.requested_cache_invalidation=false; // PrepareBlock processes pending cache work too.
+                if(!prepared) {n.preparation_full=true;break;}
                 n.preparation_epoch=n.jit->CodeCacheGeneration();
                 ++n.preparation_requests;worked=true;
             }

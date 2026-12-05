@@ -51,6 +51,7 @@
 #include "host_profile.h"
 #include "guest_job_profile.h"
 #include "diagnostics.h"
+#include "headroom.h"
 #include "dispatch_timing.h"
 #include "emu_profile.h"
 // Generated at BUILD time into the binary dir (cmake/NdsBuildIdScript.cmake),
@@ -360,6 +361,29 @@ std::filesystem::path exe_dir_from_argv(const char* argv0) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::atexit(nds_headroom_report);
+    nds_headroom_native_provider(nds_arm9_native_counters);
+    nds_headroom_calibrate();
+    std::atexit([]{
+        if(nds_diagnostics_enabled()) {
+            const auto path=nds_diagnostics_make_path("headroom.json");
+            if(!nds_headroom_dump(path.c_str()))std::fprintf(stderr,"[headroom] could not write field/stall record\n");
+        }
+    });
+    std::atexit([]{std::fprintf(stderr,"[native-invalidations] %s\n",nds_arm9_native_invalidations_json().c_str());});
+    std::fprintf(stderr,"[build-quality] profile=%s optimization=%s NDEBUG=%d IPO=%s PGO=%s rings=%s\n",
+        NDS_QUALITY_PROFILE,
+#if defined(__OPTIMIZE__) || (defined(_MSC_VER) && !defined(_DEBUG))
+        "enabled",
+#else
+        "disabled",
+#endif
+#if defined(NDEBUG)
+        1,
+#else
+        0,
+#endif
+        NDS_QUALITY_IPO,NDS_QUALITY_PGO,NDS_QUALITY_RINGS);
     // Also runs on ordinary error exits, independent of optional profiling.
     std::atexit(nds_instruction_share_report);
     // stderr is the runner's diagnostic stream and is read from files by

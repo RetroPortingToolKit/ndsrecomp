@@ -151,7 +151,8 @@ struct RunnerLaunchProfile {
 RunnerLaunchProfile runner_launch_profile(const ModState&) {
     const char* review=std::getenv("NDS_OWNER_REVIEW");
     const char* offline=std::getenv("NDS_OWNER_REVIEW_OFFLINE");
-    const bool connected=NDS_TITLE_ONLINE && !(review && offline &&
+    const char* training=std::getenv("NDS_PGO_TRAINING");
+    const bool connected=NDS_TITLE_ONLINE && !(training && !std::strcmp(training,"1")) && !(review && offline &&
         !std::strcmp(review,"1") && !std::strcmp(offline,"1"));
     return {runner_filename_arg(), runner_execution_model_arg(), kNativePerformance,
             connected ? "on" : "off", connected ? "on" : "off", "wiimmfi"};

@@ -80,7 +80,10 @@ bool nds_arm9_notify_write_pages(const uint32_t* first,uint32_t count,NativeRang
         const bool writing_cpu=index++==writer;
         if(!n||writing_cpu)continue; // writer already tests its exact page after its bus store
         ++n->precise_notifications;
-        if(n->watches.intersects(first,count)) {++n->precise_code_hits;n->clear();}
+        if(n->watches.intersects(first,count)) {
+            ++n->precise_code_hits;
+            n->validate_pages(first,count);
+        }
     }
     return true;
 }

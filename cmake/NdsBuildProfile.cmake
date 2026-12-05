@@ -30,6 +30,7 @@ else()
     set(NDS_CAPTURE_VIEW_REUSE ON CACHE BOOL "Reuse immutable capture views" FORCE)
 endif()
 foreach(_nds_service NDS_MKDS_IMPLEMENTATION NDS_MKDS_MODEL_IMPLEMENTATION
+                     NDS_MKDS_STREAM_IMPLEMENTATION NDS_MKDS_CARD_PIO_IMPLEMENTATION
                      NDS_MPH_MATH_IMPLEMENTATION NDS_MPH_SUBMIT_IMPLEMENTATION)
     set(${_nds_service} "${_nds_service_implementation}" CACHE STRING "Engine service implementation" FORCE)
 endforeach()

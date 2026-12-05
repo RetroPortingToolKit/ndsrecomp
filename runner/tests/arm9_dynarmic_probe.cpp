@@ -476,6 +476,7 @@ int main() {
             NdsArm9GenerationWatch watches;
             uint64_t precise_notifications=0,precise_code_hits=0,clears=0;
             void clear() {++clears;watches.clear();}
+            void validate_pages(const uint32_t*,uint32_t) {clear();}
         } a,b;
         std::array<Cache*,2> caches={&a,&b};
         uint32_t physical_code=1,physical_data=1;

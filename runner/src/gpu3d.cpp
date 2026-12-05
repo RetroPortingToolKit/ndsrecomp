@@ -6,6 +6,7 @@
 // slots). The vendored translation units are unmodified melonDS 1.0rc.
 
 #include "gpu3d.h"
+#include "headroom.h"
 #include "host_profile.h"
 #include "cpu_render_handoff.h"
 
@@ -1524,6 +1525,7 @@ void nds_gpu3d_vcount215() {
     if (nds_cpu_render_on_worker()) {
         nds_cpu_render_main([] { nds_gpu3d_vcount215(); }); return;
     }
+    NdsHeadroomScope headroom_scope(NDS_HEADROOM_3D_KICK);
     // See nds_gpu3d_vcount144. The compute submit/sync/map buckets in
     // NdsGpu3dProfile are a breakdown of this region, not an addend to it.
     NdsEmuScope emu_region(NDS_EMU_GPU3D_FRAME);

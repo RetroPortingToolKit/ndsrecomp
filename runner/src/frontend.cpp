@@ -28,6 +28,7 @@
 
 #include "debug_server.h"
 #include "diagnostics.h"
+#include "headroom.h"
 #include "gpu2d.h"
 #include "gpu3d.h"
 #include "melonds_compute/TextureUpscale.h"
@@ -4266,6 +4267,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                        !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1)))
                     scheduler_run_round();
                 output.cycles_end=latency_trace ? nds_frontend_latency::cycles() : 0;
+                nds_headroom_stage(NDS_HEADROOM_OTHER);
                 output.emu_end=SDL_GetPerformanceCounter();
                 output.Capture(options,presentation.gl_top);
             });
@@ -4302,6 +4304,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             while (running && scheduler_system_timestamp() < next_frame &&
                    !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1)))
                 scheduler_run_round();
+            nds_headroom_stage(NDS_HEADROOM_OTHER);
         }
         // A real DS power-off is an application lifecycle request, not a
         // debuggable terminal halt. Leave before presenting the powered-down
@@ -4622,6 +4625,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 g_live_stats.cpu_worker_cycles});
         record_frontend_pacing(counter, frame_emu_ticks, presentation_end - phase1,
                                frequency,frame_work_ticks);
+        nds_headroom_field(shown_frames,1000.0*(counter-phase0)/frequency,
+            1000.0*(cpu_handoff?worker_emu_end-worker_emu_begin:frame_emu_ticks)/frequency,
+            1000.0*(presentation_end-phase1)/frequency,
+            1000.0*std::max(frame_work_ticks,presentation_end-phase0)/frequency);
         if (!savestate_notice.empty() && counter >= savestate_notice_until)
             savestate_notice.clear();
         g_live_stats.now_ticks = counter;
