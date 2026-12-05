@@ -471,8 +471,7 @@ bool nds_parse_startup_mode(const std::string& value,
 bool nds_parse_boot_mode(const std::string& value, NdsBootMode* out) {
     if (!out) return false;
     const std::string normalized = lower_ascii(value);
-    if (normalized == "lle" || normalized == "firmware" ||
-        normalized == "default") {
+    if (normalized == "lle" || normalized == "default") {
         *out = NdsBootMode::Lle;
         return true;
     }
@@ -480,7 +479,7 @@ bool nds_parse_boot_mode(const std::string& value, NdsBootMode* out) {
         *out = NdsBootMode::Direct;
         return true;
     }
-    if (value == "firmware") {
+    if (normalized == "firmware") {
         *out = NdsBootMode::Firmware;
         return true;
     }
@@ -602,7 +601,7 @@ bool nds_load_frontend_config(const std::string& path,
         if (const auto value = (*system)["boot"].value<std::string>()) {
             if (!nds_parse_boot_mode(*value, &options->boot_mode)) {
                 if (error) {
-                    *error = "system.boot must be lle or direct";
+                    *error = "system.boot must be lle, direct or firmware";
                 }
                 return false;
             }
