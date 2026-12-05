@@ -2162,7 +2162,8 @@ int main(int argc, char** argv) {
             : 0u);
     nds_title_patches_set_sm64ds_adaptive(
         sm64ds_wide_policy &&
-        (frontend_options.adaptive_screens & NDS_ADAPTIVE_TOP) != 0u);
+        (frontend_options.adaptive_screens & NDS_ADAPTIVE_TOP) != 0u,
+        rom_sha1 == "1367529f2cb23e76ef295cb1727333ae8f0a6cd7");
     nds_title_patches_set_mph_mouse_aim(mph_mouse_aim_policy);
     nds_title_patches_set_mkds_adaptive(
         rom_sha1 == "691e00d9a5dd80b04f80cc7559503e8b06848785" &&

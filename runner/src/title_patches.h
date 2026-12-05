@@ -17,7 +17,7 @@ struct NdsTitlePatchDebugState {
 // Title-specific, opt-in presentation patches. Native DS execution never
 // enables widening. Recognized MPH presentation words can be restored to
 // native values when a current-build state is loaded in a native profile.
-void nds_title_patches_set_sm64ds_adaptive(bool enabled);
+void nds_title_patches_set_sm64ds_adaptive(bool enabled, bool matching_title = true);
 void nds_title_patches_set_mkds_adaptive(bool enabled, uint16_t adaptive_width);
 // Called on a direct GX projection-mode write, after MKDS rebuilds its
 // camera-space object planes and before it transforms them into world space.
