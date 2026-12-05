@@ -58,14 +58,19 @@ void activate_memory_plan() {
         if(!rmod_asset_get(context,"patches.toml",path,sizeof(path)))
             throw std::runtime_error("Memory-plan mod has no patches.toml asset");
         auto document=toml::parse_file(path);
+        if(document["write"]&&!document["write"].is_array())
+            throw std::runtime_error("Mod writes must be an array of tables");
         if(auto* array=document["write"].as_array())for(const auto& node:*array) {
+            const auto* table=node.as_table();
+            if(!table)throw std::runtime_error("Mod write must be a table");
+            const auto& entry=*table;
             Operation o;
-            o.space=node["space"].value_or(std::string{});
-            auto address=node["address"].value<int64_t>();
+            o.space=entry["space"].value_or(std::string{});
+            auto address=entry["address"].value<int64_t>();
             if(!address||*address<0)throw std::runtime_error("Invalid mod destination");
             o.address=uint64_t(*address);
-            o.expected=bytes(node["expected"].value_or(std::string{}));
-            o.value=bytes(node["value"].value_or(std::string{}));
+            o.expected=bytes(entry["expected"].value_or(std::string{}));
+            o.value=bytes(entry["value"].value_or(std::string{}));
             if(o.expected.size()!=o.value.size())throw std::runtime_error("Mod byte lengths differ");
             if(o.space=="ram9"||o.space=="ram7") {
                 const char* physical=nullptr;uint32_t offset=0;
@@ -76,8 +81,12 @@ void activate_memory_plan() {
             }
             operations.push_back(std::move(o));
         }
+        if(document["hook"]&&!document["hook"].is_array())
+            throw std::runtime_error("Mod hooks must be an array of tables");
         if(auto* array=document["hook"].as_array())for(const auto& n:*array) {
-            auto id=n["id"].value<std::string>();
+            const auto* table=n.as_table();
+            if(!table)throw std::runtime_error("Mod hook must be a table");
+            auto id=(*table)["id"].value<std::string>();
             if(!id||!hooks.count(*id))throw std::runtime_error("Mod selects an unknown trusted hook");
             hook_ids.push_back(*id);
         }
