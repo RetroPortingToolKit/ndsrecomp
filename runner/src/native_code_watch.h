@@ -87,6 +87,9 @@ public:
         // native execution; they cannot be hidden by updating this generation.
         auto& p=at->second;
         const auto changed=scan(p,offset/4,(offset+bytes+3)/4,invalidate);
-        p.value=*generation;return changed;
+        // A pending deferred publication may have moved this generation too;
+        // leave it stale so the deferred validation still scans the page.
+        if(!pending)p.value=*generation;
+        return changed;
     }
 };

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 from . import application, title
@@ -68,6 +69,30 @@ def wait_runner(pid: int) -> int:
         kernel.CloseHandle(handle)
 
 
+def training_rom(root: Path, rom: Path, game: dict) -> Path:
+    """A fresh, hash-verified cartridge copy whose folder holds every sidecar.
+
+    The runner derives the battery save (and the coverage-manifest fallback)
+    from the cartridge path, so Play must never see the original's folder.
+    The folder is rebuilt each run: no stale save, nothing beside the original
+    is read back or written. It stays in the build tree and is never staged.
+    """
+    folder = root / 'training-rom'
+    if folder.is_symlink() or (folder.exists() and
+                               (not folder.is_dir() or folder.resolve() != folder.absolute())):
+        raise ValueError(f'Unexpected linked or non-directory training folder: {folder}')
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir()
+    copy = folder / rom.name
+    shutil.copyfile(rom, copy)
+    with copy.open('rb') as image:
+        digest = hashlib.file_digest(image, 'sha1').hexdigest()
+    if digest != game['sha1']:
+        raise ValueError(f'Training cartridge copy does not match the title identity: {copy}')
+    return copy
+
+
 def train(engine: Path, args):
     build = args.build_dir.resolve()
     root = build / 'pgo'
@@ -80,10 +105,11 @@ def train(engine: Path, args):
     stage_args.shard_cache_dir = root / 'training-no-shards'
     stage = application.stage(engine, stage_args)
     _, data = title.load(args.title)
+    rom = training_rom(root, args.rom.resolve(), data['game'])
     appdata = root / 'appdata'
     settings = appdata / data['launcher']['profile'] / 'mods.ini'
     settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text('settings_version=13\nrom_path=' + str(args.rom.resolve()).replace('\\', '/') +
+    settings.write_text('settings_version=13\nrom_path=' + str(rom).replace('\\', '/') +
                         '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
     env = {key: value for key, value in os.environ.items() if not key.startswith(('NDS_', 'LNG_'))}
     env.update(APPDATA=str(appdata), LNG_SCRIPT='wait-ready;play', LNG_TEST_HIDDEN='1',
