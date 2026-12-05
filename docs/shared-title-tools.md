@@ -6,6 +6,19 @@ CPU/bank names, executable-address policy, payload and license requirements.
 Set `NDSRECOMP_ROOT` for an explicit framework checkout; otherwise title tools
 use their pinned `ndsrecomp` submodule.
 
+Firmware-menu titles declare `game.kind = "firmware"` and `build.banks = []`.
+The same `tools/nds.py` build, launcher and package commands consume their
+manifest; `--rom` names the original firmware image. Optimized compiler
+training also takes `--bios-dir` for the supported original BIOS pair. Those
+files are copied into the isolated training input directory and used only at
+runtime, never generated into retail BIOS banks or staged in the package.
+The player selects a 128 or 256 KiB firmware dump; missing BIOS files get their
+own remembered pickers. The host firmware bootstrap loads the original menu
+programs; the normal native CPU providers and counted fallback execute them.
+This is distinct from cartridge direct boot with built-in FreeBIOS/generated
+firmware, which remains unchanged. Firmware input paths and an existing
+mutable firmware settings file may be declared as legacy data in the title.
+
 `cartridge.arm_images` decompresses ARM9 without shortening raw input.
 `extract_overlay` validates size and address overflow before writing its image
 and returns the common manifest row. Config writers accept title coverage and

@@ -15,8 +15,10 @@ def load(path):
     path = Path(path).resolve()
     data = tomllib.loads(path.read_text(encoding='utf-8-sig'))
     game = data['game']
+    if game.get('kind', 'cartridge') not in {'cartridge', 'firmware'}:
+        raise ValueError('Unknown title input kind')
     if not re.fullmatch('[0-9a-f]{40}', game.get('sha1', '')):
-        raise ValueError('Title data must identify the original cartridge by SHA-1')
+        raise ValueError('Title data must identify the original image by SHA-1')
     return path, data
 
 
@@ -49,12 +51,14 @@ def launcher_header(manifest, output, profile='quick'):
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
                    LEGACY_SETTINGS=ui.get('legacy_settings',''), SAVE_PATH=ui.get('save_path',''),
+                   LEGACY_INPUTS=ui.get('legacy_inputs',''), FIRMWARE_STATE=ui.get('firmware_state',''),
                    ROM_NAME=game['rom'], ROM_SHA1=game['sha1'],
                    RENDERER='soft' if profile=='lle' else ui.get('renderer', 'compute'), ADAPTIVE=adaptive, WADAPTIVE=adaptive,
                    CONTROLS_NAME=ui.get('controls_name','Camera controls'),
                    CONTROLS_AUTHOR=ui.get('controls_author','ndsrecomp'),
                    CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
-    values = dict(WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
+    values = dict(FIRMWARE=game.get('kind') == 'firmware',
+                  WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
                   WIDESCREEN_MAX_WIDTH=display.get('adaptive_width',684),
                   HD_RENDERING=ui.get('hd_rendering', False),
                   # Both accelerated presenters own the upper-screen swap;
@@ -70,7 +74,7 @@ def launcher_header(manifest, output, profile='quick'):
                   TEXTURE_UPSCALE=ui.get('texture_upscale', 1),
                   ANTIALIASING=ui.get('antialiasing', 0))
     values['NATIVE_HOST'] = False  # Execution defaults belong to the runner build.
-    for key in ('legacy_settings','save_path'):
+    for key in ('legacy_settings','save_path','legacy_inputs','firmware_state'):
         if ui.get(key):relative(path.parent,ui[key])
     values['LLE'] = profile=='lle'
     values['NATIVE_GL'] = renderer == 'OPENGL'
@@ -110,7 +114,8 @@ def bank_plan(manifest, build, profile):
     path, data = load(manifest)
     banks = []
     names = set()
-    for raw in data['build']['banks']:
+    declared = data['build'].get('banks', []) if data['game'].get('kind') == 'firmware' else data['build']['banks']
+    for raw in declared:
         bank = dict(raw)
         name = bank['name']
         if not re.fullmatch('[a-z][a-z0-9_]*', name) or name in names:
@@ -139,7 +144,16 @@ def prepare(manifest, rom_path, build, profile):
     image = Path(rom_path).read_bytes()
     digest = hashlib.sha1(image).hexdigest()
     if digest != data['game']['sha1'] or len(image) != data['game']['rom_size']:
-        raise ValueError('The cartridge does not match this title edition')
+        raise ValueError('The original image does not match this title edition')
+    if data['game'].get('kind') == 'firmware':
+        if len(image) not in {0x20000, 0x40000} or data['build'].get('banks'):
+            raise ValueError('Firmware titles use the runtime loader, without captured banks')
+        build = Path(build).resolve()
+        (build / 'recomp').mkdir(parents=True, exist_ok=True)
+        write_text_if_changed(build / 'bank-plan.json', '[]\n')
+        write_text_if_changed(build / 'recomp/registration-order.txt', '')
+        write_text_if_changed(build / 'prepared.stamp', digest)
+        return
     import ndspy.rom
     rom = ndspy.rom.NintendoDSRom(image)
     build = Path(build).resolve(); inputs = build / 'inputs'; inputs.mkdir(parents=True, exist_ok=True)
@@ -278,4 +292,5 @@ def cmake_plan(manifest, build, profile, python, driver, rom, output):
         lines += [f'add_custom_command(OUTPUT {q(stamp)} COMMAND {command}',
                   '  DEPENDS '+' '.join(dependencies)+' VERBATIM)']
     lines.append('add_custom_target(nds_generate_banks DEPENDS '+' '.join(map(q,stamps))+')')
+    lines.append('add_dependencies(nds_generate_banks nds_prepare nds_recompile)')
     Path(output).write_text('\n'.join(lines)+'\n',encoding='utf-8')

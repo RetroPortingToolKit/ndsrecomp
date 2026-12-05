@@ -142,7 +142,9 @@ def stage(engine, args):
         'Built from source with the shared ndsrecomp build.\n'
         'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
         'Engine commit: '+identity['engine']+'\nTitle commit: '+identity['title']+'\n'
-        'Select your original cartridge in the launcher. No BIOS dump is required.\n',encoding='utf-8')
+        + ('Select your original firmware in the launcher; provide the original BIOS pair when asked.\n'
+         if data['game'].get('kind') == 'firmware' else
+         'Select your original cartridge in the launcher. No BIOS dump is required.\n'),encoding='utf-8')
     return destination
 
 

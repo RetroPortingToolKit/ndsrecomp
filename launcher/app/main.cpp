@@ -5,6 +5,7 @@
 #include "nds_input_bindings.h"
 #include "nds_screen_layout_settings.h"
 #include "sha1.h"
+#include "launcher_files.h"
 #include "recomp_mod.h"
 #include <SDL3/SDL.h>
 
@@ -119,6 +120,8 @@ struct ModState {
     // dump files (its folder is used at launch). Empty = the built-in
     // FreeBIOS + generated firmware.
     std::string bios_path;
+    std::string bios7_path;
+    std::string bios9_path;
     // beads-yjp.16 -- host-owned online identity. player_name is the DS
     // firmware console nickname the runner writes into its in-memory
     // firmware image (--player-name); it is what a game surfaces as the
@@ -559,8 +562,8 @@ std::filesystem::path first_adjacent_rom(const std::filesystem::path& dir) {
     for (; !error && it != end; it.increment(error)) {
         if (!it->is_regular_file(error)) continue;
         const std::string ext = it->path().extension().string();
-        if (ext == ".nds" || ext == ".NDS" || ext == ".srl" ||
-            ext == ".SRL") {
+        if (NDS_TITLE_FIRMWARE ? (it->path().filename() == NDS_TITLE_ROM_NAME) :
+            (ext == ".nds" || ext == ".NDS" || ext == ".srl" || ext == ".SRL")) {
             return it->path();
         }
     }
@@ -706,6 +709,10 @@ void load_mod_state(ModState& state) {
             state.rom_path = value;
         } else if (key == "bios_path") {
             state.bios_path = value;
+        } else if (key == "biosnds7_path") {
+            state.bios7_path = value;
+        } else if (key == "biosnds9_path") {
+            state.bios9_path = value;
         } else if (key == "player_name_override") {
             // Legacy key from the short-lived mods-page identity row;
             // ignored (the dashboard field's emptiness is the only gate).
@@ -833,6 +840,8 @@ bool save_mod_state(ModState& state) {
              << "pad_aim_sensitivity=" << state.pad_aim_sensitivity << '\n'
              << "rom_path=" << state.rom_path << '\n'
              << "bios_path=" << state.bios_path << '\n'
+             << "biosnds7_path=" << state.bios7_path << '\n'
+             << "biosnds9_path=" << state.bios9_path << '\n'
              << "player_name=" << state.player_name << '\n';
         for (const BindingOption& option : kBindingOptions)
             file << option.id << "=" << state.action_bindings.at(option.id) << '\n';
@@ -1630,6 +1639,7 @@ struct NdsDump {
     size_t size;
     const char* sha1;
 };
+void show_launch_error(const char* message);
 
 constexpr std::array<NdsDump, 3> kNdsDumps{{
     {"biosnds9.rom", 4096, "bfaac75f101c135e32e2aaf541de6b1be4c8c62d"},
@@ -1646,8 +1656,8 @@ std::filesystem::path bios_dir_from_setting(const char* setting) {
 }
 
 // 0 = dump missing, 1 = verified, 2 = present but wrong size/hash.
-int check_dump(const std::filesystem::path& dir, const NdsDump& dump) {
-    std::ifstream file(dir / dump.file, std::ios::binary | std::ios::ate);
+int check_dump_file(const std::filesystem::path& path, const NdsDump& dump) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open()) return 0;
     const std::streamoff size = file.tellg();
     if (size != static_cast<std::streamoff>(dump.size)) return 2;
@@ -1658,6 +1668,63 @@ int check_dump(const std::filesystem::path& dir, const NdsDump& dump) {
         return 2;
     }
     return gba::sha1(data.data(), data.size()).hex() == dump.sha1 ? 1 : 2;
+}
+
+int check_dump(const std::filesystem::path& dir, const NdsDump& dump) {
+    return check_dump_file(dir / dump.file, dump);
+}
+
+bool firmware_image_valid(const std::filesystem::path& path) {
+    std::error_code error;
+    const auto size = std::filesystem::file_size(path, error);
+    return !error && (size == 0x20000 || size == 0x40000);
+}
+
+int read_firmware(void*, const char* path, uint8_t** bytes, size_t* size,
+                  char* error, size_t error_size) {
+    if (!firmware_image_valid(std::filesystem::u8path(path))) {
+        std::snprintf(error, error_size, "Choose an original 128 or 256 KiB Nintendo DS firmware dump.");
+        return 0;
+    }
+    std::ifstream input(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
+    const auto length = input.tellg();
+    if (length != 0x20000 && length != 0x40000) return 0;
+    *size = static_cast<size_t>(length);
+    *bytes = static_cast<uint8_t*>(std::malloc(*size));
+    if (!*bytes) return 0;
+    input.seekg(0);
+    if (input.read(reinterpret_cast<char*>(*bytes), static_cast<std::streamsize>(*size))) return 1;
+    std::free(*bytes); *bytes = nullptr; *size = 0;
+    std::snprintf(error, error_size, "Could not read the selected firmware dump.");
+    return 0;
+}
+
+bool select_firmware_bios(const std::filesystem::path& firmware,
+                          std::string& remembered, const NdsDump& dump) {
+    const auto nearby = firmware.parent_path() / dump.file;
+    if (check_dump_file(nearby, dump) == 1) {
+        const auto utf8 = nearby.u8string();
+        remembered.assign(utf8.begin(), utf8.end());
+        return true;
+    }
+    if (check_dump_file(std::filesystem::u8path(remembered), dump) == 1) return true;
+    // Unattended callers supply all original paths; never open a native
+    // picker on the owner's desktop from a hidden validation/training run.
+    if (const char* hidden = std::getenv("LNG_TEST_HIDDEN"); hidden && !std::strcmp(hidden, "1")) {
+        std::fprintf(stderr, "Missing original firmware boot input: %s\n", dump.file);
+        return false;
+    }
+    const char* patterns[] = {"*.rom", "*.bin"};
+    char selected[2048]{};
+    const std::string label = std::string("Select original Nintendo DS ") +
+        (dump.size == 16384 ? "ARM7 BIOS" : "ARM9 BIOS");
+    if (!launcher_pick_file(label.c_str(), patterns, 2, "Nintendo DS BIOS", selected, sizeof(selected))) return false;
+    if (check_dump_file(std::filesystem::u8path(selected), dump) != 1) {
+        show_launch_error("The selected file is not a supported original Nintendo DS BIOS.");
+        return false;
+    }
+    remembered = selected;
+    return true;
 }
 
 // 0 = rom missing, 1 = verified, 2 = present but wrong hash.
@@ -1989,8 +2056,9 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         return false;
     }
 
-    const int rom_status = check_rom(std::filesystem::path(rom),
-                                     expected_sha1);
+    const int rom_status = NDS_TITLE_FIRMWARE
+        ? (firmware_image_valid(std::filesystem::u8path(rom)) ? 1 : 2)
+        : check_rom(std::filesystem::u8path(rom), expected_sha1);
     if (rom_status == 0) {
         show_launch_error(
             "The selected ROM could not be found or opened.\n\n"
@@ -1999,6 +2067,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     }
     if (rom_status == 2) {
         show_launch_error(
+            NDS_TITLE_FIRMWARE ? "Choose an original 128 or 256 KiB Nintendo DS firmware dump." :
             "The selected cartridge does not match a supported original edition.");
         return false;
     }
@@ -2058,8 +2127,10 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         }
     }
 
-    const std::filesystem::path firmware_state = firmware_state_path(
-        mods.settings_path, no_dumps_mode);
+    if (NDS_TITLE_FIRMWARE) no_dumps_mode = false;
+    const std::filesystem::path firmware_state = NDS_TITLE_FIRMWARE && NDS_TITLE_FIRMWARE_STATE[0]
+        ? data_dir / NDS_TITLE_FIRMWARE_STATE
+        : firmware_state_path(mods.settings_path, no_dumps_mode);
     const std::filesystem::path diagnostics_dir =
         diagnostics_dir_path(game_dir);
     // Some existing titles placed battery saves beside their old launcher.
@@ -2086,7 +2157,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
 
     std::wstring command =
         quote(runner.wstring()) + L" " + quote(bios.wstring()) +
-        L" --interactive --rom " + quote(rom_wide) +
+        (NDS_TITLE_FIRMWARE ? L" --interactive --firmware-path " : L" --interactive --rom ") + quote(rom_wide) +
         L" --config " + quote(config.wstring()) +
         L" --screen-layout " + widen(runner_screen_layout_arg(display_layout)) +
         L" --fullscreen " + widen(runner_fullscreen_arg(fullscreen)) +
@@ -2127,7 +2198,12 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         // presents two white windows to a player. Direct cartridge boot uses
         // the same mutable firmware image (identity, WFC settings, updates)
         // while entering the title deterministically.
-        L" --startup-mode automatic --boot direct";
+        (NDS_TITLE_FIRMWARE ? L" --startup-mode automatic --boot firmware" :
+                             L" --startup-mode automatic --boot direct");
+    if (NDS_TITLE_FIRMWARE) {
+        append_arg(command, L"--bios7-path", widen(mods.bios7_path.c_str()));
+        append_arg(command, L"--bios9-path", widen(mods.bios9_path.c_str()));
+    }
 
     append_arg(command, L"--network", widen(profile.network));
     if(!review_port.empty())append_arg(command,L"--port",widen(review_port.c_str()));
@@ -2153,7 +2229,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     // dump keeps its console's real nickname, a generated image keeps
     // "ndsrecomp"). Re-validated here so a hand-edited mods.ini can never
     // hand the runner a name it will refuse to start on.
-    if (valid_player_name(mods.player_name))
+    if (!NDS_TITLE_FIRMWARE && valid_player_name(mods.player_name))
         append_arg(command, L"--player-name",
                    widen(mods.player_name.c_str()));
     if (no_dumps_mode)
@@ -2204,7 +2280,11 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
 
     args.push_back("--interactive");
 
-    append_arg(args, "--rom", rom);
+    append_arg(args, NDS_TITLE_FIRMWARE ? "--firmware-path" : "--rom", rom);
+    if (NDS_TITLE_FIRMWARE) {
+        append_arg(args, "--bios7-path", mods.bios7_path);
+        append_arg(args, "--bios9-path", mods.bios9_path);
+    }
     append_arg(args, "--config", config.string());
     append_arg(args, "--screen-layout",
                runner_screen_layout_arg(display_layout));
@@ -2241,7 +2321,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     append_arg(args, "--mph-pad-aim-sensitivity",
                std::to_string(mods.pad_aim_sensitivity));
     append_arg(args, "--startup-mode", "automatic");
-    append_arg(args, "--boot", "direct");
+    append_arg(args, "--boot", NDS_TITLE_FIRMWARE ? "firmware" : "direct");
     append_arg(args, "--network", profile.network);
     if(!review_port.empty())append_arg(args,"--port",review_port);
     append_arg(args, "--wfc", profile.wfc);
@@ -2255,7 +2335,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
                mods.settings_path.string());
     append_savestate_dir_arg(args, data_dir);
 
-    if (valid_player_name(mods.player_name))
+    if (!NDS_TITLE_FIRMWARE && valid_player_name(mods.player_name))
         append_arg(args, "--player-name", mods.player_name);
 
     if (no_dumps_mode) {
@@ -2417,6 +2497,13 @@ int main(int argc, char** argv) {
     }
     mod_state.default_bios_dir = data_dir / "bios";
     load_mod_state(mod_state);
+    if (NDS_TITLE_FIRMWARE && NDS_TITLE_LEGACY_INPUTS[0] &&
+        !std::filesystem::exists(mod_state.settings_path)) {
+        std::ifstream prior(data_dir / NDS_TITLE_LEGACY_INPUTS);
+        std::getline(prior, mod_state.rom_path);
+        std::getline(prior, mod_state.bios7_path);
+        std::getline(prior, mod_state.bios9_path);
+    }
     if (!NDS_TITLE_WIDESCREEN) mod_state.adaptive_widescreen = false;
     if (!NDS_TITLE_PRIME_CONTROLS) mod_state.prime_controls = false;
     if (!NDS_TITLE_HD_RENDERING) mod_state.hd_rendering = false;
@@ -2477,6 +2564,19 @@ int main(int argc, char** argv) {
     game.bios_verify = nds_bios_verify;
     game.persist_setup = nds_persist_setup;
     game.persist_setup_ctx = &mod_state;
+    if (NDS_TITLE_FIRMWARE) {
+        static const char* firmware_patterns[] = {"*.bin", "*.rom"};
+        game.rom_noun = "firmware";
+        game.rom_filter_desc = "Nintendo DS firmware";
+        game.rom_patterns = firmware_patterns;
+        game.num_rom_patterns = std::size(firmware_patterns);
+        game.rom_read = read_firmware;
+        game.rom_read_free = +[](void*, uint8_t* bytes) { std::free(bytes); };
+        game.known_sha1_hex = nullptr;
+        game.num_known_sha1 = 0;
+        game.has_bios = 0;
+        game.bios_verify = nullptr;
+    }
 
     // beads-lqa.3: prefer the remembered pick, fall back to the bundled dump
     // next to the exe. A remembered path whose file is gone falls back too,
@@ -2543,6 +2643,13 @@ int main(int argc, char** argv) {
         }
     }
     if (result == 1) return 0;
+    if (NDS_TITLE_FIRMWARE) {
+        // The firmware is the primary title input, never an inserted cart.
+        // BIOS choices are remembered independently, including separate folders.
+        if (!select_firmware_bios(std::filesystem::u8path(selected_rom), mod_state.bios7_path, kNdsDumps[1]) ||
+            !select_firmware_bios(std::filesystem::u8path(selected_rom), mod_state.bios9_path, kNdsDumps[0])) return 3;
+        if (!save_mod_state(mod_state)) return 3;
+    }
     return launch_runner(exe, selected_rom, settings.display_layout,
                          settings.fullscreen,
                          mod_state.adaptive_widescreen,

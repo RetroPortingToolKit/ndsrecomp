@@ -106,11 +106,28 @@ def train(engine: Path, args):
     stage = application.stage(engine, stage_args)
     _, data = title.load(args.title)
     rom = training_rom(root, args.rom.resolve(), data['game'])
+    firmware = data['game'].get('kind') == 'firmware'
+    bios_settings = ''
+    if firmware:
+        if not args.bios_dir:
+            raise ValueError('Firmware Play training requires the original BIOS pair via --bios-dir')
+        # Runtime inputs are isolated alongside the firmware; never compiled
+        # into the executable or copied into a player/release stage.
+        for name, size, digest in (
+            ('biosnds7.rom', 16384, '24f67bdea115a2c847c8813a262502ee1607b7df'),
+            ('biosnds9.rom', 4096, 'bfaac75f101c135e32e2aaf541de6b1be4c8c62d')):
+            source = args.bios_dir / name
+            binary = source.read_bytes()
+            if len(binary) != size or hashlib.sha1(binary).hexdigest() != digest:
+                raise ValueError('Firmware Play training requires the supported original BIOS pair')
+            target = rom.parent / name
+            target.write_bytes(binary)
+            bios_settings += f'\n{name.split(".")[0]}_path={target.as_posix()}'
     appdata = root / 'appdata'
     settings = appdata / data['launcher']['profile'] / 'mods.ini'
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text('settings_version=13\nrom_path=' + str(rom).replace('\\', '/') +
-                        '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
+                        bios_settings + '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
     env = {key: value for key, value in os.environ.items() if not key.startswith(('NDS_', 'LNG_'))}
     env.update(APPDATA=str(appdata), LNG_SCRIPT='wait-ready;play', LNG_TEST_HIDDEN='1',
                NDS_FRONTEND_HIDDEN='1', NDS_FRONTEND_AUDIO_MUTE='1',
@@ -132,7 +149,7 @@ def train(engine: Path, args):
     files = profiles(build)
     if not files:
         raise ValueError('PGO training produced no profiles; refusing an untrained optimized build')
-    receipt = {'frontend_iterations': 900, 'route': 'normal cartridge boot',
+    receipt = {'frontend_iterations': 900, 'route': 'normal firmware boot' if firmware else 'normal cartridge boot',
                'scope': 'compiler training only; frontend iterations do not prove guest video progress',
                'launcher_exit': completed.returncode,
                'runner_exit': code, 'runner_log': match[2], 'profile_files': len(files),
