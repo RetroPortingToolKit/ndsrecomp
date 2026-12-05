@@ -1804,7 +1804,7 @@ int main(int argc, char** argv) {
     if (!ok) { std::fprintf(stderr, "refusing to start: dump verification failed\n"); return 1; }
     // The selected original is the mod target; the mutable console profile
     // is runtime state and must not change that identity.
-    const auto firmware_original = frontend_options.boot_mode == NdsBootMode::Firmware
+    const auto firmware_original = rom.empty() && !frontend_options.generated_firmware
         ? fw : std::vector<uint8_t>{};
     if (!cli_firmware_state_path.empty()) {
         std::string state_error;
