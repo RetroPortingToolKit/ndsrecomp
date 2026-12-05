@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import argparse
+import re
 import importlib.util
 import shutil
 import subprocess
@@ -34,6 +35,31 @@ def default_source(repo):
     if current and current!=branch:raise ValueError(f'Release checkout must use {branch}: {repo.name}')
     subprocess.run(['git','-C',str(repo),'fetch','origin',branch],check=True)
     subprocess.run(['git','-C',str(repo),'merge-base','--is-ancestor','HEAD','FETCH_HEAD'],check=True)
+
+
+# Paths a packaging-tools commit may change relative to the commit that built
+# the artifacts. Nothing here is compiled, shipped or read by the build.
+PACKAGING_ONLY = re.compile(r'(tools/nds_tools/|tools/notices/|docs/).*|tools/test_[^/]*\.py')
+
+
+def packaging_engine(engine, built):
+    """The tools commit when it differs from the built engine only in packaging tools.
+
+    Returns None when the checkout is the built commit. Otherwise the built
+    commit must be an ancestor of the checkout and every changed path must be
+    packaging-only, so the payload staged from the checkout is the built one.
+    """
+    head=subprocess.check_output(['git','-C',str(engine),'rev-parse','HEAD'],text=True).strip()
+    if head==built:return None
+    ancestor=subprocess.run(['git','-C',str(engine),'merge-base','--is-ancestor',built,head],capture_output=True,text=True)
+    if ancestor.returncode:
+        raise ValueError(f'Release artifact source changed: engine {built} is not an ancestor of the packaging tools {head}')
+    changed=subprocess.check_output(['git','-C',str(engine),'diff','--name-only',built,head],text=True).split()
+    outside=sorted(path for path in changed if not PACKAGING_ONLY.fullmatch(path))
+    if outside:
+        raise ValueError('Release artifact source changed: packaging tools differ from the built engine outside '
+                         'tools/nds_tools/, tools/notices/, tools/test_*.py and docs/: '+', '.join(outside))
+    return head
 
 
 def live_provider(engine, build, stage, compiler):
@@ -116,7 +142,7 @@ def prebuilt_shards(engine, build, destination, compiler, args, data):
     return len(hashes)
 
 
-def stage(engine, args):
+def stage(engine, args, packaging=None):
     manifest,data=title.load(args.title);build=args.build_dir.resolve()
     destination=(args.stage_dir or build/'player').resolve()
     if destination.drive.upper()=='C:':raise ValueError('Choose a non-system staging drive')
@@ -137,13 +163,18 @@ def stage(engine, args):
          'overlay_toolchain/python/LICENSE.txt'),
         (build/'downloads'/TOOLS[1][0],TOOLS[1][2],'overlay_toolchain',
          'overlay_toolchain/tcc/COPYING'),
-    ])
-    (destination/'SOURCE.txt').write_text(
-        'Built from source with the shared ndsrecomp build.\n'
-        'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
-        'Engine commit: '+identity['engine']+'\nTitle commit: '+identity['title']+'\n'
-        'Select your original cartridge in the launcher. No BIOS dump is required.\n',encoding='utf-8')
+    ],{'engine':identity['engine'],'packaging_engine':packaging} if packaging else None)
+    (destination/'SOURCE.txt').write_text(source_text(identity,packaging),encoding='utf-8')
     return destination
+
+
+def source_text(identity, packaging=None):
+    return ('Built from source with the shared ndsrecomp build.\n'
+            'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
+            'Engine commit: '+identity['engine']+'\n'+
+            ('Packaging engine commit: '+packaging+'\n' if packaging else '')+
+            'Title commit: '+identity['title']+'\n'
+            'Select your original cartridge in the launcher. No BIOS dump is required.\n')
 
 
 def package(engine,args):
@@ -166,12 +197,13 @@ def package(engine,args):
     if identity['profile']!='release':raise ValueError('Quick artifacts cannot be packaged as a release')
     if not identity.get('ipo') or identity.get('pgo')!='USE':
         raise ValueError('Release artifacts require IPO and trained PGO from the shared build')
-    for repo,key in [(engine,'engine'),(manifest.parent,'title')]:
-        head=subprocess.check_output(['git','-C',str(repo),'rev-parse','HEAD'],text=True).strip()
-        if identity[key]!=head:raise ValueError(f'Release artifact source changed: {key}')
+    # The engine checkout is the built commit, or newer packaging-only tools.
+    packaging=packaging_engine(engine,identity['engine'])
+    head=subprocess.check_output(['git','-C',str(manifest.parent),'rev-parse','HEAD'],text=True).strip()
+    if identity['title']!=head:raise ValueError('Release artifact source changed: title')
     pinned=subprocess.check_output(['git','-C',str(manifest.parent),'ls-tree','HEAD','ndsrecomp'],text=True).split()
     if len(pinned)<3 or pinned[2]!=identity['engine']:raise ValueError('Title must pin the built engine source commit')
-    destination=stage(engine,args)
+    destination=stage(engine,args,packaging)
     notices.validate(destination)
     # The existing archive validator checks names/private payload and DLL closure.
     return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe',embedded_python=True)

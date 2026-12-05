@@ -5,11 +5,14 @@ import json
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tempfile
+import types
 import unittest
+from unittest import mock
 import zipfile
 
-from nds_tools import notices, python_notices, static_notices
+from nds_tools import application, notices, python_notices, static_notices
 
 ROOT = Path(__file__).resolve().parent/'notices'
 
@@ -211,6 +214,27 @@ class PythonCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'distribution licence differs'):
             self.plan()
 
+    def test_unicode_data_needs_its_notice(self):
+        catalog = python_notices.load_catalog(ROOT/'python')
+        self.catalog['families']['unicode-ucd'] = catalog['families']['unicode-ucd']
+        data = b'MZ based on the UnicodeData.txt file version\n15.1.0'
+        (self.payload/'unicodedata.pyd').write_bytes(data)
+        self.entry['modules']['unicodedata.pyd'] = {'sha256': sha(data), 'components': ['cpython', 'msvc'],
+                                                    'evidence': []}
+        with self.assertRaisesRegex(ValueError, 'unicodedata.pyd: contains unicode-ucd code that maps to no notice'):
+            self.plan()
+        text = 'unicode-license-v3-20261205.txt'
+        self.catalog['texts'][text] = catalog['texts'][text]
+        shutil.copyfile(ROOT/'python'/text, self.catalog_root/text)
+        self.catalog['components']['unicode-ucd-15.1.0'] = catalog['components']['unicode-ucd-15.1.0']
+        self.entry['modules']['unicodedata.pyd']['components'].append('unicode-ucd-15.1.0')
+        self.assertEqual(['bundle', text], self.plan()['unicodedata.pyd'][1])
+        entry = python_notices.distribution(
+            catalog, '7b7923ff0183a8b8fca90f6047184b419b108cb437f75fc1c002f9d2f8bcec16')
+        for module in ('unicodedata.pyd', 'python313.dll'):
+            self.assertIn('unicode-ucd-15.1.0', entry['modules'][module]['components'])
+        self.assertTrue((ROOT/'python'/text).read_bytes().startswith(b'UNICODE LICENSE V3\n'))
+
     def test_committed_catalog_is_consistent(self):
         catalog = python_notices.load_catalog(ROOT/'python')
         for name, meta in catalog['texts'].items():
@@ -326,6 +350,18 @@ class CollectTests(unittest.TestCase):
         self.assertNotIn('overlay_toolchain/nds_recompile.exe', receipt['static_code'])
         self.assertIn('licenses/windows/gcc-libs/COPYING.RUNTIME',
                       receipt['files']['overlay_toolchain/nds_recompile.exe']['notices'])
+        self.assertNotIn('packaging_engine', receipt)
+        notices.validate(self.stage)
+
+    def test_packaging_engine_is_recorded_only_when_given(self):
+        plain = (self.collect(), (self.stage/'licenses/SOURCES.json').read_bytes())
+        recorded = {'engine': 'e'*40, 'packaging_engine': 'p'*40}
+        receipt = notices.collect(self.engine, self.build, self.stage, self.compiler, self.engine/'game.toml',
+                                  {}, [], recorded)
+        self.assertEqual(recorded, {key: receipt[key] for key in recorded})
+        self.assertEqual(plain[1], notices.collect(self.engine, self.build, self.stage, self.compiler,
+                                                   self.engine/'game.toml', {}, []) and
+                         (self.stage/'licenses/SOURCES.json').read_bytes())
         notices.validate(self.stage)
 
     def test_unattributed_static_library_refuses(self):
@@ -359,6 +395,109 @@ class CollectTests(unittest.TestCase):
         (self.stage/'licenses/third-party/static/tinyfd-notice.txt').unlink()
         with self.assertRaisesRegex(ValueError, 'Missing or changed licence text'):
             notices.validate(self.stage)
+
+
+def git(repo, *args):
+    return subprocess.check_output(['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@invalid',
+                                    '-c', 'commit.gpgsign=false', *args], text=True).strip()
+
+
+class PackagingEngineTests(unittest.TestCase):
+    """Newer packaging-only tools may package artifacts built at an older engine commit."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.engine = Path(self.temp.name)/'engine'
+        self.engine.mkdir()
+        git(self.engine, 'init', '-q', '-b', 'main')
+        self.commit({'runner/src/main.cpp': 'int main;', 'tools/nds_tools/application.py': 'a',
+                     'tools/compile_live_shards.py': 'provider', 'docs/SHARED_APPLICATION.md': 'doc'})
+        self.built = git(self.engine, 'rev-parse', 'HEAD')
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def commit(self, files):
+        for name, text in files.items():
+            path = self.engine/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(self.engine, 'add', '-A')
+        git(self.engine, 'commit', '-q', '-m', 'change')
+        return git(self.engine, 'rev-parse', 'HEAD')
+
+    def test_built_commit_needs_no_record(self):
+        self.assertIsNone(application.packaging_engine(self.engine, self.built))
+
+    def test_packaging_only_descendant_is_accepted(self):
+        head = self.commit({'tools/nds_tools/application.py': 'b', 'tools/notices/static/SOURCES.json': '{}',
+                            'tools/test_release_notices.py': 't', 'docs/SHARED_APPLICATION.md': 'doc 2'})
+        self.assertEqual(head, application.packaging_engine(self.engine, self.built))
+
+    def test_shipped_or_built_path_refuses_and_is_named(self):
+        self.commit({'tools/nds_tools/application.py': 'b', 'tools/compile_live_shards.py': 'provider 2'})
+        with self.assertRaisesRegex(ValueError, r'outside .*: tools/compile_live_shards\.py$'):
+            application.packaging_engine(self.engine, self.built)
+
+    def test_nested_test_path_is_not_packaging_only(self):
+        self.commit({'tools/title-build/test_x.py': 'x'})
+        with self.assertRaisesRegex(ValueError, 'tools/title-build/test_x.py'):
+            application.packaging_engine(self.engine, self.built)
+
+    def test_non_ancestor_refuses(self):
+        git(self.engine, 'checkout', '-q', '-b', 'side', self.built)
+        other = self.commit({'docs/SHARED_APPLICATION.md': 'other'})
+        git(self.engine, 'checkout', '-q', 'main')
+        self.commit({'docs/SHARED_APPLICATION.md': 'main'})
+        with self.assertRaisesRegex(ValueError, 'is not an ancestor of the packaging tools'):
+            application.packaging_engine(self.engine, other)
+
+    def test_equal_commits_keep_source_text(self):
+        identity = {'engine': 'e'*40, 'title': 't'*40}
+        self.assertEqual('Built from source with the shared ndsrecomp build.\n'
+                         'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
+                         'Engine commit: '+'e'*40+'\nTitle commit: '+'t'*40+'\n'
+                         'Select your original cartridge in the launcher. No BIOS dump is required.\n',
+                         application.source_text(identity))
+        self.assertIn('Engine commit: '+'e'*40+'\nPackaging engine commit: '+'p'*40+'\n',
+                      application.source_text(identity, 'p'*40))
+
+    def package(self, pin):
+        """application.package up to staging, with a title pinning `pin`."""
+        title = Path(self.temp.name)/'title'
+        title.mkdir()
+        git(title, 'init', '-q', '-b', 'main')
+        (title/'game.toml').write_text('')
+        git(title, 'add', 'game.toml')
+        git(title, 'update-index', '--add', '--cacheinfo', f'160000,{pin},ndsrecomp')
+        git(title, 'commit', '-q', '-m', 'pin')
+        build = Path(self.temp.name)/'build'
+        (build/'runner').mkdir(parents=True)
+        (build/'runner/CMakeCache.txt').write_text('\n'.join((
+            'NDS_DIAGNOSTIC_RINGS:INTERNAL=OFF', 'NDS_LEAN_DIAGNOSTICS:BOOL=ON', 'NDS_CORE_IPO:BOOL=ON',
+            'NDS_PGO_MODE:STRING=USE', 'NDS_PGO_REQUIRE_PROFILE:BOOL=ON', 'NDS_REVIEW_INTERFACE:INTERNAL=OFF',
+            'NDS_RETAIL_BIOS_BANKS:BOOL=OFF', 'CMAKE_BUILD_TYPE:STRING=Release')))
+        (build/'build-identity.json').write_text(json.dumps({
+            'profile': 'release', 'ipo': True, 'pgo': 'USE', 'engine': self.built,
+            'title': git(title, 'rev-parse', 'HEAD')}))
+        args = types.SimpleNamespace(profile='release', title=title/'game.toml', build_dir=build)
+        staged = []
+        with mock.patch.object(application, 'default_source'), \
+                mock.patch.object(application.title, 'load', return_value=(title/'game.toml', {})), \
+                mock.patch.object(application, 'stage', side_effect=lambda e, a, p=None: staged.append(p) or
+                                  (_ for _ in ()).throw(StopIteration)):
+            with self.assertRaises(StopIteration):
+                application.package(self.engine, args)
+        return staged[0]
+
+    def test_package_records_packaging_tools_commit(self):
+        head = self.commit({'tools/nds_tools/notices.py': 'n'})
+        self.assertEqual(head, self.package(self.built))
+
+    def test_package_still_requires_the_title_pin(self):
+        newer = self.commit({'tools/nds_tools/notices.py': 'n'})
+        with self.assertRaisesRegex(ValueError, 'Title must pin the built engine source commit'):
+            self.package(newer)
 
 
 if __name__ == '__main__':
