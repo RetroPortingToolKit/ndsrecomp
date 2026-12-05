@@ -8,7 +8,7 @@ import re
 import subprocess
 import tomllib
 
-from .cartridge import executable_images, extract_overlay, write_seed_config, write_text_if_changed
+from .cartridge import executable_images, extract_overlay, write_overlay_config, write_seed_config, write_text_if_changed
 
 
 def load(path):
@@ -145,10 +145,12 @@ def prepare(manifest, rom_path, build, profile):
     build = Path(build).resolve(); inputs = build / 'inputs'; inputs.mkdir(parents=True, exist_ok=True)
     pool, addresses = executable_images(rom)
     overlays = inputs / 'overlays'; overlays.mkdir(exist_ok=True)
+    overlay_records = {}
     for number, overlay in sorted(rom.loadArm9Overlays().items()):
-        binary, _ = extract_overlay(number, overlay, overlays)
+        binary, record = extract_overlay(number, overlay, overlays)
         pool[f'overlay:{number}'] = binary
         addresses[f'overlay:{number}'] = int(overlay.ramAddress)
+        overlay_records[f'overlay:{number}'] = record
     _, banks = bank_plan(manifest, build, profile)
     changed = False
     for bank in banks:
@@ -210,7 +212,18 @@ def prepare(manifest, rom_path, build, profile):
             coverage = [e for e in coverage if base <= int(str(e['addr']), 0) < base + len(binary)]
             coverage = list({(int(str(e['addr']),0), e['mode']): e for e in coverage}.values())
             entry = bank.get('entry_pc', int(rom.arm9EntryAddress if cpu == 'arm9' else rom.arm7EntryAddress))
-            if bank['role'] in {'alias', 'overlay'}:
+            if bank['role'] == 'overlay':
+                if cpu != 'arm9' or bank.get('image') not in overlay_records:
+                    raise ValueError(f'{name} must name an original ARM9 overlay')
+                record = overlay_records[bank['image']]
+                config = inputs / f'{name}.toml'
+                changed |= write_overlay_config(config, title=data['game']['name'], program_id=name,
+                    overlay_id=record['id'], load_address=base, binary=binary,
+                    bss_size=record['bss_size'], static_init_start=int(record['static_init_start'],0),
+                    static_init_end=int(record['static_init_end'],0), coverage_entries=coverage)
+                bank['config_path'] = str(config)
+                continue
+            if bank['role'] == 'alias':
                 if not coverage: raise ValueError(f'Alias {name} has no observed roots')
                 entry = min(int(str(e['addr']), 0) for e in coverage)
             config = inputs / f'{name}.toml'

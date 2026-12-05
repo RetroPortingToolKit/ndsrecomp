@@ -93,7 +93,7 @@ def write_overlay_config(
     static_init_end: int,
     coverage_entries: list[dict[str, object]] = (),
     generated_by: str = "ndsrecomp preparation",
-) -> None:
+) -> bool:
     """Emit a recompiler seed config for one ARM9 overlay unit.
 
     An overlay has no ROM-header entry point: the guest's own loader copies
@@ -138,7 +138,7 @@ def write_overlay_config(
                 "",
             ]
         )
-    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+    return write_text_if_changed(path, "\n".join(lines))
 
 
 def arm_images(rom):
