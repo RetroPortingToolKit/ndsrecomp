@@ -1070,6 +1070,11 @@ void dma_reg_write(int cpu, uint32_t addr, uint32_t value, uint32_t width) {
 // the ARM7 firmware boot reads battery/backlight (power-man) and the RTC and
 // branches on them, so an all-zero stub silently diverges the entire boot.
 std::vector<uint8_t> g_fw;
+// Console flash and the live mod overlay have distinct ownership. Only guest
+// SPI writes and explicit replacement may change the bytes saved to disk.
+std::vector<uint8_t> g_fw_persisted;
+std::vector<uint8_t> g_fw_mod_values;
+std::vector<uint8_t> g_fw_mod_mask;
 std::string g_fw_save_path;
 bool g_fw_dirty = false;
 bool g_fw_persistence_detached = false;
@@ -1128,11 +1133,16 @@ uint8_t fw_write(uint8_t v) {
                 return 0;
             }
             if (!g_fw.empty()) {
-                uint8_t& target = g_fw[g_fw_addr & fw_mask()];
-                if (target != v) {
-                    target = v;
+                const uint32_t offset = g_fw_addr & fw_mask();
+                // A guest may write a whole settings page back after reading
+                // it through a mod. Do not promote those overlay bytes into
+                // the player's flash. Genuine guest changes still persist.
+                if ((!g_fw_mod_mask[offset] || v != g_fw_mod_values[offset]) &&
+                    g_fw_persisted[offset] != v) {
+                    g_fw_persisted[offset] = v;
                     g_fw_dirty = true;
                 }
+                g_fw[offset] = v;
             }
             ++g_fw_addr;
             ++g_fw_data_pos;
@@ -2148,6 +2158,9 @@ void nds_io_debug_history_reset() {
 
 void nds_io_load_firmware(const uint8_t* p, uint32_t n) {
     g_fw.assign(p, p + n);
+    g_fw_persisted = g_fw;
+    g_fw_mod_values.assign(n, 0);
+    g_fw_mod_mask.assign(n, 0);
     g_fw_dirty = false;
     g_fw_persistence_detached = false;
     g_fw_detached_warning_emitted = false;
@@ -2158,6 +2171,9 @@ bool nds_io_replace_firmware(const uint8_t* p, uint32_t n) {
     if (!p || g_fw.empty() || n != g_fw.size())
         return false;
     g_fw.assign(p, p + n);
+    g_fw_persisted = g_fw;
+    g_fw_mod_values.assign(n, 0);
+    g_fw_mod_mask.assign(n, 0);
     g_fw_dirty = true;
     nds_wifi_rebind_firmware(g_fw.data(), static_cast<uint32_t>(g_fw.size()));
     return nds_io_flush_firmware_save();
@@ -2165,8 +2181,11 @@ bool nds_io_replace_firmware(const uint8_t* p, uint32_t n) {
 
 void nds_io_reset_firmware(const uint8_t* p, uint32_t n) {
     if (g_fw.empty()) { nds_io_load_firmware(p,n); return; }
-    // Flash contents/dirty state and historical-session detachment survive a
-    // console reset, just as the inserted cartridge's native backup does.
+    // Guest flash changes/dirty state and historical-session detachment
+    // survive reset. Discard the previous live mod overlay before boot()
+    // activates the guarded plan again.
+    g_fw = g_fw_persisted;
+    std::fill(g_fw_mod_mask.begin(), g_fw_mod_mask.end(), 0);
     nds_wifi_load_firmware(g_fw.data(),static_cast<uint32_t>(g_fw.size()));
 }
 
@@ -2187,7 +2206,7 @@ bool nds_io_flush_firmware_save() {
     }
     std::string error;
     if (!nds_battery_save_write_atomic(
-            g_fw_save_path, g_fw.data(), g_fw.size(), &error)) {
+            g_fw_save_path, g_fw_persisted.data(), g_fw_persisted.size(), &error)) {
         std::fprintf(stderr, "[firmware] could not persist %s: %s\n",
                      g_fw_save_path.c_str(), error.c_str());
         return false;
@@ -2200,6 +2219,22 @@ bool nds_io_flush_firmware_save() {
 
 const uint8_t* nds_firmware_bytes() { return g_fw.empty() ? nullptr : g_fw.data(); }
 uint32_t       nds_firmware_size()  { return static_cast<uint32_t>(g_fw.size()); }
+
+bool nds_io_mod_firmware_read(uint32_t offset, uint8_t* out, uint32_t size) {
+    if(!out||offset>g_fw.size()||size>g_fw.size()-offset)return false;
+    std::memcpy(out,g_fw.data()+offset,size);return true;
+}
+bool nds_io_mod_firmware_write(uint32_t offset,const uint8_t* data,uint32_t size) {
+    if(!data||offset>g_fw.size()||size>g_fw.size()-offset)return false;
+    std::memcpy(g_fw.data()+offset,data,size);
+    for(uint32_t i=0;i<size;++i) {
+        g_fw_mod_values[offset+i]=data[i];
+        // Transactional rollback writes the pre-mod byte through this same
+        // API. Restoring the persisted byte removes its overlay ownership.
+        g_fw_mod_mask[offset+i]=data[i]!=g_fw_persisted[offset+i];
+    }
+    return true;
+}
 
 bool nds_io_mod_cartridge_read(uint32_t offset, uint8_t* out, uint32_t size) {
     if(!out||offset>g_card_rom.size()||size>g_card_rom.size()-offset)return false;

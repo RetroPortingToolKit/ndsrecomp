@@ -487,6 +487,12 @@ class PackagingEngineTests(unittest.TestCase):
         self.assertIn('Engine commit: '+'e'*40+'\nPackaging engine commit: '+'p'*40+'\n',
                       application.source_text(identity, 'p'*40))
 
+    def test_firmware_source_text(self):
+        text = application.source_text({'engine':'e'*40,'title':'t'*40},firmware=True)
+        self.assertIn('Select your original firmware in the launcher;',text)
+        self.assertIn('provide the original BIOS pair when asked.',text)
+        self.assertNotIn('No BIOS dump is required',text)
+
     def package(self, pin):
         """application.package up to staging, with a title pinning `pin`."""
         title = Path(self.temp.name)/'title'

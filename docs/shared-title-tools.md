@@ -6,6 +6,37 @@ CPU/bank names, executable-address policy, payload and license requirements.
 Set `NDSRECOMP_ROOT` for an explicit framework checkout; otherwise title tools
 use their pinned `ndsrecomp` submodule.
 
+Firmware-menu titles declare `game.kind = "firmware"` and `build.banks = []`.
+The same `tools/nds.py` build, launcher and package commands consume their
+manifest; `--rom` names the original firmware image. Optimized compiler
+training also takes `--bios-dir` for the supported original BIOS pair. Those
+files are copied into the isolated training input directory and used only at
+runtime, never generated into retail BIOS banks or staged in the package.
+The player selects a 128 or 256 KiB firmware dump; missing BIOS files get their
+own remembered pickers. The host firmware bootstrap loads the original menu
+programs; the normal native CPU providers and counted fallback execute them.
+This is distinct from cartridge direct boot with built-in FreeBIOS/generated
+firmware, which remains unchanged. Firmware input paths and an existing
+mutable firmware settings file may be declared as legacy data in the title.
+Firmware settings vary between consoles: the manifest's image hashes identify
+the reference input, not a player allowlist. Preparation and isolated training
+accept original supported-size firmware, bind caches to its actual hash, and
+the launcher/runtime bind mod plans to the selected original before loading a
+mutable console profile. Cartridge edition checks remain exact.
+
+Firmware mods change the live flash view only. Guest SPI writes and explicit
+flash replacement own the persistent console copy; a guest writing back a
+mod's own byte keeps the previous persistent byte. Reset restores that copy
+before guarded mods activate again. This also applies to cartridge firmware
+mods. Build identity uses the title's reference image identity; the actual
+console input hash stays in the private compiler-training receipt.
+
+The pinned recomp-ui queries features/options into owned fixed-size value
+structures (RecompLauncherCModFeature/Option/Choice); the launcher copies all
+catalog strings into those arrays. Its single UI thread does not retain
+rmod-owned pointers across a firmware catalog swap. Wrong-size or unreadable
+firmware selections are rejected before the remembered path is assigned.
+
 `cartridge.arm_images` decompresses ARM9 without shortening raw input.
 `extract_overlay` validates size and address overflow before writing its image
 and returns the common manifest row. Config writers accept title coverage and

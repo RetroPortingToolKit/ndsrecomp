@@ -147,7 +147,8 @@ def export_scenario_variant(capture_path: Path, out_dir: Path) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=19852)
-    parser.add_argument("--out", type=Path, default=ROOT / "bios" / "firmware_banks")
+    parser.add_argument("--out", type=Path, required=True,
+                        help="Title-owned directory for observed firmware bank metadata")
     parser.add_argument(
         "--capture-dir", type=Path,
         default=ROOT / "generated" / "firmware_capture",

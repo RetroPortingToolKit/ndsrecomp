@@ -18,7 +18,10 @@ bool nds_execution_model_select(const std::string& name, const std::string& sha1
                                 std::string& error) {
     if (name == "default") {
 #if defined(NDS_NATIVE_CPU) && defined(NDS_ARM9_DYNARMIC)
-        if (sha1 == NDS_NATIVE_ROM_SHA1 && nds_arm9_native_supported()) {
+        // The CPU provider handles original input code generically. Static
+        // title banks and image-specific services validate their own identity;
+        // a firmware title has no cartridge identity at all.
+        if (nds_arm9_native_supported()) {
             selected = NdsExecutionModel::Performance;
             return true;
         }

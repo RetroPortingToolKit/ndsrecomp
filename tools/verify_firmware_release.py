@@ -129,6 +129,8 @@ def main() -> int:
         "--skip-frame-scan", action="store_true",
         help="diagnostic only; a skipped-frame run is not a release proof",
     )
+    parser.add_argument("--bank-config-dir", type=Path,
+                        help="Optional title-owned historical firmware bank metadata")
     args = parser.parse_args()
 
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
@@ -157,7 +159,7 @@ def main() -> int:
               ROOT / "generated" / "release_verify" / stamp).resolve()
     output.mkdir(parents=True, exist_ok=False)
 
-    configs = sorted((ROOT / "bios" / "firmware_banks").glob("*.toml"))
+    configs = sorted(args.bank_config_dir.glob("*.toml")) if args.bank_config_dir else []
     dirty = git_output("status", "--porcelain=v1")
     evidence: dict[str, Any] = {
         "format": 1,

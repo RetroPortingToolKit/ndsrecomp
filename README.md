@@ -172,7 +172,7 @@ locally:
 ```
 
 The full runner additionally expects firmware RAM-bank captures matching the
-configs under `bios/firmware_banks/`. The current capture and regeneration
+configs now owned by NintendoDSMenuRecomp under `coverage/firmware-banks/`. The current capture and regeneration
 tools are `tools/capture_firmware_images.py` and
 `tools/export_firmware_bank_configs.py`, but this bootstrap workflow still
 assumes an active developer setup. Once every required bank exists under

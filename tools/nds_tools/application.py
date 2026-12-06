@@ -171,17 +171,20 @@ def stage(engine, args, packaging=None):
         (build/'downloads'/TOOLS[1][0],TOOLS[1][2],'overlay_toolchain',
          'overlay_toolchain/tcc/COPYING'),
     ],{'engine':identity['engine'],'packaging_engine':packaging} if packaging else None)
-    (destination/'SOURCE.txt').write_text(source_text(identity,packaging),encoding='utf-8')
+    (destination/'SOURCE.txt').write_text(source_text(identity,packaging,
+        firmware=data['game'].get('kind')=='firmware'),encoding='utf-8')
     return destination
 
 
-def source_text(identity, packaging=None):
+def source_text(identity, packaging=None, firmware=False):
     return ('Built from source with the shared ndsrecomp build.\n'
             'Source and pinned dependencies: https://github.com/RetroPortingToolKit/ndsrecomp\n'
             'Engine commit: '+identity['engine']+'\n'+
             ('Packaging engine commit: '+packaging+'\n' if packaging else '')+
-            'Title commit: '+identity['title']+'\n'
-            'Select your original cartridge in the launcher. No BIOS dump is required.\n')
+            'Title commit: '+identity['title']+'\n'+
+            ('Select your original firmware in the launcher; provide the original BIOS pair when asked.\n'
+             if firmware else
+             'Select your original cartridge in the launcher. No BIOS dump is required.\n'))
 
 
 def package(engine,args):

@@ -191,6 +191,7 @@ struct NdsFrontendOptions {
     // Optional exact cartridge identity from [game]. When present, every
     // title-owned setting in this config is rejected for any other ROM.
     std::string expected_rom_sha1;
+    std::string title_id;
     NdsScreenLayout screen_layout = NdsScreenLayout::Stacked;
     NdsPipCorner pip_corner = NdsPipCorner::BottomRight;
     NdsPipMainScreen pip_main_screen = NdsPipMainScreen::Top;

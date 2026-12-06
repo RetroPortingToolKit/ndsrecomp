@@ -34,8 +34,10 @@ def signature(engine: Path, args) -> str:
     digest.update(args.title.read_bytes())
     compiler = args.toolchain_bin / 'g++.exe'
     digest.update(subprocess.check_output([str(compiler), '--version']))
+    game = title.load(args.title)[1]['game']
+    original_sha1 = hashlib.file_digest(args.rom.open('rb'), 'sha1').hexdigest() if game.get('kind') == 'firmware' else game['sha1']
     digest.update(json.dumps({'profile': args.profile, 'ipo': args.ipo, 'lto_jobs':args.lto_jobs or args.jobs,
-                              'rom': title.load(args.title)[1]['game']['sha1'],
+                              'rom': original_sha1,
                               'sdk': str(args.sdk_root), 'ui': str(args.ui_root)}, sort_keys=True).encode())
     return digest.hexdigest()
 
@@ -88,7 +90,9 @@ def training_rom(root: Path, rom: Path, game: dict) -> Path:
     shutil.copyfile(rom, copy)
     with copy.open('rb') as image:
         digest = hashlib.file_digest(image, 'sha1').hexdigest()
-    if digest != game['sha1']:
+    firmware = game.get('kind') == 'firmware'
+    expected = hashlib.file_digest(rom.open('rb'), 'sha1').hexdigest() if firmware else game['sha1']
+    if digest != expected or (firmware and copy.stat().st_size not in {0x20000, 0x40000}):
         raise ValueError(f'Training cartridge copy does not match the title identity: {copy}')
     return copy
 
@@ -106,11 +110,28 @@ def train(engine: Path, args):
     stage = application.stage(engine, stage_args)
     _, data = title.load(args.title)
     rom = training_rom(root, args.rom.resolve(), data['game'])
+    firmware = data['game'].get('kind') == 'firmware'
+    bios_settings = ''
+    if firmware:
+        if not args.bios_dir:
+            raise ValueError('Firmware Play training requires the original BIOS pair via --bios-dir')
+        # Runtime inputs are isolated alongside the firmware; never compiled
+        # into the executable or copied into a player/release stage.
+        for name, size, digest in (
+            ('biosnds7.rom', 16384, '24f67bdea115a2c847c8813a262502ee1607b7df'),
+            ('biosnds9.rom', 4096, 'bfaac75f101c135e32e2aaf541de6b1be4c8c62d')):
+            source = args.bios_dir / name
+            binary = source.read_bytes()
+            if len(binary) != size or hashlib.sha1(binary).hexdigest() != digest:
+                raise ValueError('Firmware Play training requires the supported original BIOS pair')
+            target = rom.parent / name
+            target.write_bytes(binary)
+            bios_settings += f'\n{name.split(".")[0]}_path={target.as_posix()}'
     appdata = root / 'appdata'
     settings = appdata / data['launcher']['profile'] / 'mods.ini'
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text('settings_version=13\nrom_path=' + str(rom).replace('\\', '/') +
-                        '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
+                        bios_settings + '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
     env = {key: value for key, value in os.environ.items() if not key.startswith(('NDS_', 'LNG_'))}
     env.update(APPDATA=str(appdata), LNG_SCRIPT='wait-ready;play', LNG_TEST_HIDDEN='1',
                NDS_FRONTEND_HIDDEN='1', NDS_FRONTEND_AUDIO_MUTE='1',
@@ -132,7 +153,10 @@ def train(engine: Path, args):
     files = profiles(build)
     if not files:
         raise ValueError('PGO training produced no profiles; refusing an untrained optimized build')
-    receipt = {'frontend_iterations': 900, 'route': 'normal cartridge boot',
+    with rom.open('rb') as training_input:
+        input_sha1 = hashlib.file_digest(training_input, 'sha1').hexdigest()
+    receipt = {'frontend_iterations': 900, 'route': 'normal firmware boot' if firmware else 'normal cartridge boot',
+               'input_sha1': input_sha1,
                'scope': 'compiler training only; frontend iterations do not prove guest video progress',
                'launcher_exit': completed.returncode,
                'runner_exit': code, 'runner_log': match[2], 'profile_files': len(files),

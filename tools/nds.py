@@ -30,6 +30,7 @@ def build(args):
 
 def build_once(args):
     manifest, data = title.load(args.title)
+    firmware = data['game'].get('kind') == 'firmware'
     out = args.build_dir.resolve(); out.mkdir(parents=True, exist_ok=True)
     compiler = args.toolchain_bin or (Path(shutil.which('gcc.exe')).parent if shutil.which('gcc.exe') else None)
     if not compiler:
@@ -57,7 +58,7 @@ def build_once(args):
         if not stamp.exists() or max(recompiler.stat().st_mtime,source.stat().st_mtime,(ENGINE/'bios'/config).stat().st_mtime)>stamp.stat().st_mtime:
             run([recompiler,'--config',ENGINE/'bios'/config,'--bin',source,'--out',bios,'--bank',bank])
             stamp.write_text('generated\n')
-    if args.bios_dir:
+    if args.bios_dir and not firmware:
         for bank, config, image in [('arm9_bios','biosnds9.toml','biosnds9.rom'),('arm7_bios','biosnds7.toml','biosnds7.rom')]:
             run([recompiler,'--config',ENGINE/'bios'/config,'--bin',args.bios_dir/image,'--out',bios,'--bank',bank])
     runner=out/'runner'
@@ -73,6 +74,8 @@ def build_once(args):
                    f'-DNDS_AUDIT_MANIFEST_SHA256={audit_manifest}',
                    f'-DNDS_CORE_IPO={"ON" if ipo else "OFF"}', f'-DNDS_PGO_MODE={mode}',
                    f'-DNDS_CORE_IPO_JOBS={args.lto_jobs or args.jobs}', '-DNDS_PGO_REQUIRE_PROFILE=ON']
+    if data['game'].get('version'):
+        runtime_flags.append(f'-DNDS_TITLE_VERSION={data["game"]["version"]}')
     # CPU execution is the engine default. Only the deliberate LLE build opts
     # out; image-specific whole services are separate declared capabilities.
     native=args.profile!='lle'
@@ -100,8 +103,8 @@ def build_once(args):
                           '-DNDS_NATIVE_CONTROL=OFF','-DNDS_ARM9_OBSERVATION_SERVICE=OFF',
                           '-DNDS_OFFLINE_ARM7=OFF','-DNDS_WHOLE_ASSETS=OFF']
     run([cmake,'-S',ENGINE/'runner','-B',runner,*flags,f'-DNDS_GENERATED_DIR={bios}',
-         '-DNDS_BOOTSTRAP_FIRMWARE=ON',f'-DNDS_TITLE_BANK_DIR={banks/"recomp"}',
-         f'-DNDS_RETAIL_BIOS_BANKS={"ON" if args.bios_dir else "OFF"}',
+         '-DNDS_BOOTSTRAP_FIRMWARE=ON',f'-DNDS_TITLE_BANK_DIR={"" if firmware else banks/"recomp"}',
+         f'-DNDS_RETAIL_BIOS_BANKS={"ON" if args.bios_dir and not firmware else "OFF"}',
          f'-DNDS_TITLE_ROM_SHA1={data["game"]["sha1"]}','-DNDS_SDL_BACKEND=SDL3',*runtime_flags])
     run([cmake,'--build',runner,'--target','nds_runner','--parallel',str(args.jobs)])
     app=out/'app'; boxart=data.get('launcher',{}).get('boxart')
@@ -121,10 +124,10 @@ def main():
     p.add_argument('--title',type=Path,required=True)
     p.add_argument('--build-dir',type=Path,required=True)
     p.add_argument('--profile',choices=['quick','review','release','lle','qa-stop-on-miss'],default='quick')
-    p.add_argument('--rom',type=Path)
+    p.add_argument('--rom',type=Path,help='Original cartridge or firmware image declared by the title')
     p.add_argument('--toolchain-bin',type=Path)
     p.add_argument('--ui-root',type=Path)
-    p.add_argument('--bios-dir',type=Path)
+    p.add_argument('--bios-dir',type=Path,help='BIOS inputs; firmware titles use them only at runtime during Play training')
     p.add_argument('--sdk-root',type=Path,help='Explicit development override for the pinned native CPU SDK')
     p.add_argument('--pgo',choices=['auto','off','generate','use'],default='auto',
                    help='Optimized profiles train through normal Play and use matching compiler profiles')
@@ -142,12 +145,13 @@ def main():
     p.add_argument('command',choices=['plan','prepare','bank','header','build','stage','package'])
     args=p.parse_args()
     if args.build_dir.resolve().drive.upper()=='C:': p.error('Choose a non-system build drive')
-    if args.command in {'plan','prepare','build','package'} and not args.rom: p.error('An original cartridge is required')
+    if args.command in {'plan','prepare','build','package'} and not args.rom: p.error('An original title image is required')
     if args.jobs<1: p.error('--jobs must be positive')
     if args.lto_jobs is not None and args.lto_jobs<1:p.error('--lto-jobs must be positive')
     if args.command in {'stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
     if args.command=='package' and (args.profile!='release' or not args.archive):p.error('Packaging needs --profile release and --archive')
-    if args.command=='package' and (args.ui_root or args.sdk_root or args.bios_dir):
+    firmware = title.load(args.title)[1]['game'].get('kind') == 'firmware'
+    if args.command=='package' and (args.ui_root or args.sdk_root or (args.bios_dir and not firmware)):
         p.error('Release packaging uses pinned dependencies and FreeBIOS; development overrides and BIOS dumps are not allowed')
     if args.command=='package' and (args.pgo not in {'auto','use'} or args.ipo=='off'):
         p.error('Release packaging requires IPO and trained PGO')
