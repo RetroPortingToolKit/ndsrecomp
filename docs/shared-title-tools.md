@@ -24,6 +24,19 @@ accept original supported-size firmware, bind caches to its actual hash, and
 the launcher/runtime bind mod plans to the selected original before loading a
 mutable console profile. Cartridge edition checks remain exact.
 
+Firmware mods change the live flash view only. Guest SPI writes and explicit
+flash replacement own the persistent console copy; a guest writing back a
+mod's own byte keeps the previous persistent byte. Reset restores that copy
+before guarded mods activate again. This also applies to cartridge firmware
+mods. Build identity uses the title's reference image identity; the actual
+console input hash stays in the private compiler-training receipt.
+
+The pinned recomp-ui queries features/options into owned fixed-size value
+structures (RecompLauncherCModFeature/Option/Choice); the launcher copies all
+catalog strings into those arrays. Its single UI thread does not retain
+rmod-owned pointers across a firmware catalog swap. Invalid or unreadable
+firmware selections are rejected before the remembered path is assigned.
+
 `cartridge.arm_images` decompresses ARM9 without shortening raw input.
 `extract_overlay` validates size and address overflow before writing its image
 and returns the common manifest row. Config writers accept title coverage and

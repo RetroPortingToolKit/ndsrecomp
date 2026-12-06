@@ -153,7 +153,10 @@ def train(engine: Path, args):
     files = profiles(build)
     if not files:
         raise ValueError('PGO training produced no profiles; refusing an untrained optimized build')
+    with rom.open('rb') as training_input:
+        input_sha1 = hashlib.file_digest(training_input, 'sha1').hexdigest()
     receipt = {'frontend_iterations': 900, 'route': 'normal firmware boot' if firmware else 'normal cartridge boot',
+               'input_sha1': input_sha1,
                'scope': 'compiler training only; frontend iterations do not prove guest video progress',
                'launcher_exit': completed.returncode,
                'runner_exit': code, 'runner_log': match[2], 'profile_files': len(files),

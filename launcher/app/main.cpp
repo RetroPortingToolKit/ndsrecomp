@@ -1831,8 +1831,8 @@ int nds_persist_setup(void* context, const char* rom_path,
     // selected right now", not "forget the remembered one" -- the launcher
     // fires this on BIOS browse too, and clearing on those would resurrect the
     // original bug.
-    if (rom_path && rom_path[0]) state->rom_path = rom_path;
     if(NDS_TITLE_FIRMWARE && rom_path && *rom_path && !ensure_firmware_catalog(*state,rom_path))return 1;
+    if (rom_path && rom_path[0]) state->rom_path = rom_path;
     state->bios_path = bios_path ? bios_path : "";
     return save_mod_state(*state) ? 0 : 1;
 }
