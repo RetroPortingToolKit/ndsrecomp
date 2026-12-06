@@ -34,7 +34,7 @@ console input hash stays in the private compiler-training receipt.
 The pinned recomp-ui queries features/options into owned fixed-size value
 structures (RecompLauncherCModFeature/Option/Choice); the launcher copies all
 catalog strings into those arrays. Its single UI thread does not retain
-rmod-owned pointers across a firmware catalog swap. Invalid or unreadable
+rmod-owned pointers across a firmware catalog swap. Wrong-size or unreadable
 firmware selections are rejected before the remembered path is assigned.
 
 `cartridge.arm_images` decompresses ARM9 without shortening raw input.
