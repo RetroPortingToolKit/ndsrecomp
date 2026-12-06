@@ -865,6 +865,14 @@ int main(int argc, char** argv) {
         }
     }
 
+#if !NDS_REVIEW_INTERFACE
+    if (cli_live_overlay_auto || !cli_live_overlay_command.empty()) {
+        std::fprintf(stderr,
+                     "Source compilation is developer-only; this player loads compiled code.\n");
+        return 1;
+    }
+#endif
+
     if (save_disabled && !cli_save_path.empty()) {
         std::fprintf(stderr,
                      "--save-path and --no-save cannot be used together\n");
@@ -2082,12 +2090,7 @@ int main(int argc, char** argv) {
     }
     // Player binaries load precompiled shards; external source compilation
     // belongs to the developer workflow, never the normal launcher.
-#if !NDS_REVIEW_INTERFACE
-    if (cli_live_overlay_auto || !cli_live_overlay_command.empty()) {
-        std::fprintf(stderr,"Source compilation is developer-only; this player loads compiled code.\n");
-        return 1;
-    }
-#else
+#if NDS_REVIEW_INTERFACE
     {
         const LiveOverlayBackend want =
             parse_live_overlay_backend(std::getenv("NDS_LIVE_OVERLAY_BACKEND"));
