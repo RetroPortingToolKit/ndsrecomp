@@ -13,7 +13,7 @@ FONT_SUFFIXES = {'.ttf', '.otf', '.ttc', '.woff', '.woff2'}
 IMAGE_SUFFIXES = {'.png', '.tga', '.jpg', '.jpeg', '.webp', '.bmp', '.svg'}
 
 
-def collect(engine, build, stage, compiler, manifest, data, bundles):
+def collect(engine, build, stage, compiler, manifest, data, bundles, recorded=None):
     engine, build, stage, compiler = map(Path, (engine, build, stage, compiler))
     root = engine/'tools/notices'
     catalog = json.loads((root/'catalog.json').read_text())
@@ -286,6 +286,9 @@ def collect(engine, build, stage, compiler, manifest, data, bundles):
     receipt = dict(schema=2, files=records, texts=texts, windows_packages=packages, tool_archives=bundle_sources,
                    static_runtime=crt, static_code=static_records, upstream_texts=catalog['texts'],
                    static_upstream_texts=static_catalog['texts'], python_upstream_texts=python_catalog['texts'])
+    if recorded:
+        # Packaged by newer packaging-only tools: the built engine and the tools commit.
+        receipt.update(recorded)
     (output/'SOURCES.json').write_text(json.dumps(receipt, indent=2)+'\n', encoding='utf-8')
     validate(stage)
     return receipt
