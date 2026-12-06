@@ -102,7 +102,7 @@ def train(engine: Path, args):
     root = build / 'pgo'
     root.mkdir(exist_ok=True)
     stage_args = argparse.Namespace(**vars(args))
-    stage_args.stage_dir = root / 'training-player'
+    stage_args.stage_dir = root / 'training-player-compiled'
     # This private instrumented stage is not a release package. Training must
     # not depend on a player's runtime cache or create precompiled shard DLLs.
     stage_args.profile = 'review'

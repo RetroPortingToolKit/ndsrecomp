@@ -20,6 +20,11 @@ def validate_name(name):
     if (not name or "\\" in name or path.is_absolute() or ".." in path.parts
             or ":" in name or name.endswith("/")):
         raise ValueError(f"Unsafe archive path: {name}")
+    tools={'python.exe','pythonw.exe','tcc.exe','gcc.exe','g++.exe','clang.exe','clang++.exe',
+           'cmake.exe','ninja.exe','nds_recompile.exe','compile_live_shards.py',
+           'runtime_arm.h','runtime_arm_types.h'}
+    if path.name.casefold() in tools or {'overlay_toolchain','developer-toolchain'} & {part.casefold() for part in path.parts}:
+        raise ValueError(f"Developer build tool is not a player payload: {name}")
     if (path.suffix.lower() in {".nds", ".rom", ".sav", ".ndss", ".bin", ".gpr"}
             or "generated" in {part.casefold() for part in path.parts}
             or "psx.enhancement.cd-speed" in name or "psx.enhancement.fast-loading" in name):

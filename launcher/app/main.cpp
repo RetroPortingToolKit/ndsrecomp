@@ -1906,74 +1906,18 @@ void append_binding_args(std::wstring& command, const ModState& mods) {
     }
 }
 
-// Read a process environment variable, or "" when it is unset or empty.
-// Matches how ScopedRendererEnv talks to NDS_3D_RENDERER: the wide API, so a
-// path with non-ANSI characters survives the trip into the child's argv.
-std::wstring env_value(const wchar_t* name) {
-    const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
-    if (needed == 0) return {};
-    std::wstring value(needed, L'\0');
-    const DWORD len = GetEnvironmentVariableW(name, value.data(), needed);
-    if (len == 0 || len >= needed) return {};
-    value.resize(len);
-    return value;
-}
-
-// Turn on the live overlay tier and tell the runner where to cache shards.
-//
-// PRECEDENCE, highest first. A shipped layout must always behave like a
-// shipped layout, so the bundled toolchain is what the launcher looks for --
-// never a sibling checkout that happens to exist on the machine:
-//
-//   1. NDS_LIVE_OVERLAY_COMMAND / NDS_LIVE_OVERLAY_CACHE (explicit opt-in)
-//      A developer who wants their own provider says so, by name, the same
-//      way NDS_3D_RENDERER overrides the renderer pick. Setting only the
-//      command keeps the shipped cache location; setting only the cache
-//      repoints storage and leaves compilation to the runner's own policy.
-//   2. overlay_toolchain\compile_live_shards.py beside the game (shipped)
-//      No command is passed at all: the runner's backend policy resolves AUTO
-//      to the bundled toolchain and synthesizes the command from paths it
-//      discovers beside its own exe (runner main.cpp bundled_tcc_command),
-//      which keeps the launcher from having to know the toolchain's layout.
-//      The cache is game_dir\live-shard-cache, where the shared engine
-//      stager puts precompiled native shards for the first cache scan.
-//
-// This function used to probe for a sibling ndsrecomp-live-overlay-provider
-// tree plus C:\msys64 gcc and check THAT first. On any machine that had such a
-// tree the check hijacked a shipped extract: it redirected the cache to
-// generated\live-shard-cache-v4 (so the bundled shards were never scanned) and
-// pointed --live-overlay-command at a provider that could be any ABI at all.
-// A stale one made every shard it produced get rejected for an ABI mismatch,
-// once per cooldown, forever. Implicit machine-shape detection cannot tell
-// "this developer wants their provider" from "this developer is testing the
-// player build", so it is gone; only an explicit request switches behavior.
-//
-// Anything else stays a no-op, so a bare runner never spins up a cache
-// directory it has no way to fill.
-//
-// Note the cache directory name carries no ABI number. ABI compatibility is
-// decided per shard by the runner (NDS_LIVE_BANK_ABI_VERSION), and a name that
-// encodes a version only goes stale silently.
+// The normal player loads packaged compiled shards without source tools.
+// Compiler environment variables and leftover developer toolchains never
+// enable compilation here. Keep the existing activation delay unchanged.
 void append_live_overlay_args(std::wstring& command,
                               const std::filesystem::path& game_dir) {
     std::error_code error;
-    const std::wstring env_command = env_value(L"NDS_LIVE_OVERLAY_COMMAND");
-    const std::wstring env_cache = env_value(L"NDS_LIVE_OVERLAY_CACHE");
-    const bool bundled_toolchain = std::filesystem::is_regular_file(
-        game_dir / "overlay_toolchain" / "compile_live_shards.py", error);
-    if (!bundled_toolchain && env_command.empty() && env_cache.empty()) return;
-
-    const std::wstring cache =
-        env_cache.empty() ? (game_dir / "live-shard-cache").wstring()
-                          : env_cache;
-
-    command += L" --live-overlay-enable --live-overlay-auto";
+    const auto cache=game_dir/"live-shard-cache";
+    if (!std::filesystem::is_regular_file(cache/"live-index.json",error) ||
+        !std::filesystem::is_regular_file(cache/"shard-manifest.json",error)) return;
+    command += L" --live-overlay-enable";
     append_arg(command, L"--live-overlay-activation-delay-ms", L"90000");
-    append_arg(command, L"--live-overlay-auto-delay-ms", L"90000");
-    append_arg(command, L"--live-overlay-auto-cooldown-ms", L"30000");
-    if (!env_command.empty())
-        append_arg(command, L"--live-overlay-command", env_command);
-    append_arg(command, L"--live-overlay-cache", cache);
+    append_arg(command, L"--live-overlay-cache", cache.wstring());
 }
 
 #else
@@ -2006,32 +1950,15 @@ void append_binding_args(std::vector<std::string>& args,
     }
 }
 
-std::string env_value(const char* name) {
-    const char* value = std::getenv(name);
-    return value && value[0] ? value : "";
-}
-
 void append_live_overlay_args(std::vector<std::string>& args,
-                              const std::filesystem::path& game_dir,
-                              const std::filesystem::path& data_dir) {
-    const std::string env_command = env_value("NDS_LIVE_OVERLAY_COMMAND");
-    const std::string env_cache = env_value("NDS_LIVE_OVERLAY_CACHE");
+                              const std::filesystem::path& game_dir) {
     std::error_code error;
-    const bool bundled_toolchain = std::filesystem::is_regular_file(
-        game_dir / "overlay_toolchain" / "compile_live_shards.py", error);
-    if (!bundled_toolchain && env_command.empty() && env_cache.empty()) return;
-
+    const auto cache=game_dir/"live-shard-cache";
+    if (!std::filesystem::is_regular_file(cache/"live-index.json",error) ||
+        !std::filesystem::is_regular_file(cache/"shard-manifest.json",error)) return;
     args.push_back("--live-overlay-enable");
-    args.push_back("--live-overlay-auto");
     append_arg(args, "--live-overlay-activation-delay-ms", "90000");
-    append_arg(args, "--live-overlay-auto-delay-ms", "90000");
-    append_arg(args, "--live-overlay-auto-cooldown-ms", "30000");
-    if (!env_command.empty())
-        append_arg(args, "--live-overlay-command", env_command);
-    append_arg(args, "--live-overlay-cache",
-               env_cache.empty()
-                   ? (data_dir / "live-shard-cache").string()
-                   : env_cache);
+    append_arg(args, "--live-overlay-cache", cache.string());
 }
 
 #endif
@@ -2380,7 +2307,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     }
 
     append_binding_args(args, mods);
-    append_live_overlay_args(args, game_dir, data_dir);
+    append_live_overlay_args(args, game_dir);
 
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
