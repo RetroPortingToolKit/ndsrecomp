@@ -69,6 +69,7 @@
 #include "net/net_ring.h"
 #include "net/net_capture.h"
 #include "net/wfc_provider.h"
+#include "build_policy.h"
 #include "wifi_net.h"
 #include "profile_report.h"
 #include "sha1.h"
@@ -863,6 +864,14 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+
+#if !NDS_REVIEW_INTERFACE
+    if (cli_live_overlay_auto || !cli_live_overlay_command.empty()) {
+        std::fprintf(stderr,
+                     "Source compilation is developer-only; this player loads compiled code.\n");
+        return 1;
+    }
+#endif
 
     if (save_disabled && !cli_save_path.empty()) {
         std::fprintf(stderr,
@@ -2079,10 +2088,9 @@ int main(int argc, char** argv) {
         cli_live_overlay_auto_cooldown_ms == 0u) {
         cli_live_overlay_auto_cooldown_ms = 60000u;
     }
-    // Resolve which compiler fills tier-3 gaps before configuring. A shipped
-    // build has no --live-overlay-command (the launcher only supplies one when
-    // it finds a dev provider checkout plus gcc), so AUTO lands on the bundled
-    // tcc toolchain staged beside the exe by tools/make_release.ps1.
+    // Player binaries load precompiled shards; external source compilation
+    // belongs to the developer workflow, never the normal launcher.
+#if NDS_REVIEW_INTERFACE
     {
         const LiveOverlayBackend want =
             parse_live_overlay_backend(std::getenv("NDS_LIVE_OVERLAY_BACKEND"));
@@ -2111,6 +2119,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+#endif
     live_overlay_configure(cli_live_overlay_enable, cli_live_overlay_auto,
                            cli_live_overlay_activation_delay_ms,
                            cli_live_overlay_auto_delay_ms,

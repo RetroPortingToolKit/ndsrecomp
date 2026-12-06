@@ -1,4 +1,4 @@
-"""Shared application staging, existing live-provider payload and releases."""
+"""Shared application staging and compiled player releases."""
 from pathlib import Path
 import json
 import argparse
@@ -69,8 +69,10 @@ def packaging_engine(engine, built):
     return head
 
 
-def live_provider(engine, build, stage, compiler):
-    tools=stage/'overlay_toolchain';cache=build/'downloads';cache.mkdir(parents=True,exist_ok=True)
+def developer_toolchain(engine, build, compiler):
+    """Source-build tools only; this directory is never a player payload."""
+    tools=build/'developer-toolchain'/'overlay_toolchain'
+    cache=build/'downloads';cache.mkdir(parents=True,exist_ok=True)
     for filename,url,digest in TOOLS:
         archive=cache/filename
         if not archive.is_file():
@@ -93,6 +95,7 @@ def live_provider(engine, build, stage, compiler):
         copy(compiler/name,tools/name)
     notice=engine/'licenses/TinyCC-0.9.27-COPYING.txt'
     copy(notice,tools/'tcc/COPYING')
+    return tools
 
 
 def prebuilt_shards(engine, build, destination, compiler, args, data):
@@ -111,11 +114,13 @@ def prebuilt_shards(engine, build, destination, compiler, args, data):
     if index.get('rom_sha1')!=data['game']['sha1']:raise ValueError('Native shard cache belongs to another cartridge')
     spec=importlib.util.spec_from_file_location('nds_live_provider',engine/'tools/compile_live_shards.py')
     provider=importlib.util.module_from_spec(spec);spec.loader.exec_module(provider)
+    backends={Path(entry.get('dll','')).parent.name for entry in index.get('captures',{}).values() if entry.get('dll')}
+    tools=developer_toolchain(engine,build,compiler) if 'tcc' in backends else None
     expected={}
-    for backend in ('gcc','tcc'):
+    for backend in sorted(backends & {'gcc','tcc'}):
         expected[backend]=provider.provider_identity(argparse.Namespace(
             compiler=backend,gcc=str(compiler/'gcc.exe'),
-            tcc=str(destination/'overlay_toolchain/tcc/tcc.exe'),
+            tcc=str(tools/'tcc/tcc.exe') if tools else '',
             recompiler=build/'generation/recompiler/nds_recompile.exe',
             runtime_include=[engine/'recompiler/armv4t',engine/'external/arm-recomp-core/common'],
             generated_opt='-O2',max_function_bytes=512))
@@ -153,6 +158,8 @@ def stage(engine, args, packaging=None):
     manifest,data=title.load(args.title);build=args.build_dir.resolve()
     destination=(args.stage_dir or build/'player').resolve()
     if destination.drive.upper()=='C:':raise ValueError('Choose a non-system staging drive')
+    if (destination/'overlay_toolchain').exists():
+        raise ValueError('Player stage contains old developer tools; choose a fresh --stage-dir')
     destination.mkdir(parents=True,exist_ok=True)
     compiler=args.toolchain_bin.resolve()
     for source,name in [(build/'app/nds-recomp.exe','nds-recomp.exe'),(build/'runner/nds_runner.exe','nds_runner.exe'),
@@ -163,14 +170,11 @@ def stage(engine, args, packaging=None):
     for name,source in release.runtime_dll_files(compiler,['SDL3']).items():copy(source,destination/name)
     identity=json.loads((build/'build-identity.json').read_text())
     (destination/'build-identity.json').write_text(json.dumps(identity,indent=2)+'\n',encoding='utf-8')
-    live_provider(engine,build,destination,compiler)
     prebuilt_shards(engine,build,destination,compiler,args,data)
-    notices.collect(engine,build,destination,compiler,manifest,data,[
-        (build/'downloads'/TOOLS[0][0],TOOLS[0][2],'overlay_toolchain/python',
-         'overlay_toolchain/python/LICENSE.txt'),
-        (build/'downloads'/TOOLS[1][0],TOOLS[1][2],'overlay_toolchain',
-         'overlay_toolchain/tcc/COPYING'),
-    ],{'engine':identity['engine'],'packaging_engine':packaging} if packaging else None)
+    for path in destination.rglob('*'):
+        if path.is_file():release.validate_name(path.relative_to(destination).as_posix())
+    notices.collect(engine,build,destination,compiler,manifest,data,[],
+        {'engine':identity['engine'],'packaging_engine':packaging} if packaging else None)
     (destination/'SOURCE.txt').write_text(source_text(identity,packaging,
         firmware=data['game'].get('kind')=='firmware'),encoding='utf-8')
     return destination
@@ -216,4 +220,4 @@ def package(engine,args):
     destination=stage(engine,args,packaging)
     notices.validate(destination)
     # The existing archive validator checks names/private payload and DLL closure.
-    return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe',embedded_python=True)
+    return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
