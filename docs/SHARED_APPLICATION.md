@@ -7,6 +7,7 @@ startup, recomp-ui, settings, controls, Mods and packaging.
 From a recursive source checkout with Python and the declared MinGW toolchain:
 
 ```sh
+python -m pip install -r ndsrecomp/requirements-dev.txt
 python ndsrecomp/tools/nds.py --title game.toml --rom original.nds --build-dir build --toolchain-bin /path/to/mingw/bin build
 python ndsrecomp/tools/nds.py --title game.toml --build-dir build --toolchain-bin /path/to/mingw/bin stage
 ```
@@ -16,8 +17,8 @@ Original images are opened for reading only. The player chooses the cartridge
 once in the launcher; extraction and caches are automatic. Normal cartridge
 startup uses the engine's FreeBIOS and generated console identity.
 
-Native ARM9/ARM7 execution, control and observation services are shared HLE
-defaults. A title declares the existing image-specific whole services under
+Accelerated ARM9/ARM7 execution, control and observation services are shared
+defaults. A title declares the existing image-specific native services under
 `[services]` (`offline_arm7` and `whole_assets`); unsupported services stay out
 of that title's build. These declarations do not switch the CPU back to LLE.
 The direct accelerated presenters do not offer frame interpolation.
