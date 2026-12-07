@@ -39,7 +39,7 @@ def default_source(repo):
 
 # Paths a packaging-tools commit may change relative to the commit that built
 # the artifacts. Nothing here is compiled, shipped or read by the build.
-PACKAGING_ONLY = re.compile(r'(tools/nds_tools/|tools/notices/|docs/).*|tools/test_[^/]*\.py')
+PACKAGING_ONLY = re.compile(r'(tools/nds_tools/|tools/notices/|docs/).*|tools/test_[^/]*\.py|tools/package_release\.py')
 
 
 def packaging_engine(engine, built):
@@ -221,3 +221,56 @@ def package(engine,args):
     notices.validate(destination)
     # The existing archive validator checks names/private payload and DLL closure.
     return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
+
+
+def package_review(engine, args):
+    """Archive an optimized private review without claiming player release eligibility."""
+    manifest, _ = title.load(args.title)
+    build = args.build_dir.resolve()
+    identity = json.loads((build/'build-identity.json').read_text())
+    if identity.get('profile') != 'review' or identity.get('pgo') != 'OFF' or not identity.get('ipo'):
+        raise ValueError('Private review requires the optimized, non-instrumented review build')
+    for directory in ('runner', 'app'):
+        values = {}
+        for line in (build/directory/'CMakeCache.txt').read_text().splitlines():
+            if line.startswith(('#', '//')) or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            values[key.split(':', 1)[0]] = value
+        if values.get('CMAKE_BUILD_TYPE') != 'Release':
+            raise ValueError('Private review requires optimized Release binaries')
+        for language in ('C', 'CXX'):
+            if '-O3' not in values.get('CMAKE_'+language+'_FLAGS_RELEASE', '').split():
+                raise ValueError('Private review requires the established -O3 flags')
+        if directory == 'runner':
+            expected = {'NDS_CORE_IPO':'ON', 'NDS_PGO_MODE':'OFF',
+                        'NDS_DIAGNOSTIC_RINGS':'OFF', 'NDS_LEAN_DIAGNOSTICS':'ON',
+                        'NDS_REVIEW_INTERFACE':'ON', 'NDS_RETAIL_BIOS_BANKS':'OFF'}
+            if any(values.get(key) != value for key, value in expected.items()):
+                raise ValueError('Private review configuration differs from the optimized review profile')
+    for source in (engine, manifest.parent):
+        if subprocess.check_output(['git','-C',str(source),'status','--porcelain'],text=True).strip():
+            raise ValueError('Private review sources must be committed and clean')
+    for line in subprocess.check_output(['git','-C',str(engine),'submodule','status','--recursive'],text=True).splitlines():
+        if not line.startswith(' '):
+            raise ValueError('Private review dependencies must match their source pins')
+    head = subprocess.check_output(['git','-C',str(manifest.parent),'rev-parse','HEAD'],text=True).strip()
+    pin = subprocess.check_output(['git','-C',str(manifest.parent),'ls-tree','HEAD','ndsrecomp'],text=True).split()
+    if head != identity['title'] or len(pin) < 3 or pin[2] != identity['engine']:
+        raise ValueError('Private review title must match the compiled source and engine pin')
+    packaging = packaging_engine(engine, identity['engine'])
+    destination = stage(engine, args, packaging)
+    marker = {'purpose':'private-review', 'release_eligible':False,
+              'compiled_source':identity, 'packaging_engine':packaging,
+              'configuration':'optimized Release, IPO, PGO off, private review interface'}
+    (destination/'private-review.json').write_text(json.dumps(marker,indent=2)+'\n',encoding='utf-8')
+    notices.validate(destination)
+    digest = release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
+    report = {**marker, 'archive':args.archive.name, 'archive_sha256':digest,
+              'archive_bytes':args.archive.stat().st_size,
+              'checks':{'optimized_configuration':True,'compiled_source_pins':True,
+                        'notices':True,'runtime_dependency_closure':True,'archive_integrity':True},
+              'members':sorted(path.relative_to(destination).as_posix()
+                               for path in destination.rglob('*') if path.is_file())}
+    args.archive.with_suffix('.package-report.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+    return digest

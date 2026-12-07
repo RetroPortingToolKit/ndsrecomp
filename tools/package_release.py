@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 from nds_tools.release import archive_stage, stage_runtime_dlls
+from nds_tools.application import package_review
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -14,8 +15,18 @@ if __name__ == "__main__":
     archive.add_argument("--out", type=Path, required=True)
     archive.add_argument("--objdump", type=Path)
     archive.add_argument("--embedded-python", action="store_true")
+    review = commands.add_parser("private-review", help="Archive existing optimized review binaries; never release eligible")
+    review.add_argument("--title", type=Path, required=True)
+    review.add_argument("--build-dir", type=Path, required=True)
+    review.add_argument("--stage", dest="stage_dir", type=Path, required=True)
+    review.add_argument("--out", dest="archive", type=Path, required=True)
+    review.add_argument("--toolchain-bin", type=Path, required=True)
+    review.add_argument("--shard-cache-dir", type=Path)
+    review.set_defaults(profile="review")
     args = parser.parse_args()
     if args.command == "stage-runtime":
         print("Staged:", ", ".join(stage_runtime_dlls(args.stage, args.runtime_bin, args.sdl_backend)))
-    else:
+    elif args.command == "archive":
         print(archive_stage(args.stage, args.out, args.objdump, args.embedded_python), args.out)
+    else:
+        print(package_review(Path(__file__).resolve().parent.parent,args),args.archive)
