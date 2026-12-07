@@ -72,13 +72,13 @@ option(NDS_MPH_PERFORMANCE
     "Include experimental native ARM9 MPH execution alongside faithful banks" OFF)
 option(NDS_NATIVE_CPU "Include the qualified native CPU backend declared by title data" OFF)
 option(NDS_ARM7_NATIVE
-    "Experiment: translate ARM7 ARMv4T with modeled devices in native performance builds" OFF)
+    "Run ARM7 ARMv4T through the shared JIT in performance builds" OFF)
 option(NDS_NATIVE_PRECISE_WRITES
     "Use physical-page native store notifications instead of rescanning unrelated code" ON)
 option(NDS_NATIVE_PUBLISHED_STORES
     "Candidate: generated ordinary RAM stores with complete physical publication" OFF)
 option(NDS_NATIVE_CONTROL
-    "Experiment: native pure status/multiply and stateless ARM9 cache operations" OFF)
+    "Use supported status/multiply and stateless ARM9 cache operations in the JIT" OFF)
 option(NDS_ARM9_OBSERVATION_SERVICE
     "Native ARM9 math and IRQ/cache control at actual observation boundaries" OFF)
 option(NDS_OFFLINE_ARM7

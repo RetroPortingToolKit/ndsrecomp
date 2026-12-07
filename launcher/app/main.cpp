@@ -200,8 +200,7 @@ RunnerLaunchProfile runner_launch_profile(const ModState& mods) {
 
 const char* runner_files_error(const std::filesystem::path& directory) {
     if (!std::filesystem::is_regular_file(directory / runner_filename_arg()))
-        return "The game engine is missing. Build this checkout or re-extract "
-               "the complete release ZIP.";
+        return "The game engine is missing. Re-extract the complete release ZIP.";
     if (!std::filesystem::is_regular_file(directory / "game.toml"))
         return "The game configuration is missing. Re-extract the complete release ZIP.";
     return nullptr;

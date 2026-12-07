@@ -11,14 +11,17 @@
 > has no compatibility promise, no stable API, and no turnkey clean-clone game
 > build yet. Internals and instructions may change without notice.
 
-ndsrecomp is a static recompiler for the **Nintendo DS**. In the same family
-as `nesrecomp`, `snesrecomp`, `psxrecomp`, `segagenesisrecomp`, and
-`gbarecomp`, it lifts guest ARM code to C ahead of time and runs that code
-natively rather than interpreting the immutable banks.
+ndsrecomp combines ahead-of-time ARM-to-C compilation with a Dynarmic JIT for
+the **Nintendo DS**. On supported x64 hosts, the default player path runs live
+ARM9 and ARM7 code through the JIT. The compiled banks handle entries that
+decline JIT execution, including native service boundaries. A counted
+interpreter handles uncovered instructions. The exit report separates static
+recompilation, JIT execution and interpretation for each CPU; JIT execution is
+host code, and is reported separately from code compiled ahead of time.
 
-This is **not** a general-purpose emulator. A thin runtime supplies the memory
-bus, two-CPU scheduling, hardware models, and optional SDL presentation. Code
-copied into RAM by the guest currently uses a bounded interpreter tier.
+The runtime supplies the memory bus, two-CPU scheduling, hardware models and
+SDL presentation. Guest writes to executable RAM invalidate the affected JIT
+code. Hosts without the JIT use the compiled banks and counted interpreter.
 
 ## Current demonstrated targets
 

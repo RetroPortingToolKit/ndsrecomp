@@ -115,7 +115,17 @@ void ensure_calibrated() {
     if (g_calibrated) return;
     g_calibrated = true;
     g_modulus = parse_modulus();
-    if (!NDS_DIAGNOSTIC_RINGS) return;
+    if (!NDS_DIAGNOSTIC_RINGS) {
+#if NDS_REVIEW_INTERFACE
+        // The existing emulation-stage aggregates share this clock even
+        // when per-dispatch sampling and all debug rings remain disabled.
+        const char* stages = std::getenv("NDS_PROFILE_EMU");
+        if (!stages || !stages[0] || std::strcmp(stages, "0") == 0 ||
+            std::strcmp(stages, "off") == 0) return;
+#else
+        return;
+#endif
+    }
     g_ns_per_tick = measure_ns_per_tick();
     g_overhead_ticks = measure_overhead_ticks();
 }

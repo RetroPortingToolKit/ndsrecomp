@@ -27,6 +27,11 @@ uint64_t g_round_counter = 0;
 namespace {
 
 bool g_configured = false;
+#if NDS_DIAGNOSTIC_RINGS || NDS_REVIEW_INTERFACE
+constexpr bool kAllowAggregateProfile = true;
+#else
+constexpr bool kAllowAggregateProfile = false;
+#endif
 
 // NDS_PROFILE_EMU: unset = the default 1-in-31 round sampler; "off"/"0"
 // disables the sampled buckets (the exact ones keep working); "exact"/"every"
@@ -44,7 +49,7 @@ bool g_configured = false;
 // like 1009 it cannot phase-lock to a power-of-two periodicity in round
 // structure (the 64-cycle rendezvous grid, the 1024-cycle SPU deadline).
 uint64_t parse_modulus() {
-    if (!NDS_DIAGNOSTIC_RINGS) return 0;
+    if (!kAllowAggregateProfile) return 0;
     const char* v = std::getenv("NDS_PROFILE_EMU");
     if (!v || !v[0]) return kNdsLeanDiagnostics ? 0u : 31u;
     if (std::strcmp(v, "off") == 0 || std::strcmp(v, "0") == 0) return 0u;
@@ -60,7 +65,7 @@ uint64_t parse_modulus() {
 // NDS_PROFILE_EMU_BUS, same grammar, for the independently-gated bus
 // breakdown. Left at the 1009 house modulus: this gate IS per guest access.
 uint64_t parse_bus_modulus() {
-    if (!NDS_DIAGNOSTIC_RINGS) return 0;
+    if (!kAllowAggregateProfile) return 0;
     const char* v = std::getenv("NDS_PROFILE_EMU_BUS");
     if (!v || !v[0]) return kNdsLeanDiagnostics ? 0u : 1009u;
     if (std::strcmp(v, "off") == 0 || std::strcmp(v, "0") == 0) return 0u;
@@ -90,7 +95,13 @@ const char* const kBusNames[NDS_EMU_BUS_PATH_COUNT] = {
 void ensure_configured() {
     if (g_configured) return;
     g_configured = true;
-    if (!NDS_DIAGNOSTIC_RINGS) {
+    const char* requested = std::getenv("NDS_PROFILE_EMU");
+    const bool explicitly_requested = requested && requested[0] &&
+        std::strcmp(requested, "off") != 0 && std::strcmp(requested, "0") != 0;
+    // Private optimized review can sample the existing aggregate stage
+    // counters without enabling any development ring or production listener.
+    // Its default is still off; player/release builds cannot opt into it.
+    if (!kAllowAggregateProfile || (!NDS_DIAGNOSTIC_RINGS && !explicitly_requested)) {
         g_modulus = g_bus_modulus = 0;
         g_enabled = false;
         return;
@@ -101,10 +112,7 @@ void ensure_configured() {
     // that are meant to be comparable.
     nds_dispatch_timing_init();
     g_modulus = parse_modulus();
-    const char* requested = std::getenv("NDS_PROFILE_EMU");
-    g_enabled = !kNdsLeanDiagnostics ||
-        (requested && requested[0] && std::strcmp(requested, "off") != 0 &&
-         std::strcmp(requested, "0") != 0);
+    g_enabled = !kNdsLeanDiagnostics || explicitly_requested;
     g_bus_modulus = parse_bus_modulus();
     g_bus_gate = 0;
 }
