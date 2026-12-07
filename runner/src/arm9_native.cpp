@@ -713,7 +713,18 @@ bool nds_arm9_native_run() {
     const bool sample_run=(n.entries%61u)==0;
     const auto run_start=sample_run?std::chrono::steady_clock::now():std::chrono::steady_clock::time_point{};
     const uint64_t blocks_before=n.compiled_blocks;
-    {Native::Running running(n);n.jit->Run();}
+    {
+        struct CountRetired {
+            Native& native;
+            uint64_t before;
+            ~CountRetired() {
+                nds_instruction_share_note_jit(native.cpu, native.instructions - before);
+                nds_instruction_share_note_thumb_pairs(native.cpu, (*native.extensions)[1]);
+            }
+        } counted{n, n.instructions};
+        Native::Running running(n);
+        n.jit->Run();
+    }
     if(sample_run&&n.compiled_blocks==blocks_before) {
         n.sampled_run_ns+=uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-run_start).count());
@@ -729,7 +740,6 @@ bool nds_arm9_native_run() {
             std::chrono::steady_clock::now()-n.compile_start).count());
         n.compile_start={};
     }
-    nds_instruction_share_note_thumb_pairs(g_nds_active, (*n.extensions)[1]);
     n.publish();n.flush_writes();
     if(diagnostic()&&n.entries<=32)std::fprintf(stderr,"[arm9-native] leave pc=%08x cycles=%llu pending=%u floorpc=%08x\n",
         g_cpu.R[15],g_runtime_cycles,unsigned(n.pending),n.pending_pc);

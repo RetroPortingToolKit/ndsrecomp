@@ -20,8 +20,11 @@ public:
     NdsInstructionCountScope& operator=(const NdsInstructionCountScope&) = delete;
 private:
     int cpu_;
-    uint64_t total_, interpreted_, pairs_;
+    uint64_t total_, interpreted_, jit_, pairs_;
 };
+// Actual Dynarmic retirement ticks, excluding its deferred interpreter/service
+// handoff. Thumb long-branch pairs add the second executed halfword separately.
+void nds_instruction_share_note_jit(int cpu, uint64_t instructions);
 void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs);
 void nds_instruction_share_report();
 

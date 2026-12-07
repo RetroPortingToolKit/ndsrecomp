@@ -12,9 +12,12 @@
 
 namespace {
 struct InstructionShare {
-    uint64_t native = 0;
+    uint64_t recompiled = 0;
+    uint64_t jit = 0;
     uint64_t interpreted = 0;
+    uint64_t jit_retired = 0;
     uint64_t thumb_pairs = 0;
+    uint64_t inconsistent_intervals = 0;
 };
 InstructionShare instruction_share[2];
 }
@@ -22,6 +25,7 @@ InstructionShare instruction_share[2];
 NdsInstructionCountScope::NdsInstructionCountScope(int cpu)
     : cpu_(cpu & 1), total_(g_insn_count[cpu_]),
       interpreted_(tier3_stats().instructions[cpu_]),
+      jit_(instruction_share[cpu_].jit_retired),
       pairs_(instruction_share[cpu_].thumb_pairs) {}
 
 NdsInstructionCountScope::~NdsInstructionCountScope() {
@@ -31,8 +35,20 @@ NdsInstructionCountScope::~NdsInstructionCountScope() {
     const uint64_t total = g_insn_count[cpu_] - total_;
     const uint64_t interpreted = tier3_stats().instructions[cpu_] - interpreted_;
     auto& share = instruction_share[cpu_];
-    share.native += total - interpreted + share.thumb_pairs - pairs_;
+    const uint64_t jit = share.jit_retired - jit_;
+    if (interpreted > total || jit > total - interpreted) {
+        // A broken accounting interval is unavailable evidence, never an
+        // unsigned wrap presented as a static-recompilation percentage.
+        ++share.inconsistent_intervals;
+        return;
+    }
+    share.recompiled += total - interpreted - jit;
+    share.jit += jit + share.thumb_pairs - pairs_;
     share.interpreted += interpreted;
+}
+
+void nds_instruction_share_note_jit(int cpu, uint64_t instructions) {
+    instruction_share[cpu & 1].jit_retired += instructions;
 }
 
 void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs) {
@@ -42,17 +58,26 @@ void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs) {
 void nds_instruction_share_report() {
     for (int cpu = 0; cpu < 2; ++cpu) {
         const auto& s = instruction_share[cpu];
-        std::fprintf(stderr, "[native-share] ARM%d native=%llu interpreted=%llu ",
+        std::fprintf(stderr,
+                     "[native-share] ARM%d recompiled=%llu jit=%llu interpreted=%llu ",
                      cpu == 0 ? 9 : 7,
-                     static_cast<unsigned long long>(s.native),
+                     static_cast<unsigned long long>(s.recompiled),
+                     static_cast<unsigned long long>(s.jit),
                      static_cast<unsigned long long>(s.interpreted));
-        if (s.native || s.interpreted)
-            std::fprintf(stderr, "native=%.2f%% (guest instructions)\n",
-                         100.0 * static_cast<double>(s.native) /
-                         (static_cast<double>(s.native) +
-                          static_cast<double>(s.interpreted)));
+        const long double total = static_cast<long double>(s.recompiled) +
+                                  s.jit + s.interpreted;
+        if (s.inconsistent_intervals)
+            std::fprintf(stderr, "shares=unavailable inconsistent_intervals=%llu\n",
+                         static_cast<unsigned long long>(s.inconsistent_intervals));
+        else if (total)
+            std::fprintf(stderr,
+                         "recompiled=%.6f%% jit=%.6f%% interpreted=%.6f%% "
+                         "(ARM instructions / Thumb halfwords)\n",
+                         static_cast<double>(100.0L * s.recompiled / total),
+                         static_cast<double>(100.0L * s.jit / total),
+                         static_cast<double>(100.0L * s.interpreted / total));
         else
-            std::fprintf(stderr, "native=n/a (no guest instructions)\n");
+            std::fprintf(stderr, "shares=n/a (no guest instructions)\n");
     }
 }
 

@@ -1,0 +1,2 @@
+# Cartridge extraction and ARM executable decompression during source builds.
+ndspy==4.2.0
