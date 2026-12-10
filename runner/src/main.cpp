@@ -1929,6 +1929,8 @@ int main(int argc, char** argv) {
     nds_diagnostics_set_identity(rom_sha1.c_str(), rom_name.c_str(),
                                  execution_build_id.c_str());
     debug_set_savestate_identity(execution_build_id, rom_sha1);
+    frontend_options.savestate_build_id = execution_build_id;
+    frontend_options.savestate_rom_sha1 = rom_sha1;
     nds_arm9_native_prepare_initialize(rom_sha1);
 #if defined(NDS_MPH_SUBMIT_HLE)
     if (mph_submit::initialize(rom_sha1.c_str()))

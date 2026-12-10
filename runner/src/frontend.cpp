@@ -6,6 +6,7 @@
 #include "arm9_native.h"
 #include "cpu_render_handoff.h"
 #include "execution_model.h"
+#include "standard_review.h"
 
 #include <algorithm>
 #include <array>
@@ -1329,6 +1330,44 @@ struct FrontendPresentation {
     uint8_t antialiasing = 0;
 };
 
+#if NDS_STANDARD_REVIEW
+struct ReviewImage {
+    unsigned width=0,height=0;
+    std::vector<unsigned char> rgba;
+    bool valid() const {return width&&height&&rgba.size()==size_t(width)*height*4;}
+};
+bool review_capture_requested=false;
+ReviewImage review_images[2];
+void review_read_renderer(SDL_Renderer *renderer,unsigned index) {
+    auto &image=review_images[index];image={};
+#if defined(NDS_HAVE_SDL3)
+    auto *surface=SDL_RenderReadPixels(renderer,nullptr);if(!surface)return;
+    auto *rgba=SDL_ConvertSurface(surface,SDL_PIXELFORMAT_RGBA32);SDL_DestroySurface(surface);
+    if(!rgba)return;
+    if(rgba->w>0&&rgba->h>0&&uint64_t(rgba->w)*rgba->h<=16000000u){
+        image.width=unsigned(rgba->w);image.height=unsigned(rgba->h);
+        image.rgba.resize(size_t(image.width)*image.height*4);
+        for(unsigned y=0;y<image.height;++y)std::memcpy(image.rgba.data()+size_t(y)*image.width*4,
+            static_cast<const unsigned char *>(rgba->pixels)+size_t(y)*rgba->pitch,size_t(image.width)*4);
+    }
+    SDL_DestroySurface(rgba);
+#else
+    int w=0,h=0;SDL_GetRendererOutputSize(renderer,&w,&h);
+    if(w<=0||h<=0||uint64_t(w)*h>16000000u)return;
+    image.width=unsigned(w);image.height=unsigned(h);image.rgba.resize(size_t(w)*h*4);
+    if(SDL_RenderReadPixels(renderer,nullptr,SDL_PIXELFORMAT_RGBA32,image.rgba.data(),w*4)!=0)image={};
+#endif
+}
+#endif
+void review_present_renderer(SDL_Renderer *renderer,unsigned index) {
+#if NDS_STANDARD_REVIEW
+    if(review_capture_requested)review_read_renderer(renderer,index);
+#else
+    (void)index;
+#endif
+    SDL_RenderPresent(renderer);
+}
+
 // docs/frame_interpolation.md, MVP blend mode. Holds the previous DS frame's
 // post-compositor ARGB pixels per screen plus the scratch the blend is built
 // into. These are copies taken after composition, so nothing the guest can
@@ -2220,7 +2259,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         }
         draw_savestate_notice(renderer,destination,savestate_notice);
         ticks.draw+=SDL_GetPerformanceCounter()-start;
-        start=SDL_GetPerformanceCounter();SDL_RenderPresent(renderer);
+        start=SDL_GetPerformanceCounter();review_present_renderer(renderer,1);
         ticks.swap+=SDL_GetPerformanceCounter()-start;
         return ticks;
     }
@@ -2269,7 +2308,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         draw_savestate_notice(renderer, screen_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
         start = SDL_GetPerformanceCounter();
-        SDL_RenderPresent(renderer);
+        review_present_renderer(renderer,1);
         ticks.swap += SDL_GetPerformanceCounter() - start;
 #endif
         return ticks;
@@ -2306,7 +2345,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         draw_savestate_notice(renderer, presentation.pip?(placement.main_screen?bottom_rect:top_rect):bottom_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
         start = SDL_GetPerformanceCounter();
-        SDL_RenderPresent(renderer);
+        review_present_renderer(renderer,0);
         ticks.swap += SDL_GetPerformanceCounter() - start;
         return ticks;
     }
@@ -2326,7 +2365,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
             draw_savestate_notice(renderer, screen_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
         start = SDL_GetPerformanceCounter();
-        SDL_RenderPresent(renderer);
+        review_present_renderer(renderer,unsigned(screen));
         ticks.swap += SDL_GetPerformanceCounter() - start;
     }
     return ticks;
@@ -3208,7 +3247,75 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         std::fprintf(stderr,"[sdl] CPU/render handoff unavailable for selected title/renderer/features; serial fallback\n");
     }
 #endif
+    bool presented_virtual_stylus=false;
+    auto present_current = [&]() {
+        uint16_t widths[2] = {256,256};const uint32_t *pixels[2]{};
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+        const auto *survivors=nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
+        if(survivors){
+            for(unsigned screen=0;screen<2;++screen){widths[screen]=survivors->widths[screen];pixels[screen]=survivors->native_base[screen];}
+        }else
+#endif
+        {
+            for(unsigned screen=0;screen<2;++screen){
+                pixels[screen]=nds_gpu2d_framebuffer(screen);
+                if(options.adaptive_screens&(1u<<screen))pixels[screen]=nds_gpu2d_adaptive_framebuffer(screen,&widths[screen]);
+            }
+        }
+        return present_screens(presentation,pixels[0],widths[0],pixels[1],widths[1],runtime_ui,
+            presented_virtual_stylus,mph_virtual_x,mph_virtual_y,
+            savestate_notice.empty()?nullptr:savestate_notice.c_str()).ok;
+    };
     g_frontend_paused = options.start_paused;
+#if NDS_STANDARD_REVIEW
+    auto review_capture=[&](const char *path,const char *view,char *error,size_t size){
+        struct CaptureScope {CaptureScope(){review_capture_requested=true;}~CaptureScope(){review_capture_requested=false;}} scope;
+        review_images[0]={};review_images[1]={};
+        // Re-present the joined current scene to observe SDL before swap. No
+        // guest execution, input injection or desktop capture occurs here.
+        if(!present_current()){std::snprintf(error,size,"Current scene could not be presented");return false;}
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+        if(presentation.gl_top){
+            std::vector<uint32_t> argb;auto &image=review_images[0];
+            if(!nds_compute_host_read_presented_window(argb,image.width,image.height)){
+                std::snprintf(error,size,"Presented GPU window could not be read");return false;
+            }
+            image.rgba.resize(argb.size()*4);
+            for(size_t i=0;i<argb.size();++i){
+                image.rgba[i*4]=uint8_t(argb[i]>>16);image.rgba[i*4+1]=uint8_t(argb[i]>>8);
+                image.rgba[i*4+2]=uint8_t(argb[i]);image.rgba[i*4+3]=255;
+            }
+        }
+#endif
+        if(!review_images[0].valid()||(presentation.separate&&!review_images[1].valid())){
+            std::snprintf(error,size,"Presented screen readback is unavailable");return false;
+        }
+        ReviewImage joined;const ReviewImage *image=&review_images[0];
+        if(!std::strcmp(view,"bottom"))image=&review_images[1];
+        else if(!std::strcmp(view,"presented")&&presentation.separate){
+            joined.width=std::max(review_images[0].width,review_images[1].width);
+            joined.height=review_images[0].height+review_images[1].height;
+            if(uint64_t(joined.width)*joined.height>16000000u){std::snprintf(error,size,"Joined picture is too large");return false;}
+            joined.rgba.assign(size_t(joined.width)*joined.height*4,0);
+            for(size_t i=3;i<joined.rgba.size();i+=4)joined.rgba[i]=255;
+            unsigned y=0;
+            for(const auto &screen:review_images){
+                unsigned x=(joined.width-screen.width)/2;
+                for(unsigned row=0;row<screen.height;++row)std::memcpy(joined.rgba.data()+(size_t(y+row)*joined.width+x)*4,
+                    screen.rgba.data()+size_t(row)*screen.width*4,size_t(screen.width)*4);
+                y+=screen.height;
+            }
+            image=&joined;
+        }
+        return recomp_review_write_png_rgba(path,image->width,image->height,image->rgba.data(),size_t(image->width)*4,error,size);
+    };
+    NdsStandardReview standard_review(g_frontend_paused,running,
+        {options.savestate_build_id,options.savestate_rom_sha1},[&]{
+            if(g_capture.opt.enabled)g_capture.finish(static_cast<long>(shown_frames));
+            g_capture.opt.enabled=false;options.capture.enabled=false;
+            clear_gameplay_input_for_runtime_menu();mouse_down=false;touch_release_pending=false;touch_frames_held=0;
+        },review_capture,[&]{return g_capture.opt.enabled;},presentation.separate);
+#endif
     bool audio_review_paused = false;
     while (running) {
         finish_pending_save(false);
@@ -3230,6 +3337,9 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         // client is connected). See debug_server.h.
         publish_input_debug();
         debug_pump();
+#if NDS_STANDARD_REVIEW
+        standard_review.poll();
+#endif
         if (g_frontend_paused != audio_review_paused) {
             // Every previous producer was joined before this safe point.
             // Drop wall-clock audio backlog, then resume through the ordinary
@@ -4192,6 +4302,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         }
         publish_input_debug();
 
+        presented_virtual_stylus=mph_prime_virtual_stylus||generic_virtual_stylus;
         // Quit/control requests are resolved while the producer is joined.
         // Never start another guest transaction after SDL_QUIT/window close.
         if (!running) break;
@@ -4199,32 +4310,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             // SDL events (including F-slot load/save) and the TCP pump remain
             // active. Re-present the joined current image so resize/expose and
             // state loads work while both guest CPUs/device clocks are frozen.
-            uint16_t widths[2] = {256, 256};
-            const uint32_t* pixels[2] = {};
-#if defined(NDS_HAVE_COMPUTE_RENDERER)
-            const auto* survivors = nds_survivor_host_enabled()
-                ? nds_gpu2d_survivor_current() : nullptr;
-            if (survivors) {
-                for (unsigned screen = 0; screen < 2; ++screen) {
-                    widths[screen] = survivors->widths[screen];
-                    pixels[screen] = survivors->native_base[screen];
-                }
-            } else
+            if(!present_current()){compute_failed=true;break;}
+#if NDS_STANDARD_REVIEW
+            standard_review.presented();
 #endif
-            {
-                for (unsigned screen = 0; screen < 2; ++screen) {
-                    pixels[screen] = nds_gpu2d_framebuffer(screen);
-                    if (options.adaptive_screens & (1u << screen))
-                        pixels[screen] = nds_gpu2d_adaptive_framebuffer(
-                            screen, &widths[screen]);
-                }
-            }
-            const auto ticks = present_screens(presentation,
-                pixels[0], widths[0], pixels[1], widths[1], runtime_ui,
-                mph_prime_virtual_stylus || generic_virtual_stylus,
-                mph_virtual_x, mph_virtual_y,
-                savestate_notice.empty() ? nullptr : savestate_notice.c_str());
-            if (!ticks.ok) { compute_failed = true; break; }
             SDL_Delay(16);
             continue;
         }

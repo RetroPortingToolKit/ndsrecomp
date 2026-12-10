@@ -42,6 +42,7 @@ def build_once(args):
              f'-DPython3_EXECUTABLE={sys.executable}', f'-DNDSRECOMP_COMPILE_JOBS={args.jobs}', '-DNDSRECOMP_LINK_JOBS=1',
              '-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DCMAKE_C_FLAGS_DEBUG=-O0 -g0','-DCMAKE_CXX_FLAGS_DEBUG=-O0 -g0']
     flags.append(f'-DNDS_RECOMP_UI_ROOT={(args.ui_root or ENGINE/"third_party/recomp-ui").resolve()}')
+    flags.append('-DNDS_STANDARD_REVIEW=' + ('OFF' if args.profile == 'release' else 'ON'))
     # Keep compiler diagnostics useful without embedding the build machine's
     # source paths in player binaries. Generated code stays in this build tree.
     maps=' '.join(f'"-ffile-prefix-map={p}=."' for p in [ENGINE, manifest.parent, out])
