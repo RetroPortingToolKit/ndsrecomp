@@ -3247,6 +3247,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         std::fprintf(stderr,"[sdl] CPU/render handoff unavailable for selected title/renderer/features; serial fallback\n");
     }
 #endif
+    bool presented_virtual_stylus=false;
     auto present_current = [&]() {
         uint16_t widths[2] = {256,256};const uint32_t *pixels[2]{};
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -3262,7 +3263,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             }
         }
         return present_screens(presentation,pixels[0],widths[0],pixels[1],widths[1],runtime_ui,
-            mph_prime_virtual_stylus||generic_virtual_stylus,mph_virtual_x,mph_virtual_y,
+            presented_virtual_stylus,mph_virtual_x,mph_virtual_y,
             savestate_notice.empty()?nullptr:savestate_notice.c_str()).ok;
     };
     g_frontend_paused = options.start_paused;
@@ -4301,6 +4302,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         }
         publish_input_debug();
 
+        presented_virtual_stylus=mph_prime_virtual_stylus||generic_virtual_stylus;
         // Quit/control requests are resolved while the producer is joined.
         // Never start another guest transaction after SDL_QUIT/window close.
         if (!running) break;
