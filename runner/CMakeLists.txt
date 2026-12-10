@@ -846,7 +846,12 @@ target_compile_definitions(nds_runner PRIVATE
     NDS_AUDIT_DECLARED_PIN="${NDS_AUDIT_DECLARED_PIN}"
     NDS_AUDIT_MANIFEST_SHA256="${NDS_AUDIT_MANIFEST_SHA256}"
     NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>
-    NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>)
+    NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>
+    NDS_STANDARD_REVIEW=$<BOOL:${NDS_STANDARD_REVIEW}>)
+if(NDS_STANDARD_REVIEW)
+    target_sources(nds_runner PRIVATE src/standard_review.cpp)
+    target_link_libraries(nds_runner PRIVATE recomp-diagnostics-core::review)
+endif()
 if(NDS_NATIVE_CPU AND NDS_ARM9_DYNARMIC_ENABLED)
     target_compile_definitions(nds_runner PRIVATE NDS_NATIVE_CPU=1
         NDS_NATIVE_ROM_SHA1="${NDS_TITLE_ROM_SHA1}")

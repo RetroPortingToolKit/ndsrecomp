@@ -366,8 +366,8 @@ bool nds_compute_host_has_visible_context()
     return g_active && g_visible;
 }
 
-bool nds_compute_host_read_presented(std::vector<uint32_t>& pixels,
-                                      unsigned& width, unsigned& height)
+static bool read_presented(std::vector<uint32_t>& pixels,
+                            unsigned& width,unsigned& height,bool full_window)
 {
     width = height = 0;
     const auto content_width=g_presented_width?g_presented_width:g_texture_width;
@@ -375,7 +375,8 @@ bool nds_compute_host_read_presented(std::vector<uint32_t>& pixels,
         !sdl_make_current(g_window, g_context)) return false;
     int dw = 0, dh = 0;
     sdl_get_drawable_size(g_window, &dw, &dh);
-    const auto v = fit_present_viewport(dw, dh, content_width, 192);
+    auto v = fit_present_viewport(dw, dh, content_width, 192);
+    if(full_window){v.x=0;v.y=0;v.width=dw;v.height=dh;}
     if (dw <= 0 || dh <= 0 || uint64_t(v.width) * v.height > 16000000u)
         return false;
     GLint old_fbo, old_pack, old_alignment, old_length, old_rows, old_pixels;
@@ -416,6 +417,14 @@ bool nds_compute_host_read_presented(std::vector<uint32_t>& pixels,
     return true;
 }
 
+bool nds_compute_host_read_presented(std::vector<uint32_t>& pixels,unsigned& w,unsigned& h) {
+    return read_presented(pixels,w,h,false);
+}
+#if NDS_STANDARD_REVIEW
+bool nds_compute_host_read_presented_window(std::vector<uint32_t>& pixels,unsigned& w,unsigned& h) {
+    return read_presented(pixels,w,h,true);
+}
+#endif
 bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
                                   unsigned short fallback_width,
                                   const NdsGpu2dDirectFrame* direct_frame,

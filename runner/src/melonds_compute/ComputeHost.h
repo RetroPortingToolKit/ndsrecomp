@@ -40,6 +40,11 @@ bool nds_compute_host_has_visible_context();
 // ordinary presentation, capture hardware or performance measurements.
 bool nds_compute_host_read_presented(std::vector<uint32_t>& pixels,
                                       unsigned& width, unsigned& height);
+#if NDS_STANDARD_REVIEW
+// Review capture includes the full client canvas, including layout/letterbox.
+bool nds_compute_host_read_presented_window(std::vector<uint32_t>& pixels,
+                                             unsigned& width,unsigned& height);
+#endif
 bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
                                   unsigned short fallback_width,
                                   const NdsGpu2dDirectFrame* direct_frame,
