@@ -12,6 +12,13 @@ initialization. Polling and callbacks run at the existing joined between-frame
 safe point, including while paused. Closing the panel leaves the runtime alive.
 Explicit quit requests ordinary shutdown after the shared listener replies.
 
+The optional launcher argument `--skip-launcher` starts the remembered game
+through the same runner launch path, preserving saved settings, controls and
+Mods. It requires an existing configured game image; otherwise it reports an
+error and asks the caller to select one through the normal launcher first.
+The default continues to show the launcher. This option does not enable review
+capabilities in player builds.
+
 Case `prepare` may name a `state` path. The native state loader retains its actual
 build/ROM identity and network eligibility checks. An incompatible state reports
 `failed` and stays paused; there is no compatibility migration or identity bypass.
