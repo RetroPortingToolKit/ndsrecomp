@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "title": "Nintendo DS developer review",
+  "store": "review-results",
+  "games": [
+    {
+      "id": "ds-title",
+      "title": "Your DS Title",
+      "system": "Nintendo DS",
+      "launch": ["./nds-recomp.exe"],
+      "launch_direct": ["./nds-recomp.exe"],
+      "launch_direct_env": {"LNG_SCRIPT": "wait-ready;play"},
+      "env": {
+        "APPDATA": "{profile_dir}",
+        "LOCALAPPDATA": "{profile_dir}",
+        "__GL_SHADER_DISK_CACHE_PATH": "{profile_dir}"
+      },
+      "endpoint": "review",
+      "seed": "once",
+      "build": {"purpose": "developer"}
+    }
+  ],
+  "cases": [
+    {
+      "id": "review-controls",
+      "game": "ds-title",
+      "title": "Review the current scene",
+      "steps": [
+        "Open the launcher and select your original game image for this review profile.",
+        "Press Play, or use Skip Launcher on a later opening to start through Play automatically.",
+        "Check both game screens and try the controls. Record your result and any notes."
+      ],
+      "expected": "The intended scene appears on both screens and controls respond as expected."
+    }
+  ]
+}
