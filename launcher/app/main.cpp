@@ -2394,9 +2394,7 @@ void capture_launcher_settings(
 
 #ifndef NDS_APPLICATION_NO_MAIN
 int main(int argc, char** argv) {
-    bool skip_launcher = false;
-    for (int i = 1; i < argc; ++i)
-        if (std::strcmp(argv[i], "--skip-launcher") == 0) skip_launcher = true;
+    (void)argc;
 
     RecompLauncherCSettings settings{};
     settings.output_method = 2;
@@ -2568,26 +2566,10 @@ int main(int argc, char** argv) {
         }
     }
     char selected_rom[1024]{};
-    int result = 0;
-    if (skip_launcher) {
-        rom_error.clear();
-        if (!std::filesystem::is_regular_file(default_rom, rom_error)) {
-            std::fprintf(stderr, "Select a game image in the launcher before using --skip-launcher.\n");
-            return 3;
-        }
-        const auto utf8 = default_rom.u8string();
-        const std::string image(utf8.begin(), utf8.end());
-        if (image.size() >= sizeof(selected_rom)) {
-            std::fprintf(stderr, "The configured game image path is too long.\n");
-            return 3;
-        }
-        copy_text(selected_rom, image.c_str());
-    } else {
-        result = recomp_launcher_run_window(
-            NDS_TITLE_NAME " - Launcher", &settings, &game,
-            exe.string().c_str(), default_rom.string().c_str(),
-            selected_rom, sizeof(selected_rom));
-    }
+    const int result = recomp_launcher_run_window(
+        NDS_TITLE_NAME " - Launcher", &settings, &game,
+        exe.string().c_str(), default_rom.string().c_str(),
+        selected_rom, sizeof(selected_rom));
     if (result == 2) {
         std::fprintf(stderr, "recomp-ui unavailable\n");
         return 2;
