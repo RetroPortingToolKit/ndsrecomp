@@ -521,7 +521,9 @@ struct NdsFrontendInputDebugState {
     int separate;
     int pip;
     NdsScreenRect bottom_touch;
-    int canvas_width, canvas_height;
+    // Canvas of the window that owns the touch screen (frontend presentation
+    // geometry), so synthesized touches invert the same layout as the mouse.
+    int bottom_canvas_width, bottom_canvas_height, bottom_canvas_integer;
 };
 
 // `shift` sets the Shift modifier on the synthesized event. The savestate

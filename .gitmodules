@@ -25,3 +25,6 @@
 [submodule "external/dynarmic"]
 	path = external/dynarmic
 	url = https://github.com/RetroPortingToolKit/nds-dynarmic.git
+[submodule "external/recomp-presentation-core"]
+	path = external/recomp-presentation-core
+	url = https://github.com/RetroPortingToolKit/recomp-presentation-core.git

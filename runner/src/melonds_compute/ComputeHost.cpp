@@ -21,6 +21,8 @@
 #include "PresentShaders.h"
 #include "CpuSurvivorHost.h"
 
+#include <retro_presentation/layout.hpp>
+
 namespace
 {
 SDL_Window* g_window = nullptr;
@@ -120,39 +122,6 @@ void sdl_get_drawable_size(SDL_Window* window, int* width, int* height)
 #else
     SDL_GL_GetDrawableSize(window, width, height);
 #endif
-}
-
-struct PresentViewport {
-    int x = 0;
-    int y = 0;
-    int width = 0;
-    int height = 0;
-};
-
-PresentViewport fit_present_viewport(int drawable_width, int drawable_height,
-                                     int content_width, int content_height)
-{
-    PresentViewport viewport{};
-    if (drawable_width <= 0 || drawable_height <= 0 ||
-        content_width <= 0 || content_height <= 0) {
-        return viewport;
-    }
-
-    viewport.width = drawable_width;
-    viewport.height = static_cast<int>(
-        static_cast<long long>(drawable_width) * content_height /
-        content_width);
-    if (viewport.height > drawable_height) {
-        viewport.height = drawable_height;
-        viewport.width = static_cast<int>(
-            static_cast<long long>(drawable_height) * content_width /
-            content_height);
-    }
-    if (viewport.width < 1) viewport.width = 1;
-    if (viewport.height < 1) viewport.height = 1;
-    viewport.x = (drawable_width - viewport.width) / 2;
-    viewport.y = (drawable_height - viewport.height) / 2;
-    return viewport;
 }
 
 using nds_compute_present::kPresentVertex;
@@ -375,7 +344,8 @@ static bool read_presented(std::vector<uint32_t>& pixels,
         !sdl_make_current(g_window, g_context)) return false;
     int dw = 0, dh = 0;
     sdl_get_drawable_size(g_window, &dw, &dh);
-    auto v = fit_present_viewport(dw, dh, content_width, 192);
+    auto v = retro::presentation::compute_adaptive_presentation_layout(
+        dw, dh, int(content_width), 192);
     if(full_window){v.x=0;v.y=0;v.width=dw;v.height=dh;}
     if (dw <= 0 || dh <= 0 || uint64_t(v.width) * v.height > 16000000u)
         return false;
@@ -506,8 +476,9 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
     int drawable_width = 0;
     int drawable_height = 0;
     sdl_get_drawable_size(g_window, &drawable_width, &drawable_height);
-    const PresentViewport viewport =
-        fit_present_viewport(drawable_width, drawable_height, width, 192);
+    // Largest contained fit, rounded to drawable pixels.
+    const auto viewport = retro::presentation::compute_adaptive_presentation_layout(
+        drawable_width, drawable_height, int(width), 192);
     glClearColor(0.f, 0.f, 0.f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);

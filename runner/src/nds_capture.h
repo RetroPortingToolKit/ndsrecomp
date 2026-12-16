@@ -26,6 +26,13 @@
 #include <string>
 #include <vector>
 
+#include "presentation_geometry.h"
+
+// Opaque ARGB8888 canvas -> RGB PNG (recomp-presentation-core encoder);
+// defined in frontend.cpp so the encoder is compiled once.
+bool nds_capture_write_png(const std::string& path, const uint32_t* pixels,
+                           int width, int height);
+
 struct NdsCaptureOptions {
     bool enabled = false;
     std::string out_dir, wav_path, input_path, layout = "stacked";
@@ -86,23 +93,27 @@ public:
         canvas_.assign(size_t(W) * H, 0xFF141414u);
         if (opt.layout == "top-large") {
             // Top screen fills the canvas height; the touch screen sits inset at the bottom-right.
-            const double ts = std::min(double(W) / tw, double(H) / 192.0);
-            const int tdw = int(tw * ts), tdh = int(192 * ts);
-            blit(top, tw, (W - tdw) / 2, (H - tdh) / 2, tdw, tdh, true);
+            const NdsWindowCanvas canvas{tw, 192, NdsCanvasFit::Adaptive};
+            const auto t = nds_canvas_rect_to_device(nds_canvas_layout(canvas, W, H), canvas, {0, 0, tw, 192});
+            blit(top, tw, t.x, t.y, t.w, t.h);
             const int bw_px = W / 4, bh_px = bw_px * 192 / std::max(bw, 1);
-            blit(bottom, bw, W - bw_px - W / 64, H - bh_px - H / 36, bw_px, bh_px, false);
+            blit(bottom, bw, W - bw_px - W / 64, H - bh_px - H / 36, bw_px, bh_px);
         } else {
-            const int lw = std::max(tw, bw);
-            const double s = std::min(double(W) / lw, double(H) / 384.0);
-            const int y0 = int((H - 384 * s) / 2.0);
-            const int tdw = int(tw * s), bdw = int(bw * s), dh = int(192 * s);
-            blit(top, tw, (W - tdw) / 2, y0, tdw, dh, false);
-            blit(bottom, bw, (W - bdw) / 2, y0 + dh, bdw, dh, false);
+            // The window's stacked arrangement, fitted to the capture canvas.
+            const auto placement = nds_screen_placement(NdsScreenLayout::Stacked, tw, bw);
+            const NdsWindowCanvas canvas{placement.width, placement.height, NdsCanvasFit::Adaptive};
+            const auto layout = nds_canvas_layout(canvas, W, H);
+            const uint32_t* sources[2]{top, bottom};
+            const int widths[2]{tw, bw};
+            for (int screen = 0; screen < 2; ++screen) {
+                const auto r = nds_canvas_rect_to_device(layout, canvas, placement.screens[screen]);
+                blit(sources[screen], widths[screen], r.x, r.y, r.w, r.h);
+            }
         }
         char name[64];
         std::snprintf(name, sizeof name, "frame_%06ld.png", number);
         const std::string path = (std::filesystem::path(opt.out_dir) / name).string();
-        if (png(path)) {
+        if (nds_capture_write_png(path, canvas_.data(), W, H)) {
             ++written_;
         } else {
             std::fprintf(stderr, "capture: cannot write frame '%s'\n", path.c_str());
@@ -131,7 +142,6 @@ private:
     int rate_ = 32728;
     bool failed_ = false;
     std::vector<uint32_t> canvas_;
-    std::vector<uint8_t> z_;
 
     bool in_range(long frame) const {
         return frame >= std::max(1l, opt.from) && (opt.to < 0 || frame <= opt.to);
@@ -167,7 +177,7 @@ private:
         std::stable_sort(steps_.begin(), steps_.end(), [](auto& a, auto& b) { return a.first < b.first; });
     }
     // Bilinear blit of a w x 192 ARGB screen into the canvas rectangle.
-    void blit(const uint32_t* src, int sw, int dx, int dy, int dw, int dh, bool) {
+    void blit(const uint32_t* src, int sw, int dx, int dy, int dw, int dh) {
         if (dw <= 0 || dh <= 0 || !src) return;
         for (int y = 0; y < dh; ++y) {
             const int cy = dy + y; if (cy < 0 || cy >= opt.height) continue;
@@ -198,41 +208,5 @@ private:
         return std::fseek(wav_, 0, SEEK_SET) == 0 &&
             std::fwrite(h, 1, sizeof h, wav_) == sizeof h &&
             std::fseek(wav_, 0, SEEK_END) == 0;
-    }
-    static void be32(uint8_t* p, uint32_t v) { p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v); }
-    static uint32_t crc(uint32_t c, const uint8_t* p, size_t n) {
-        static uint32_t table[256]; static bool init = false;
-        if (!init) { for (uint32_t i = 0; i < 256; ++i) { uint32_t x = i; for (int k = 0; k < 8; ++k) x = x & 1 ? 0xEDB88320u ^ (x >> 1) : x >> 1; table[i] = x; } init = true; }
-        c = ~c; while (n--) c = table[(c ^ *p++) & 255] ^ (c >> 8); return ~c;
-    }
-    static void chunk(std::FILE* f, const char* type, const uint8_t* d, size_t n) {
-        uint8_t head[8]; be32(head, uint32_t(n)); std::memcpy(head + 4, type, 4); std::fwrite(head, 1, 8, f);
-        uint32_t c = crc(0, reinterpret_cast<const uint8_t*>(type), 4);
-        if (n) { std::fwrite(d, 1, n, f); c = crc(c, d, n); }
-        uint8_t tail[4]; be32(tail, c); std::fwrite(tail, 1, 4, f);
-    }
-    // RGB24 PNG with stored deflate blocks (no zlib); an intermediate that
-    // tools/frames_to_raw.py packs into a lossless clip.
-    bool png(const std::string& path) {
-        std::FILE* f = std::fopen(path.c_str(), "wb");
-        if (!f) return false;
-        static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10}; std::fwrite(sig, 1, 8, f);
-        const int w = opt.width, h = opt.height;
-        uint8_t ihdr[13]; be32(ihdr, uint32_t(w)); be32(ihdr + 4, uint32_t(h)); ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = ihdr[11] = ihdr[12] = 0;
-        chunk(f, "IHDR", ihdr, 13);
-        const size_t row = size_t(w) * 3 + 1, raw = row * size_t(h), blocks = (raw + 65534) / 65535;
-        z_.resize(2 + raw + blocks * 5 + 4); size_t zo = 0; z_[zo++] = 0x78; z_[zo++] = 0x01;
-        uint32_t a = 1, b = 0; size_t done = 0, in_block = 0;
-        for (int y = 0; y < h; ++y) for (size_t x = 0; x <= size_t(w) * 3; ++x) {
-            if (!in_block) { size_t take = std::min<size_t>(raw - done, 65535);
-                z_[zo] = done + take == raw; z_[zo + 1] = uint8_t(take); z_[zo + 2] = uint8_t(take >> 8); z_[zo + 3] = uint8_t(~take); z_[zo + 4] = uint8_t((~take) >> 8); zo += 5; in_block = take; }
-            uint8_t v = 0;
-            if (x) { size_t px = (x - 1) / 3, ch = (x - 1) % 3; v = uint8_t(canvas_[size_t(y) * w + px] >> (16 - 8 * ch)); }
-            z_[zo++] = v; a = (a + v) % 65521u; b = (b + a) % 65521u; --in_block; ++done;
-        }
-        be32(&z_[zo], (b << 16) | a); zo += 4;
-        chunk(f, "IDAT", z_.data(), zo); chunk(f, "IEND", nullptr, 0);
-        const bool written = std::ferror(f) == 0;
-        return std::fclose(f) == 0 && written;
     }
 };
