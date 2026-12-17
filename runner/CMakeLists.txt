@@ -1350,6 +1350,9 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   add_executable(screen_layout_test tests/screen_layout_test.cpp)
   target_include_directories(screen_layout_test PRIVATE src)
   add_test(NAME screen_layout_test COMMAND screen_layout_test)
+  add_executable(presentation_geometry_test tests/presentation_geometry_test.cpp)
+  target_include_directories(presentation_geometry_test PRIVATE src)
+  add_test(NAME presentation_geometry_test COMMAND presentation_geometry_test)
 
   add_executable(wfc_provider_test
       tests/wfc_provider_test.cpp

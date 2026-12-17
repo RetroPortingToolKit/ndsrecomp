@@ -47,6 +47,12 @@
 #include "melonds_compute/CpuSurvivorHost.h"
 #include "gpu3d_survivors.h"
 #endif
+#include <retro_presentation/png.h>
+
+bool nds_capture_write_png(const std::string& path, const uint32_t* pixels,
+                           int width, int height) {
+    return rp_png_write_argb(path.c_str(), pixels, width, height, width) == 0;
+}
 
 namespace {
 // Written per presented frame by the frontend loop, read from the same
@@ -227,6 +233,8 @@ void observe_top_black_bands(const uint32_t* pixels, uint64_t frame,
 
 #include "frontend_latency.h"
 #include "frontend_window_pair.h"
+#include "presentation_geometry.h"
+#include <retro_presentation/pacing.h>
 
 namespace {
 
@@ -724,7 +732,8 @@ MphPrimeBindingSet make_mph_prime_bindings(
 }
 constexpr int kWindowScale = 2;
 constexpr uint64_t kSystemCyclesPerFrame = 2130ull * 263ull;
-constexpr int kAudioFrequency = 33513982 / 1024;
+constexpr uint32_t kSystemClockHz = 33513982u;
+constexpr int kAudioFrequency = kSystemClockHz / 1024;
 constexpr uint32_t kAudioQueueFrames = 2048;
 // Playback starts only once kAudioStartFrames (~1.5 s) are queued. The cold
 // boot's frames ~5-131 emulate below real time with a measured cumulative
@@ -1326,6 +1335,9 @@ struct FrontendPresentation {
     int screen_widths[2]{kScreenWidth, kScreenWidth};
     int canvas_width = kScreenWidth;
     int canvas_height = kScreenHeight * 2;
+    // Per window: the logical canvas its LCDs are arranged on and how that
+    // canvas fits the drawable. Drawing and pointer mapping share it.
+    NdsWindowCanvas canvases[2];
     int sample_scale = 1;
     uint8_t antialiasing = 0;
 };
@@ -1530,15 +1542,6 @@ bool set_window_fullscreen(SDL_Window* window, NdsFullscreenMode mode) {
 #endif
 }
 
-bool set_render_logical_size(SDL_Renderer* renderer, int width, int height) {
-#if defined(NDS_HAVE_SDL3)
-    return SDL_SetRenderLogicalPresentation(
-        renderer, width, height, SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
-#else
-    return SDL_RenderSetLogicalSize(renderer, width, height) == 0;
-#endif
-}
-
 // Current refresh rate of the display the window sits on, in whole Hz, or 0
 // when SDL cannot answer (SDL_GetError() then carries the reason). The frame
 // interpolation gate is the only consumer: it refuses to insert a synthetic
@@ -1562,60 +1565,74 @@ int window_refresh_hz(SDL_Window* window) {
 #endif
 }
 
+// Drawable size in pixels of one presentation window: the SDL renderer's
+// output when it has one, otherwise the GL window's drawable.
+bool window_pixel_size(const FrontendPresentation& presentation, int window,
+                       int* width, int* height) {
+    *width = *height = 0;
+    SDL_Renderer* renderer = presentation.renderers[window];
+    if (presentation.gl_top && (window == 0 || presentation.pip)) renderer = nullptr;
+#if defined(NDS_HAVE_SDL3)
+    if (renderer) return SDL_GetCurrentRenderOutputSize(renderer, width, height);
+    return presentation.windows[window] &&
+           SDL_GetWindowSizeInPixels(presentation.windows[window], width, height);
+#else
+    if (renderer) return SDL_GetRendererOutputSize(renderer, width, height) == 0;
+    if (!presentation.windows[window]) return false;
+    SDL_GL_GetDrawableSize(presentation.windows[window], width, height);
+    return *width > 0 && *height > 0;
+#endif
+}
+
+// One SDL renderer's canvas fitted to its current drawable. All SDL drawing
+// below is expressed in canvas coordinates and mapped here.
+struct CanvasView {
+    SDL_Renderer* renderer = nullptr;
+    NdsWindowCanvas canvas;
+    NdsPresentationLayout layout;
+    SDL_FRect map(const SDL_Rect& r) const {
+        const auto p = nds_canvas_rect_to_pixels(layout, canvas, r.x, r.y, r.w, r.h);
+        return {p.x, p.y, p.w, p.h};
+    }
+};
+
+CanvasView canvas_view(const FrontendPresentation& presentation, int window) {
+    CanvasView view;
+    view.renderer = presentation.renderers[window];
+    view.canvas = presentation.canvases[window];
+    int width = 0, height = 0;
+    if (window_pixel_size(presentation, window, &width, &height))
+        view.layout = nds_canvas_layout(view.canvas, width, height);
+    return view;
+}
+
 void convert_mouse_event_to_logical_coordinates(
     SDL_Event& event, const FrontendPresentation& presentation) {
-    if (presentation.pip && presentation.gl_top) {
-        auto convert = [&](auto& mouse) {
-            int width{}, height{};
-            SDL_GetWindowSize(presentation.windows[0], &width, &height);
-            const float scale = std::min(float(width)/presentation.canvas_width,
-                                         float(height)/presentation.canvas_height);
-            if (scale > 0) {
-                mouse.x = (mouse.x - (width-presentation.canvas_width*scale)/2) / scale;
-                mouse.y = (mouse.y - (height-presentation.canvas_height*scale)/2) / scale;
-            }
-        };
-        if ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) &&
-            event.button.windowID == presentation.window_ids[0]) convert(event.button);
-        else if (event.type == SDL_MOUSEMOTION && event.motion.windowID == presentation.window_ids[0]) convert(event.motion);
-        return;
-    }
+    const bool button = event.type == SDL_MOUSEBUTTONDOWN ||
+                        event.type == SDL_MOUSEBUTTONUP;
+    if (!button && event.type != SDL_MOUSEMOTION) return;
+    const uint32_t window_id = button ? event.button.windowID : event.motion.windowID;
+    const int window = window_id == presentation.window_ids[0] ? 0 :
+                       window_id == presentation.window_ids[1] ? 1 : -1;
+    if (window < 0 || !presentation.canvases[window].valid()) return;
+    int window_width = 0, window_height = 0, pixel_width = 0, pixel_height = 0;
+    SDL_GetWindowSize(presentation.windows[window], &window_width, &window_height);
+    if (!window_pixel_size(presentation, window, &pixel_width, &pixel_height)) return;
+    auto convert = [&](auto& mouse) {
+        float x = 0.0f, y = 0.0f;
+        nds_window_point_to_canvas(presentation.canvases[window],
+            window_width, window_height, pixel_width, pixel_height,
+            float(mouse.x), float(mouse.y), &x, &y);
 #if defined(NDS_HAVE_SDL3)
-    auto renderer_for_window = [&](uint32_t window_id) -> SDL_Renderer* {
-        for (int screen = 0; screen < 2; ++screen) {
-            if (window_id == presentation.window_ids[screen])
-                return presentation.renderers[screen];
-        }
-        return nullptr;
-    };
-    if (event.type == SDL_MOUSEBUTTONDOWN ||
-        event.type == SDL_MOUSEBUTTONUP) {
-        if (SDL_Renderer* renderer =
-                renderer_for_window(event.button.windowID)) {
-            float x = event.button.x;
-            float y = event.button.y;
-            if (SDL_RenderCoordinatesFromWindow(
-                    renderer, event.button.x, event.button.y, &x, &y)) {
-                event.button.x = x;
-                event.button.y = y;
-            }
-        }
-    } else if (event.type == SDL_MOUSEMOTION) {
-        if (SDL_Renderer* renderer =
-                renderer_for_window(event.motion.windowID)) {
-            float x = event.motion.x;
-            float y = event.motion.y;
-            if (SDL_RenderCoordinatesFromWindow(
-                    renderer, event.motion.x, event.motion.y, &x, &y)) {
-                event.motion.x = x;
-                event.motion.y = y;
-            }
-        }
-    }
+        mouse.x = x;
+        mouse.y = y;
 #else
-    (void)event;
-    (void)presentation;
+        mouse.x = static_cast<int>(std::floor(x));
+        mouse.y = static_cast<int>(std::floor(y));
 #endif
+    };
+    if (button) convert(event.button);
+    else convert(event.motion);
 }
 
 bool set_texture_scale_nearest(SDL_Texture* texture) {
@@ -1626,42 +1643,31 @@ bool set_texture_scale_nearest(SDL_Texture* texture) {
 #endif
 }
 
-void render_texture(SDL_Renderer* renderer, SDL_Texture* texture,
-                    const SDL_Rect* destination) {
+// Whole current render target (the supersampling intermediate).
+void render_texture_fill_target(SDL_Renderer* renderer, SDL_Texture* texture) {
 #if defined(NDS_HAVE_SDL3)
-    SDL_FRect dst{};
-    const SDL_FRect* dst_ptr = nullptr;
-    if (destination) {
-        dst.x = static_cast<float>(destination->x);
-        dst.y = static_cast<float>(destination->y);
-        dst.w = static_cast<float>(destination->w);
-        dst.h = static_cast<float>(destination->h);
-        dst_ptr = &dst;
-    }
-    SDL_RenderTexture(renderer, texture, nullptr, dst_ptr);
+    SDL_RenderTexture(renderer, texture, nullptr, nullptr);
 #else
-    SDL_RenderCopy(renderer, texture, nullptr, destination);
+    SDL_RenderCopy(renderer, texture, nullptr, nullptr);
 #endif
 }
 
-void render_line(SDL_Renderer* renderer, int x1, int y1, int x2, int y2) {
+void render_texture(const CanvasView& view, SDL_Texture* texture,
+                    const SDL_Rect& destination) {
+    const SDL_FRect dst = view.map(destination);
 #if defined(NDS_HAVE_SDL3)
-    SDL_RenderLine(renderer, static_cast<float>(x1), static_cast<float>(y1),
-                   static_cast<float>(x2), static_cast<float>(y2));
+    SDL_RenderTexture(view.renderer, texture, nullptr, &dst);
 #else
-    SDL_RenderDrawLine(renderer, x1, y1, x2, y2);
+    SDL_RenderCopyF(view.renderer, texture, nullptr, &dst);
 #endif
 }
 
-void fill_rect(SDL_Renderer* renderer, const SDL_Rect& rect) {
+void fill_rect(const CanvasView& view, const SDL_Rect& rect) {
+    const SDL_FRect frect = view.map(rect);
 #if defined(NDS_HAVE_SDL3)
-    const SDL_FRect frect{static_cast<float>(rect.x),
-                          static_cast<float>(rect.y),
-                          static_cast<float>(rect.w),
-                          static_cast<float>(rect.h)};
-    SDL_RenderFillRect(renderer, &frect);
+    SDL_RenderFillRect(view.renderer, &frect);
 #else
-    SDL_RenderFillRect(renderer, &rect);
+    SDL_RenderFillRectF(view.renderer, &frect);
 #endif
 }
 
@@ -1715,9 +1721,10 @@ const char* notice_glyph(char ch) {
     }
 }
 
-void draw_savestate_notice(SDL_Renderer* renderer,
+void draw_savestate_notice(const CanvasView& view,
                            const SDL_Rect& screen,
                            const char* text) {
+    SDL_Renderer* renderer = view.renderer;
     if (!renderer || !text || !*text) return;
     constexpr int kColumns = 40;
     constexpr int kRows = 5;
@@ -1728,7 +1735,7 @@ void draw_savestate_notice(SDL_Renderer* renderer,
                               kColumns * kGlyphWidth + 6,
                               kRows * kGlyphHeight + 4};
     SDL_SetRenderDrawColor(renderer, 10, 10, 10, 255);
-    fill_rect(renderer, background);
+    fill_rect(view, background);
     SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
     int row = 0;
     int column = 0;
@@ -1746,7 +1753,7 @@ void draw_savestate_notice(SDL_Renderer* renderer,
                 const SDL_Rect pixel{
                     background.x + 3 + column * kGlyphWidth + gx,
                     background.y + 2 + row * kGlyphHeight + gy, 1, 1};
-                fill_rect(renderer, pixel);
+                fill_rect(view, pixel);
             }
         }
         ++column;
@@ -1912,31 +1919,24 @@ bool create_presentation(const NdsFrontendOptions& options,
         return false;
     }
 
+    // Window canvases: stacked and separate LCDs present at whole-pixel
+    // multiples; picture-in-picture uses the largest contained fit. A
+    // separate GL top window maps no pointer (its LCD is not touchable).
+    if (presentation.separate) {
+        for (int screen = 0; screen < 2; ++screen)
+            presentation.canvases[screen] = {presentation.screen_widths[screen],
+                                             kScreenHeight, NdsCanvasFit::Integer};
+        if (presentation.gl_top) presentation.canvases[0] = {};
+    } else {
+        presentation.canvases[0] = {presentation.canvas_width, presentation.canvas_height,
+            presentation.pip ? NdsCanvasFit::Adaptive : NdsCanvasFit::Integer};
+        presentation.canvases[1] = presentation.canvases[0];
+    }
     for (int screen = 0; screen < 2; ++screen) {
         if ((screen == 0 || presentation.pip) && presentation.gl_top) {
             presentation.window_ids[screen] =
                 SDL_GetWindowID(presentation.windows[screen]);
             continue;
-        }
-        const int logical_height =
-            !presentation.separate && screen == 0
-                ? presentation.canvas_height : kScreenHeight;
-        if (screen == 0 || presentation.separate) {
-            set_render_logical_size(
-                presentation.renderers[screen],
-                presentation.separate
-                    ? presentation.screen_widths[screen]
-                    : presentation.canvas_width,
-                logical_height);
-#if defined(NDS_HAVE_SDL3)
-            if (presentation.pip)
-                SDL_SetRenderLogicalPresentation(presentation.renderers[screen],
-                    presentation.canvas_width, presentation.canvas_height, SDL_LOGICAL_PRESENTATION_LETTERBOX);
-#endif
-#if !defined(NDS_HAVE_SDL3)
-            SDL_RenderSetIntegerScale(presentation.renderers[screen],
-                                      presentation.pip ? SDL_FALSE : SDL_TRUE);
-#endif
         }
         presentation.textures[screen] = SDL_CreateTexture(
             presentation.renderers[screen], SDL_PIXELFORMAT_ARGB8888,
@@ -1984,15 +1984,15 @@ bool create_presentation(const NdsFrontendOptions& options,
     return true;
 }
 
-void render_screen(FrontendPresentation& presentation, int screen,
-                   const SDL_Rect& destination, uint8_t opacity = 255) {
+void render_screen(FrontendPresentation& presentation, const CanvasView& view,
+                   int screen, const SDL_Rect& destination, uint8_t opacity = 255) {
     SDL_Renderer* renderer = presentation.renderers[screen];
     SDL_Texture* source = presentation.textures[screen];
     if (presentation.sample_scale > 1 && presentation.sample_targets[screen]) {
         SDL_SetRenderTarget(renderer, presentation.sample_targets[screen]);
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
-        render_texture(renderer, source, nullptr);
+        render_texture_fill_target(renderer, source);
         SDL_SetRenderTarget(renderer, nullptr);
         source = presentation.sample_targets[screen];
     }
@@ -2005,7 +2005,7 @@ void render_screen(FrontendPresentation& presentation, int screen,
         SDL_SetTextureBlendMode(source, SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(source, opacity);
     }
-    render_texture(renderer, source, &destination);
+    render_texture(view, source, destination);
     if (opacity != 255) {
         SDL_SetTextureAlphaMod(source, alpha);
         SDL_SetTextureBlendMode(source, blend);
@@ -2020,18 +2020,19 @@ struct PresentationTicks {
     bool ok = true;
 };
 
-void draw_virtual_stylus(SDL_Renderer* renderer, const SDL_Rect& destination,
+void draw_virtual_stylus(const CanvasView& view, const SDL_Rect& destination,
                          float stylus_x, float stylus_y) {
     const int x = destination.x + static_cast<int>(
         std::lround(stylus_x * destination.w / 256.0f));
     const int y = destination.y + static_cast<int>(
         std::lround(stylus_y * destination.h / 192.0f));
 
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    render_line(renderer, x - 5, y, x - 2, y);
-    render_line(renderer, x + 2, y, x + 5, y);
-    render_line(renderer, x, y - 5, x, y - 2);
-    render_line(renderer, x, y + 2, x, y + 5);
+    // Four one-canvas-pixel arms with a 3-pixel gap, as inclusive segments.
+    SDL_SetRenderDrawColor(view.renderer, 255, 255, 255, 255);
+    fill_rect(view, SDL_Rect{x - 5, y, 4, 1});
+    fill_rect(view, SDL_Rect{x + 2, y, 4, 1});
+    fill_rect(view, SDL_Rect{x, y - 5, 1, 4});
+    fill_rect(view, SDL_Rect{x, y + 2, 1, 4});
 }
 
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -2216,16 +2217,12 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         auto* renderer=presentation.renderers[1];
         const unsigned w=survivors->widths[1];
         const SDL_Rect destination{0,0,int(w),192};
+        const CanvasView view=canvas_view(presentation,1);
         SDL_Texture* gpu_bottom=nullptr;
         if(survivors->needs_gpu[1]&&!survivors->capture) {
-            int dw{},dh{};
-#if defined(NDS_HAVE_SDL3)
-            SDL_GetCurrentRenderOutputSize(renderer,&dw,&dh);
-#else
-            SDL_GetRendererOutputSize(renderer,&dw,&dh);
-#endif
-            int vw=std::max(dw,1),vh=std::max(1,int(int64_t(vw)*192/w));
-            if(vh>dh){vh=std::max(dh,1);vw=std::max(1,int(int64_t(vh)*w/192));}
+            // Render the GPU image at the exact presented size of its LCD.
+            const auto shown=nds_canvas_rect_to_device(view.layout,view.canvas,{0,0,int(w),192});
+            const int vw=shown.w,vh=shown.h;
             black.clear();white.clear();overlay(1,black,white);
             NdsComputePresentTicks bottom{};
             gpu_bottom=nds_survivor_host_present_bottom(survivors,vw,vh,
@@ -2251,13 +2248,13 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         }
         auto start=SDL_GetPerformanceCounter();
         SDL_SetRenderDrawColor(renderer,20,20,20,255);SDL_RenderClear(renderer);
-        if(gpu_bottom)render_texture(renderer,gpu_bottom,&destination);
-        else render_screen(presentation,1,destination);
+        if(gpu_bottom)render_texture(view,gpu_bottom,destination);
+        else render_screen(presentation,view,1,destination);
         if(virtual_stylus_visible) {
             const SDL_Rect touch{int(w-256)/2,0,256,192};
-            draw_virtual_stylus(renderer,touch,virtual_stylus_x,virtual_stylus_y);
+            draw_virtual_stylus(view,touch,virtual_stylus_x,virtual_stylus_y);
         }
-        draw_savestate_notice(renderer,destination,savestate_notice);
+        draw_savestate_notice(view,destination,savestate_notice);
         ticks.draw+=SDL_GetPerformanceCounter()-start;
         start=SDL_GetPerformanceCounter();review_present_renderer(renderer,1);
         ticks.swap+=SDL_GetPerformanceCounter()-start;
@@ -2299,13 +2296,14 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
             0, 0, presentation.screen_widths[1], kScreenHeight};
         SDL_Renderer* renderer = presentation.renderers[1];
         start = SDL_GetPerformanceCounter();
+        const CanvasView view = canvas_view(presentation, 1);
         SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
         SDL_RenderClear(renderer);
-        render_screen(presentation, 1, screen_rect);
+        render_screen(presentation, view, 1, screen_rect);
         if (virtual_stylus_visible)
-            draw_virtual_stylus(renderer, screen_rect,
+            draw_virtual_stylus(view, screen_rect,
                                 virtual_stylus_x, virtual_stylus_y);
-        draw_savestate_notice(renderer, screen_rect, savestate_notice);
+        draw_savestate_notice(view, screen_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
         start = SDL_GetPerformanceCounter();
         review_present_renderer(renderer,1);
@@ -2325,6 +2323,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
     if (!presentation.separate) {
         SDL_Renderer* renderer = presentation.renderers[0];
         start = SDL_GetPerformanceCounter();
+        const CanvasView view = canvas_view(presentation, 0);
         SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
         SDL_RenderClear(renderer);
         const auto placement=nds_screen_placement(presentation.pip?NdsScreenLayout::PictureInPicture:NdsScreenLayout::Stacked,
@@ -2335,14 +2334,14 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
             if(!virtual_stylus_visible)return;
             const auto r=nds_bottom_touch_rect(placement,presentation.screen_widths[1]);
             const SDL_Rect touch{r.x,r.y,r.w,r.h};
-            draw_virtual_stylus(renderer,touch,virtual_stylus_x,virtual_stylus_y);
+            draw_virtual_stylus(view,touch,virtual_stylus_x,virtual_stylus_y);
         };
-        render_screen(presentation,int(placement.main_screen),placement.main_screen?bottom_rect:top_rect);
+        render_screen(presentation,view,int(placement.main_screen),placement.main_screen?bottom_rect:top_rect);
         if(placement.main_screen==1)pointer();
-        render_screen(presentation,int(placement.main_screen^1u),placement.main_screen?top_rect:bottom_rect,
+        render_screen(presentation,view,int(placement.main_screen^1u),placement.main_screen?top_rect:bottom_rect,
             nds_screen_opacity(placement,placement.main_screen^1u));
         if(placement.main_screen==0)pointer();
-        draw_savestate_notice(renderer, presentation.pip?(placement.main_screen?bottom_rect:top_rect):bottom_rect, savestate_notice);
+        draw_savestate_notice(view, presentation.pip?(placement.main_screen?bottom_rect:top_rect):bottom_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
         start = SDL_GetPerformanceCounter();
         review_present_renderer(renderer,0);
@@ -2355,14 +2354,15 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
             0, 0, presentation.screen_widths[screen], kScreenHeight};
         SDL_Renderer* renderer = presentation.renderers[screen];
         start = SDL_GetPerformanceCounter();
+        const CanvasView view = canvas_view(presentation, screen);
         SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
         SDL_RenderClear(renderer);
-        render_screen(presentation, screen, screen_rect);
+        render_screen(presentation, view, screen, screen_rect);
         if (screen == 1 && virtual_stylus_visible)
-            draw_virtual_stylus(renderer, screen_rect,
+            draw_virtual_stylus(view, screen_rect,
                                 virtual_stylus_x, virtual_stylus_y);
         if (screen == 1)
-            draw_savestate_notice(renderer, screen_rect, savestate_notice);
+            draw_savestate_notice(view, screen_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
         start = SDL_GetPerformanceCounter();
         review_present_renderer(renderer,unsigned(screen));
@@ -3059,6 +3059,23 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     uint64_t fps_frames = 0;
     uint64_t fps_start = SDL_GetPerformanceCounter();
     const uint64_t frequency = SDL_GetPerformanceFrequency();
+    // Host cadence wherever no audio queue paces the loop: paused re-presents
+    // and sessions without an audio device. One DS frame is
+    // kSystemCyclesPerFrame cycles of the system clock, kept as an exact ratio.
+    RetroFramePacer host_pacer{};
+    if (!retro_frame_pacer_init_ratio(&host_pacer, frequency,
+            static_cast<uint32_t>(kSystemCyclesPerFrame), kSystemClockHz))
+        std::fprintf(stderr, "[sdl] host frame pacer unavailable at %llu Hz\n",
+                     static_cast<unsigned long long>(frequency));
+    auto wait_host_frame = [&] {
+        const uint64_t deadline =
+            retro_frame_pacer_deadline(&host_pacer, SDL_GetPerformanceCounter());
+        for (uint64_t now = SDL_GetPerformanceCounter(); now < deadline;
+             now = SDL_GetPerformanceCounter()) {
+            const uint64_t ms = (deadline - now) * 1000u / frequency;
+            SDL_Delay(static_cast<uint32_t>(ms > 1u ? ms - 1u : 1u));
+        }
+    };
     const uint64_t soak_frames = environment_u64("NDS_FRONTEND_MAX_FRAMES");
     const bool print_stats = std::getenv("NDS_FRONTEND_STATS") != nullptr;
     const bool require_audio =
@@ -3187,8 +3204,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         g_input_debug.separate = presentation.separate ? 1 : 0;
         g_input_debug.pip = presentation.pip ? 1 : 0;
         g_input_debug.bottom_touch = bottom_touch_rect;
-        g_input_debug.canvas_width = presentation.canvas_width;
-        g_input_debug.canvas_height = presentation.canvas_height;
+        g_input_debug.bottom_canvas_width = presentation.canvases[1].width;
+        g_input_debug.bottom_canvas_height = presentation.canvases[1].height;
+        g_input_debug.bottom_canvas_integer =
+            presentation.canvases[1].fit == NdsCanvasFit::Integer ? 1 : 0;
     };
     publish_input_debug();
     uint64_t max_emu_ticks = 0;
@@ -4314,7 +4333,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 #if NDS_STANDARD_REVIEW
             standard_review.presented();
 #endif
-            SDL_Delay(16);
+            wait_host_frame();
             continue;
         }
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -4755,10 +4774,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         if (selftest_relative_mouse && relative_mouse_selftest_stage == 10)
             running = false;
 
-        if (scheduler_cpu_terminal_halted(0) &&
-            scheduler_cpu_terminal_halted(1)) {
+        if (!audio && !turbo_active && !g_capture.opt.enabled)
+            wait_host_frame();
+        else if (scheduler_cpu_terminal_halted(0) &&
+                 scheduler_cpu_terminal_halted(1))
             SDL_Delay(8);
-        }
     }
 
     if (cpu_handoff) {
@@ -5033,26 +5053,31 @@ bool nds_frontend_debug_touch(uint16_t x, uint16_t y, bool down) {
     const float logical_x = touch.x + (float(x)+0.5f)*touch.w/256.0f;
     const float logical_y = touch.y + (float(y)+0.5f)*touch.h/192.0f;
     SDL_Window* window = SDL_GetWindowFromID(event.button.windowID);
-    SDL_Renderer* renderer = window ? SDL_GetRenderer(window) : nullptr;
-    if (!renderer) {
-        if(!window || !g_input_debug.pip)return false;
-        int w{},h{};SDL_GetWindowSize(window,&w,&h);
-        const float scale=std::min(float(w)/g_input_debug.canvas_width,float(h)/g_input_debug.canvas_height);
-        if(scale<=0)return false;
-        event.button.x=(w-g_input_debug.canvas_width*scale)/2+logical_x*scale;
-        event.button.y=(h-g_input_debug.canvas_height*scale)/2+logical_y*scale;
-    } else {
+    if (!window) return false;
+    const NdsWindowCanvas canvas{g_input_debug.bottom_canvas_width,
+        g_input_debug.bottom_canvas_height,
+        g_input_debug.bottom_canvas_integer ? NdsCanvasFit::Integer : NdsCanvasFit::Adaptive};
+    int window_width = 0, window_height = 0, pixel_width = 0, pixel_height = 0;
+    SDL_GetWindowSize(window, &window_width, &window_height);
 #if defined(NDS_HAVE_SDL3)
-    if (!SDL_RenderCoordinatesToWindow(renderer, static_cast<float>(logical_x),
-            static_cast<float>(logical_y), &event.button.x, &event.button.y)) return false;
-#elif SDL_VERSION_ATLEAST(2, 0, 18)
-    SDL_RenderLogicalToWindow(renderer, static_cast<float>(logical_x),
-        static_cast<float>(logical_y), &event.button.x, &event.button.y);
+    SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
 #else
-    event.button.x = logical_x * kWindowScale;
-    event.button.y = logical_y * kWindowScale;
+    if (SDL_Renderer* renderer = SDL_GetRenderer(window))
+        SDL_GetRendererOutputSize(renderer, &pixel_width, &pixel_height);
+    else
+        SDL_GL_GetDrawableSize(window, &pixel_width, &pixel_height);
 #endif
-    }
+    float window_x = 0.0f, window_y = 0.0f;
+    if (!nds_canvas_point_to_window(canvas, window_width, window_height,
+            pixel_width, pixel_height, logical_x, logical_y, &window_x, &window_y))
+        return false;
+#if defined(NDS_HAVE_SDL3)
+    event.button.x = window_x;
+    event.button.y = window_y;
+#else
+    event.button.x = static_cast<int>(std::floor(window_x));
+    event.button.y = static_cast<int>(std::floor(window_y));
+#endif
     const bool pushed = sdl_push_event(event);
     if (pushed) ++g_input_debug.debug_touch_events;
     else ++g_input_debug.debug_event_errors;

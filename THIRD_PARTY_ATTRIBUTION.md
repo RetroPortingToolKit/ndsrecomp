@@ -34,6 +34,10 @@ attached to any part of such a work, so the project's own code inside that
 boundary must keep a GPL-compatible license. The shared
 `external/arm-recomp-core` and `third_party/freebios` submodules are separate
 repositories under their own terms, and are MIT for the same reason.
+`external/recomp-presentation-core` (host output geometry, frame pacing and
+PNG encoding) is likewise a separate repository whose aggregate license is MIT;
+its `LICENSE-SCOPE.md` records the MIT grant covering the retained Genesis
+pacing notice.
 
 A third group of files is neither: `runner/vendor/melonds/`,
 `runner/src/melonds_compute/`, `runner/src/frontend.cpp`,

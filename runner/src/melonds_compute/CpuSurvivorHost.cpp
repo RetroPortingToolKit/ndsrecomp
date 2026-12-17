@@ -1,7 +1,7 @@
 #include "../display_limits.h"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "CpuSurvivorHost.h"
-#include "../screen_layout.h"
+#include "../presentation_geometry.h"
 #include "../gpu3d_survivors.h"
 #include "../cpu_render_handoff.h"
 #include <atomic>
@@ -215,8 +215,11 @@ bool nds_survivor_host_present_top(SDL_Window* window,const Frame* f,const uint3
 #else
     SDL_GL_GetDrawableSize(window,&w,&h);
 #endif
-    const unsigned width=f->widths[0];const double aspect=double(width)/192.0;int vw=w,vh=int(w/aspect);if(vh>h){vh=h;vw=int(h*aspect);}glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,w,h);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
-    bool ok=draw(*f,0,false,false,findSource(*f),0,vw,vh,false,black,white,aa,(w-vw)/2,(h-vh)/2);if(!ok)return false;
+    const unsigned width=f->widths[0];
+    const auto fit=nds_canvas_layout({int(width),192,NdsCanvasFit::Adaptive},w,h);
+    if(fit.width<=0||fit.height<=0)return false;
+    glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,w,h);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    bool ok=draw(*f,0,false,false,findSource(*f),0,fit.width,fit.height,false,black,white,aa,fit.x,h-fit.y-fit.height);if(!ok)return false;
     const auto swap=SDL_GetPerformanceCounter();
 #if defined(NDS_HAVE_SDL3)
     ok=SDL_GL_SwapWindow(window);
@@ -234,18 +237,17 @@ bool nds_survivor_host_present_layout(SDL_Window* window,const Frame* f,const Nd
 #else
     SDL_GL_GetDrawableSize(window,&w,&h);
 #endif
-    const double scale=std::min(double(w)/placement.width,double(h)/placement.height);
-    if(scale<=0)return false;
-    const int left=int((w-placement.width*scale)/2),top=int((h-placement.height*scale)/2);
+    // Same canvas and fit as the frontend's pointer mapping.
+    const NdsWindowCanvas canvas{placement.width,placement.height,NdsCanvasFit::Adaptive};
+    const auto fit=nds_canvas_layout(canvas,w,h);
+    if(fit.width<=0||fit.height<=0)return false;
     glBindFramebuffer(GL_FRAMEBUFFER,0);glViewport(0,0,w,h);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
     for(unsigned layer=0;layer<2;++layer){
         const unsigned screen=layer?placement.main_screen^1u:placement.main_screen;
-        const auto& r=placement.screens[screen];
-        const int x=left+int(r.x*scale),y=top+int(r.y*scale);
-        const int rw=std::max(1,int(r.w*scale)),rh=std::max(1,int(r.h*scale));
-        if(!draw(*f,int(screen),false,false,findSource(*f),0,rw,rh,false,
+        const auto r=nds_canvas_rect_to_device(fit,canvas,placement.screens[screen]);
+        if(!draw(*f,int(screen),false,false,findSource(*f),0,r.w,r.h,false,
             black?black[screen]:nullptr,white?white[screen]:nullptr,
-            aa,x,h-y-rh,nds_screen_opacity(placement,screen)))return false;
+            aa,r.x,h-r.y-r.h,nds_screen_opacity(placement,screen)))return false;
     }
     const auto swap=SDL_GetPerformanceCounter();
 #if defined(NDS_HAVE_SDL3)
