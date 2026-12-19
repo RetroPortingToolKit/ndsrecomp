@@ -55,6 +55,9 @@ bool nds_diagnostics_enabled() { return false; }
 std::string nds_diagnostics_dispatch_miss_log_path() { return {}; }
 
 #ifndef NDS_BUILD_TIER3_STATE_TEST
+void tier3_step_one(uint32_t) {
+    unexpected_device_call("tier3_step_one");
+}
 uint32_t nds_io_read(uint32_t, uint32_t) {
     unexpected_device_call("nds_io_read");
 }
@@ -307,6 +310,10 @@ bool io_peripheral_savestate_import(const NdsIoPeripheralSaveState& in,
         return false;
     }
     return true;
+}
+
+bool nds_video_mod_write_region(const char*, uint32_t, const uint8_t*, uint32_t) {
+    unexpected_device_call("nds_video_mod_write_region");
 }
 
 bool vram_savestate_export(NdsVramSaveState* out) {
