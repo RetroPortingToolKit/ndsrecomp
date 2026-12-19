@@ -26,6 +26,7 @@
 #include "arm9_native.h"
 #endif
 #include "savestate.h"
+#include "main_ram_geometry.h"
 #include "runtime_arm.h"
 #include "io.h"
 #include "mem_timing_profile.h"
@@ -148,7 +149,7 @@ MemTimingRegion arm7_mem_timing_region(uint32_t addr) {
 
 // Backing stores. Sized to the architectural maxima; mirroring is applied
 // at access time.
-std::vector<uint8_t> g_main_ram;     // 4 MB shared, mirrored every 4 MB
+std::vector<uint8_t> g_main_ram;     // shared main-memory backing
 std::vector<uint8_t> g_itcm;         // 32 KB max (ARM9)
 std::vector<uint8_t> g_dtcm;         // 16 KB max (ARM9)
 std::vector<uint8_t> g_shared_wram;  // 32 KB shared WRAM
@@ -377,9 +378,9 @@ uint8_t* resolve(uint32_t addr, uint32_t len) {
         }
     }
 
-    // Main RAM: 0x02000000-0x02FFFFFF, mirrored every 4 MB.
+    // Main RAM: 0x02000000-0x02FFFFFF, mirrored at the backing size.
     if (addr >= 0x02000000u && addr < 0x03000000u) {
-        uint32_t o = addr & 0x003FFFFFu;
+        uint32_t o = addr & kNdsMainRamMask;
         if (o + len <= g_main_ram.size()) return g_main_ram.data() + o;
     }
     // Shared WRAM (0x03000000 region) â€” simplified: serve the 32 KB block
@@ -473,7 +474,7 @@ void bus_init() {
     g_last_code_pc[0] = g_last_code_pc[1] = 0xFFFFFFFFu;
     g_last_data_addr[0] = g_last_data_addr[1] = 0xFFFFFFFFu;
     reset_arm9_code_timing();
-    g_main_ram.assign(4u * 1024 * 1024, 0);
+    g_main_ram.assign(kNdsMainRamBytes, 0);
     g_itcm.assign(32u * 1024, 0);
     g_dtcm.assign(16u * 1024, 0);
     g_shared_wram.assign(32u * 1024, 0);
@@ -565,7 +566,7 @@ void bus_fast_refresh() {
         return;
     }
     g_busf_main = {g_main_ram.data(), g_main_ram_written.data(),
-                   g_main_ram_generation.data(), 0x003FFFFFu};
+                   g_main_ram_generation.data(), kNdsMainRamMask};
     // 0x03800000..0x03FFFFFF: resolve() serves the ARM7 WRAM backing for
     // BOTH CPUs (no arm9 branch there) — mirror that, not hardware lore.
     g_busf_wram_hi[0] = g_busf_wram_hi[1] =
@@ -740,7 +741,7 @@ bool bus_savestate_import(const NdsBusMemorySnapshot& in, std::string* error) {
         if (error) *error = message;
         return false;
     };
-    if (in.main_ram.size() != 4u * 1024u * 1024u ||
+    if (in.main_ram.size() != kNdsMainRamBytes ||
         in.itcm.size() != 32u * 1024u ||
         in.dtcm.size() != 16u * 1024u ||
         in.shared_wram.size() != 32u * 1024u ||

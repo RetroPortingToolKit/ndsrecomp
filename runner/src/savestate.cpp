@@ -1,4 +1,5 @@
 #include "savestate.h"
+#include "main_ram_geometry.h"
 #include <recomp_persistence/atomic_file.h>
 
 #include <algorithm>
@@ -1230,7 +1231,7 @@ bool validate_core_state(const CoreState& state, std::string* error) {
         return false;
     };
     const NdsBusMemorySnapshot& mem = state.memory;
-    if (mem.main_ram.size() != 4u * 1024u * 1024u ||
+    if (mem.main_ram.size() != kNdsMainRamBytes ||
         mem.itcm.size() != 32u * 1024u ||
         mem.dtcm.size() != 16u * 1024u ||
         mem.shared_wram.size() != 32u * 1024u ||

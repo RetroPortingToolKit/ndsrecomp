@@ -40,6 +40,11 @@
 
 #include "runtime_arm.h"
 #include "state.h"
+#include "main_ram_geometry.h"
+
+// The full aperture has no secondary alias. Use the same physical page
+// for write guards there, and check distinct upper pages separately.
+constexpr uint32_t kMirrorOffset = kNdsMainRamBytes == 0x400000 ? 0x400000 : 0;
 #include "native_ram.h"
 #include "native_store_pages.h"
 #include <unordered_set>
@@ -387,7 +392,7 @@ void guard_child_body() {
     ++g_checks;
     if(runtime_native_store_window())fail("active nested guard allowed direct publication");
     ++guard_child_calls;
-    guard_store<uint8_t>(guard_root_pc+0x00400000u,1);
+    guard_store<uint8_t>(guard_root_pc+kMirrorOffset,1);
     guard_child_yield=runtime_should_yield();
 }
 void guard_root_body() {
@@ -397,7 +402,7 @@ void guard_root_body() {
     switch(guard_case) {
     case 0: guard_store<uint32_t>(0x02008000u,37);break;
     case 1: guard_store<uint32_t>(guard_root_pc+128,41);break;
-    case 2: guard_store<uint8_t>(guard_root_pc+0x00400000u,1);break;
+    case 2: guard_store<uint8_t>(guard_root_pc+kMirrorOffset,1);break;
     case 3:
         runtime_dispatch(guard_child_pc);
         g_cpu.R[15]=guard_root_pc+4;
@@ -590,18 +595,18 @@ void check_native_store_pages() {
                 protected_pages.insert(view.generation());
                 table.protect(view.generation());
                 ++g_checks;
-                if(table.at(0x02008000u)||table.at(0x02408000u))
+                if(table.at(0x02008000u)||table.at(0x02008000u+kMirrorOffset))
                     fail("store plan failed to exclude a code page through its alias");
                 table.refresh(protected_pages);
                 ++g_checks;
-                if(table.at(0x02008000u)||table.at(0x02408000u))
+                if(table.at(0x02008000u)||table.at(0x02008000u+kMirrorOffset))
                     fail("store plan mapping refresh forgot protected physical identity");
             }
             // Both CPU plans retain their own map while sharing protection.
             const auto* generation=NdsNativeRam::map<uint32_t>(0x02009000u).generation();
             for(auto& table:tables)table.protect(generation);
             ++g_checks;
-            if(tables[0].at(0x02009000u)||tables[1].at(0x02409000u))
+            if(tables[0].at(0x02009000u)||tables[1].at(0x02009000u+kMirrorOffset))
                 fail("store plan protection did not reach both CPU aliases");
         }
     }
@@ -629,6 +634,18 @@ int main(int argc,char** argv) {
     bus_init();
     cp15_reset();
     check_tcm_mirrors("after cp15_reset");
+    BusRegion ram{};
+    if (!bus_get_region("mainram", &ram) || ram.len != kNdsMainRamBytes ||
+        g_busf_main.mask != kNdsMainRamMask)
+        fail("main RAM geometry differs across bus views");
+    g_nds_active = NDS_ARM9;
+    bus_write_u32(0x02000000u, 17);
+    bus_write_u32_slow(0x02400000u, 31);
+    g_nds_active = NDS_ARM7;
+    if (bus_read_u32(0x02000000u) != (kMirrorOffset ? 31u : 17u) ||
+        bus_read_u32_slow(0x02400000u) != 31u)
+        fail("cross-CPU main RAM alias mismatch");
+    g_nds_active = NDS_ARM9;
 
     for (const Config& config : kConfigs) {
         std::fprintf(stderr, "[sweep] %s\n", config.name);
