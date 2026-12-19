@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
 project(nds_runner VERSION 0.6.12 LANGUAGES C CXX)
 
+set(NDS_MAIN_RAM_MIB "4" CACHE STRING "Physical main RAM in MiB (4 or 16)")
+set_property(CACHE NDS_MAIN_RAM_MIB PROPERTY STRINGS 4 16)
+if(NOT NDS_MAIN_RAM_MIB MATCHES "^(4|16)$")
+    message(FATAL_ERROR "NDS_MAIN_RAM_MIB must be 4 or 16")
+endif()
+add_compile_definitions(NDS_MAIN_RAM_MIB=${NDS_MAIN_RAM_MIB})
+
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsBuildProfile.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsRecompUI.cmake")
