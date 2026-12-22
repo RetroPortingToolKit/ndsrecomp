@@ -46,6 +46,9 @@
 
 #include "state.h"
 #include "savestate.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #include "io.h"
 #include "tier3.h"
 #include "diagnostics.h"
@@ -1281,7 +1284,7 @@ extern "C" void nds_set_cycle_cap(unsigned long long cap) {
 }
 extern "C" void nds_reschedule_slice(unsigned long long system_deadline) {
     const unsigned long long cpu_deadline =
-        (g_nds_active == NDS_ARM9) ? (system_deadline << 1u) : system_deadline;
+        (g_nds_active == NDS_ARM9) ? (system_deadline << NDS_ARM9_CLOCK_SHIFT) : system_deadline;
     if (g_cycle_cap == 0 || cpu_deadline < g_cycle_cap) {
         g_cycle_cap = cpu_deadline;
         // A device scheduled an EARLIER deadline than the published limit.
@@ -2317,6 +2320,9 @@ extern "C" void runtime_restore_cpsr_from_spsr(void) {
 
 // ── SWI / IRQ (per-CPU exception base) ──────────────────────────────────
 extern "C" void runtime_swi(uint32_t swi_imm) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (nds_platform_swi(swi_imm)) return;
+#endif
     uint32_t ret = g_cpu.R[15], saved = g_cpu.cpsr;
     runtime_trace_event(RUNTIME_TRACE_SWI, ret, swi_imm, saved, 0);
     uint32_t nc = (saved & ~(0x1Fu | CPSR_T_BIT)) | 0x13u | CPSR_I_BIT;

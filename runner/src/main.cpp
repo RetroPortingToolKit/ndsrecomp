@@ -21,6 +21,9 @@
 #include "arm9_native.h"
 #include "scheduler.h"
 #include "direct_boot.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #include "firmware_boot.h"
 #include "firmware_image.h"
 #if defined(NDS_WHOLE_ASSETS)
@@ -1839,6 +1842,14 @@ int main(int argc, char** argv) {
         rom_sha1 = gba::sha1(rom.data(), rom.size()).hex();
         std::fprintf(stderr, "[load] cartridge: %zu bytes, SHA-1 %s\n",
                      rom.size(), rom_sha1.c_str());
+#if defined(NDS_PLATFORM_EXTENSION)
+        if (std::string refused; !nds_platform_extension().accept(rom.data(), rom.size(), rom_sha1, &refused)) {
+            std::fprintf(stderr, "refusing to start: %s: %s\n", nds_platform_extension().id, refused.c_str());
+            return 1;
+        }
+        std::fprintf(stderr, "[platform] %s\n", nds_platform_extension().id);
+        save_disabled = true;  // no cartridge: saves belong to the extension
+#endif
         if (!frontend_options.expected_rom_sha1.empty() &&
             rom_sha1 != frontend_options.expected_rom_sha1) {
             std::fprintf(stderr,
@@ -2289,12 +2300,14 @@ int main(int argc, char** argv) {
         cp15_reset();
         nds_io_reset();
         nds_io_reset_firmware(fw.data(), (uint32_t)fw.size());
+#if !defined(NDS_PLATFORM_EXTENSION)
         if (!rom.empty() && !nds_io_load_cartridge(
                 rom.data(), static_cast<uint32_t>(rom.size()),
                 a7.data(), static_cast<uint32_t>(a7.size()))) {
             std::fprintf(stderr, "refusing to boot: cartridge initialization failed\n");
             std::exit(1);
         }
+#endif
         runtime_init(nullptr);
         live_overlay_runtime_reset();
         runtime_trace_reset();
@@ -2441,8 +2454,18 @@ int main(int argc, char** argv) {
 #if defined(NDS_OFFLINE_ARM7)
         nds_offline_arm7_reset();
 #endif
+#if defined(NDS_PLATFORM_EXTENSION)
+        (void)reset_cpsr;
+        RunnerDirectBootMachine platform_machine;
+        std::string platform_error = "no image: use --rom";
+        if (rom.empty() || !nds_platform_extension().start(platform_machine, rom.data(), rom.size(), &platform_error)) {
+            std::fprintf(stderr, "refusing to boot: %s: %s\n", nds_platform_extension().id, platform_error.c_str());
+            std::exit(1);
+        }
+#else
         scheduler_reset_cpu(0, 0xFFFF0000u, reset_cpsr);  // ARM9
         scheduler_reset_cpu(1, 0x00000000u, reset_cpsr);  // ARM7
+#endif
 
         if (frontend_options.boot_mode == NdsBootMode::Firmware) {
             RunnerDirectBootMachine machine;
@@ -2458,6 +2481,7 @@ int main(int argc, char** argv) {
         // Opt-in direct boot (beads-yjp.15): establish the post-firmware
         // machine state and start the cartridge binaries immediately. Any
         // failure is a refusal, never a fallback to another boot path.
+#if !defined(NDS_PLATFORM_EXTENSION)
         if (frontend_options.boot_mode == NdsBootMode::Direct) {
             if (rom.empty()) {
                 std::fprintf(stderr,
@@ -2501,6 +2525,7 @@ int main(int argc, char** argv) {
                                  "entry state established, firmware not "
                                  "executed\n");
         }
+#endif
         std::string mod_error;
         if(!nds_mods_activate(mod_error)) {
             std::fprintf(stderr,"refusing to boot: mods: %s\n",mod_error.c_str());
@@ -2604,6 +2629,10 @@ int main(int argc, char** argv) {
         const bool save_ok = nds_io_flush_cartridge_save();
         const bool firmware_ok = nds_io_flush_firmware_save();
         write_coverage_manifest();
+#if defined(NDS_PLATFORM_EXTENSION)
+        std::fprintf(stderr, "[platform] %s\n", nds_platform_extension().summary().c_str());
+        if (nds_platform_stopped()) return 3;
+#endif
         return rc != 0 ? rc : (save_ok && firmware_ok && guest_profile_ok) ? 0 : 1;
     }
 
@@ -2658,5 +2687,9 @@ int main(int argc, char** argv) {
     const bool save_ok = nds_io_flush_cartridge_save();
     const bool firmware_ok = nds_io_flush_firmware_save();
     write_coverage_manifest();
+#if defined(NDS_PLATFORM_EXTENSION)
+    std::fprintf(stderr, "[platform] %s\n", nds_platform_extension().summary().c_str());
+    if (nds_platform_stopped()) return 3;
+#endif
     return (compute_failed || !save_ok || !firmware_ok) ? 1 : 0;
 }

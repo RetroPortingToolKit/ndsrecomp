@@ -23,6 +23,9 @@
 #include "title_patches.h"
 #include "vram.h"
 #include "emu_profile.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #if defined(NDS_OFFLINE_ARM7)
 #include "offline_arm7.h"
 #endif
@@ -379,7 +382,7 @@ bool card_register_address(uint32_t addr) {
 }
 
 uint64_t active_system_timestamp() {
-    return (g_nds_active == NDS_ARM9) ? (g_runtime_cycles >> 1u)
+    return (g_nds_active == NDS_ARM9) ? (g_runtime_cycles >> NDS_ARM9_CLOCK_SHIFT)
                                        : g_runtime_cycles;
 }
 
@@ -734,6 +737,10 @@ void fifo_send(int c, uint32_t v) {
     int rcv = c ^ 1;
     if (was_empty && (g_fifocnt[rcv] & 0x0400u))      // receiver's recv-not-empty IRQ
         nds_raise_irq(rcv, 0x00040000u);              // IF bit 18
+#if defined(NDS_PLATFORM_EXTENSION)
+    // The peer drains its queue at the next round; end this slice there.
+    if (c == 0) nds_reschedule_slice(active_system_timestamp() + 1u);
+#endif
 }
 uint32_t fifo_recv(int c) {
     int snd = c ^ 1;                                   // read the other core's send FIFO
@@ -1765,7 +1772,7 @@ void auxspi_write_data(uint8_t val) {
     // One bit per SPI clock, 8 bits per byte: 8*(8<<speed) system cycles,
     // based at the writing CPU's live timestamp (melonDS ScheduleEvent).
     const uint32_t delay = 8u * (8u << (g_auxspicnt & 3u));
-    const uint64_t now = active() == 0 ? (g_runtime_cycles >> 1)
+    const uint64_t now = active() == 0 ? (g_runtime_cycles >> NDS_ARM9_CLOCK_SHIFT)
                                        : g_runtime_cycles;
     g_auxspi_deadline = now + delay;
     nds_reschedule_slice(g_auxspi_deadline);
@@ -1801,6 +1808,9 @@ void ipcsync_write(int cpu, uint16_t val) {
     const int other = cpu ^ 1;
     if ((val & 0x2000u) && (g_ipcsync_out[other] & 0x4000u))
         nds_raise_irq(other, 0x00010000u);   // IF bit 16 = IPCSYNC
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (cpu == 0) nds_platform_extension().ipcsync(uint8_t((val >> 8) & 15u), active_system_timestamp());
+#endif
 }
 
 // Width-mask helpers for sub-word access to a 32-bit register value.
@@ -1936,7 +1946,12 @@ bool nds_io_offline_tick_deadline(uint64_t absolute_os_tick,uint64_t now,uint64_
 }
 bool nds_io_offline_memory(uint32_t addr, uint8_t* bytes, uint32_t size,
                             bool write, uint64_t now) {
-    const bool main=addr>=0x02000000u && addr<0x02800000u && size<=0x02800000u-addr;
+#if NDS_MAIN_RAM_MIB == 16
+    constexpr uint32_t main_end=0x03000000u;
+#else
+    constexpr uint32_t main_end=0x02800000u;
+#endif
+    const bool main=addr>=0x02000000u && addr<main_end && size<=main_end-addr;
     const bool arm7_read=!write && addr>=0x037F8000u && addr<0x03810000u && size<=0x03810000u-addr;
     const bool arm7_state=write&&addr>=0x03800000u&&addr<0x03810000u&&size<=0x03810000u-addr;
     if (!bytes || !size || (!main&&!arm7_read&&!arm7_state)) return false;
@@ -2028,7 +2043,7 @@ bool nds_io_native_math_read(uint32_t addr, uint32_t width,
                              uint64_t arm9_cycles, uint32_t* value) {
     if (g_nds_active!=NDS_ARM9 || !value || !nds_io_native_math_address(addr,width))
         return false;
-    finish_math_at(arm9_cycles>>1u);
+    finish_math_at(arm9_cycles>>NDS_ARM9_CLOCK_SHIFT);
     *value=(math_reg_read32(addr&~3u)>>((addr&3u)*8u))&mask_for(width);
     return true;
 }
@@ -2037,7 +2052,7 @@ bool nds_io_native_math_write(uint32_t addr, uint32_t value, uint32_t width,
                               uint64_t arm9_cycles) {
     if (g_nds_active!=NDS_ARM9 || !nds_io_native_math_address(addr,width))
         return false;
-    const uint64_t timestamp=arm9_cycles>>1u;
+    const uint64_t timestamp=arm9_cycles>>NDS_ARM9_CLOCK_SHIFT;
     finish_math_at(timestamp);
     math_reg_write(addr,value,width,timestamp,true);
     return true;
@@ -2825,6 +2840,15 @@ bool nds_cart_secure_area_plaintext(uint8_t* out) {
     return true;
 }
 bool nds_powered_off() { return g_powered_off; }
+#if defined(NDS_PLATFORM_EXTENSION)
+void nds_platform_sync_out(uint8_t nibble) { g_ipcsync_out[1] = uint16_t((g_ipcsync_out[1] & 0xF0FFu) | ((nibble & 15u) << 8)); }
+void nds_platform_fifo_enable() { g_fifocnt[1] |= 0x8000u; }
+void nds_platform_end(const char* reason) {
+    std::fprintf(stderr, "[platform] title ended: %s\n", reason);
+    g_powered_off = true;
+    runtime_request_yield_poll();
+}
+#endif
 
 void nds_rtc_debug_state(NdsRtcDebugState* out) {
     if (!out) return;
@@ -3409,7 +3433,7 @@ void nds_dma_run(int cpu, unsigned long long target_cycles) {
                 uint64_t time = g_runtime_cycles;
                 while (count < limit && time < target_cycles) {
                     const uint32_t p = static_cast<uint16_t>(d.burst_index + count) % 118u;
-                    time += uint64_t{p == 0 ? 9u : p == 1 ? 3u : 2u} * 2u;
+                    time += (uint64_t{p == 0 ? 9u : p == 1 ? 3u : 2u} << NDS_ARM9_CLOCK_SHIFT);
                     ++count;
                 }
                 const uint32_t consumed = nds_gpu3d_command_batch(source,
@@ -3420,7 +3444,7 @@ void nds_dma_run(int cpu, unsigned long long target_cycles) {
                     time = g_runtime_cycles;
                     for (uint32_t i = 0; i < consumed; ++i) {
                         const uint32_t p = static_cast<uint16_t>(d.burst_index + i) % 118u;
-                        time += uint64_t{p == 0 ? 9u : p == 1 ? 3u : 2u} * 2u;
+                        time += (uint64_t{p == 0 ? 9u : p == 1 ? 3u : 2u} << NDS_ARM9_CLOCK_SHIFT);
                     }
                 }
                 g_runtime_cycles = time;
@@ -3434,7 +3458,7 @@ void nds_dma_run(int cpu, unsigned long long target_cycles) {
             }
 #endif
             const uint32_t unit = dma_unit_cycles(cpu, d, width);
-            g_runtime_cycles += uint64_t{unit} << (cpu == 0 ? 1u : 0u);
+            g_runtime_cycles += uint64_t{unit} << (cpu == 0 ? NDS_ARM9_CLOCK_SHIFT : 0);
             if (width == 4u) {
                 const uint32_t v = bus_read_u32(d.cur_src & ~3u);
                 bus_write_u32(d.cur_dst & ~3u, v);
@@ -3566,6 +3590,9 @@ void nds_tick_display(unsigned long long cyc) {
                 nds_offline_arm7_vblank(i * SCAN);
 #endif
             }
+#if defined(NDS_PLATFORM_EXTENSION)
+            nds_platform_extension().vblank(i * SCAN);
+#endif
             // melonDS StartScanline order: 2D units first (capture-enable
             // auto-clear), then the 3D engine's polygon sort, render-state
             // latch and geometry bank flip.
@@ -3591,7 +3618,7 @@ void nds_tick_display(unsigned long long cyc) {
 void nds_tick_timers(int cpu, unsigned long long cpu_cycles) {
     cpu &= 1;
     // ARM9 timestamps are in the 2x CPU clock; timers use system cycles.
-    const unsigned long long cyc = cpu == 0 ? (cpu_cycles >> 1u) : cpu_cycles;
+    const unsigned long long cyc = cpu == 0 ? (cpu_cycles >> NDS_ARM9_CLOCK_SHIFT) : cpu_cycles;
     // Timers. Advance each enabled, non-cascade timer by the elapsed cycles
     // and raise its overflow IRQ (IF bit 3+N). Cascade (count-up) timers
     // are driven by the preceding timer's overflow.
@@ -3639,6 +3666,9 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
     scheduler_performance_io_fence();
     const int cpu = active();
     const uint32_t m = mask_for(width);
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (uint32_t value = 0; nds_platform_extension().io_read(cpu, addr, width, &value)) return value & m;
+#endif
     if (card_register_address(addr) && !card_owned_by(cpu)) return 0;
     if (cpu == 0 && gpu2d_reg_addr(addr))
         return nds_gpu2d_read(addr, width) & m;
@@ -3785,6 +3815,9 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
         }
         default:
             if (io_backed(addr)) return io_mem_read(addr, width) & m;
+#if defined(NDS_PLATFORM_EXTENSION)
+            nds_platform_access(addr, width, false, "no register at");
+#endif
             if (g_warned < 64) {
                 std::fprintf(stderr, "[io] ARM%c read  0x%08X w%u (stub→0)\n",
                              cpu == 0 ? '9' : '7', addr, width);
@@ -3797,6 +3830,9 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
 void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
     scheduler_performance_io_fence();
     const int cpu = active();
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (nds_platform_extension().io_write(cpu, addr, value, width)) return;
+#endif
     if (card_register_address(addr) && !card_owned_by(cpu)) return;
     if (cpu == 0 && gpu2d_reg_addr(addr)) {
         nds_gpu2d_write(addr, value, width);
@@ -4108,6 +4144,9 @@ void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
         }
         default:
             if (io_backed(addr)) { io_mem_write(addr, value, width); return; }
+#if defined(NDS_PLATFORM_EXTENSION)
+            nds_platform_access(addr, width, true, "no register at");
+#endif
             if (g_warned < 64) {
                 std::fprintf(stderr, "[io] ARM%c write 0x%08X = 0x%X w%u (stub)\n",
                              cpu == 0 ? '9' : '7', addr, value, width);

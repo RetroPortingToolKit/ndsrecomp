@@ -1237,6 +1237,7 @@ void nds_gpu3d_reset() {
     g_command_cache.clear();
 #endif
     g_nds.ARM9Timestamp = 0;
+    g_nds.ARM9ClockShift = NDS_ARM9_CLOCK_SHIFT;
     g_nds.GPU.GPU3D.Reset();
 #if defined(NDS_GX_COMMAND_CACHE)
     g_nds.GPU.GPU3D.NativeProjectionCache.enabled = true;

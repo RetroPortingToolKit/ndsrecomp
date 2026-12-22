@@ -34,6 +34,9 @@
 #include "wifi.h"
 #include "vram.h"
 #include "emu_profile.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #if defined(NDS_OFFLINE_ARM7)
 #include "offline_arm7.h"
 #include "offline_arm7_sound.h"
@@ -174,6 +177,15 @@ std::vector<uint8_t> g_dtcm_written;
 std::vector<uint8_t> g_shared_wram_written;
 std::vector<uint8_t> g_arm7_wram_written;
 
+#if defined(NDS_BANKED_WRAM)
+// Movable work RAM: NDS_BANKED_WRAM blocks of 32 KiB, placed per CPU and per
+// 32 KiB window of 0x03000000..0x03FFFFFF; -1 leaves the DS mapping in place.
+constexpr uint32_t kBankBytes = 0x8000u, kBankWindows = 512u;
+std::vector<uint8_t> g_bank_ram, g_bank_ram_written;
+std::vector<uint32_t> g_bank_ram_generation;
+int16_t g_bank_map[2][kBankWindows];
+#endif
+
 std::vector<uint32_t>* generation_for_ptr(const uint8_t* ptr,
                                           uint32_t* offset) {
     const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
@@ -189,6 +201,9 @@ std::vector<uint32_t>* generation_for_ptr(const uint8_t* ptr,
     if (match(g_dtcm, g_dtcm_generation)) return &g_dtcm_generation;
     if (match(g_shared_wram, g_shared_wram_generation)) return &g_shared_wram_generation;
     if (match(g_arm7_wram, g_arm7_wram_generation)) return &g_arm7_wram_generation;
+#if defined(NDS_BANKED_WRAM)
+    if (match(g_bank_ram, g_bank_ram_generation)) return &g_bank_ram_generation;
+#endif
     return nullptr;
 }
 
@@ -238,6 +253,9 @@ std::vector<uint8_t>* written_for_ptr(const uint8_t* ptr, uint32_t* offset) {
     if (match(g_dtcm, g_dtcm_written)) return &g_dtcm_written;
     if (match(g_shared_wram, g_shared_wram_written)) return &g_shared_wram_written;
     if (match(g_arm7_wram, g_arm7_wram_written)) return &g_arm7_wram_written;
+#if defined(NDS_BANKED_WRAM)
+    if (match(g_bank_ram, g_bank_ram_written)) return &g_bank_ram_written;
+#endif
     return nullptr;
 }
 
@@ -383,6 +401,13 @@ uint8_t* resolve(uint32_t addr, uint32_t len) {
         uint32_t o = addr & kNdsMainRamMask;
         if (o + len <= g_main_ram.size()) return g_main_ram.data() + o;
     }
+#if defined(NDS_BANKED_WRAM)
+    if (addr >= 0x03000000u && addr < 0x04000000u) {
+        const NdsBusFastWin& w = g_busf_bank[g_nds_active][(addr >> 15) & 511u];
+        const uint32_t o = addr & w.mask;
+        return w.data && uint64_t{o} + len <= uint64_t{w.mask} + 1u ? w.data + o : nullptr;
+    }
+#endif
     // Shared WRAM (0x03000000 region) â€” simplified: serve the 32 KB block
     // mirrored. (WRAMCNT split modeling comes with the ARM7 slice.)
     if (addr >= 0x03000000u && addr < 0x03800000u) {
@@ -446,6 +471,9 @@ void io_write(uint32_t addr, uint32_t value, uint32_t width) {
 }
 
 void unmapped(uint32_t addr, bool write, uint32_t width, uint32_t value) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    nds_platform_access(addr, width, write, "unmapped");
+#endif
     static int warned = 0;
     if (warned < 64) {
         std::fprintf(stderr, "[bus] ARM%c unmapped %s 0x%08X w=%u%s\n",
@@ -491,6 +519,12 @@ void bus_init() {
     g_dtcm_written.assign(g_dtcm.size(), 0u);
     g_shared_wram_written.assign(g_shared_wram.size(), 0u);
     g_arm7_wram_written.assign(g_arm7_wram.size(), 0u);
+#if defined(NDS_BANKED_WRAM)
+    g_bank_ram.assign(size_t{NDS_BANKED_WRAM} * kBankBytes, 0);
+    g_bank_ram_written.assign(g_bank_ram.size(), 0u);
+    g_bank_ram_generation.assign(g_bank_ram.size() / kExecPageSize, 0u);
+    for (auto& cpu : g_bank_map) std::fill(std::begin(cpu), std::end(cpu), int16_t{-1});
+#endif
     g_ring_w = 0;
     g_ring_seq = 0;
     g_watch_w = 0;
@@ -530,6 +564,9 @@ extern "C" void runtime_before_ram_write(const uint8_t* bytes, uint32_t size, ui
 }
 NdsBusFastWin g_busf_wram_lo[2] = {};
 NdsBusFastWin g_busf_wram_hi[2] = {};
+#if defined(NDS_BANKED_WRAM)
+NdsBusFastWin g_busf_bank[2][512] = {};
+#endif
 NdsBusFastWin g_busf_itcm = {};
 NdsBusFastWin g_busf_dtcm = {};
 uint64_t g_busf_mapping_generation = 0;
@@ -603,6 +640,18 @@ void bus_fast_refresh() {
             g_busf_wram_lo[NDS_ARM7] = shared_win(0u, 0x7FFFu);
             break;
     }
+#if defined(NDS_BANKED_WRAM)
+    for (int cpu = 0; cpu < 2; ++cpu)
+        for (uint32_t i = 0; i < kBankWindows; ++i) {
+            const int block = g_bank_map[cpu][i];
+            g_busf_bank[cpu][i] = block < 0
+                ? (i < kBankWindows / 2u ? g_busf_wram_lo[cpu] : g_busf_wram_hi[cpu])
+                : NdsBusFastWin{g_bank_ram.data() + block * kBankBytes,
+                                g_bank_ram_written.data() + block * kBankBytes,
+                                g_bank_ram_generation.data() + block * (kBankBytes >> kExecPageShift),
+                                kBankBytes - 1u};
+        }
+#endif
     // ARM9 TCM, exactly resolve()'s conditions: ITCM responds across its
     // virtual span below main RAM (32 KiB backing mirrored); DTCM is a
     // NON-mirrored window — only the first 16 KiB of its virtual span is
@@ -622,6 +671,15 @@ void bus_fast_refresh() {
                                  static_cast<uint32_t>(g_dtcm.size()))
             : 0u;
 }
+
+#if defined(NDS_BANKED_WRAM)
+void nds_platform_map_banks(const int16_t (&windows)[2][512]) {
+    for (int cpu = 0; cpu < 2; ++cpu)
+        for (uint32_t i = 0; i < kBankWindows; ++i)
+            g_bank_map[cpu][i] = windows[cpu][i] < int(NDS_BANKED_WRAM) ? windows[cpu][i] : int16_t{-1};
+    bus_fast_refresh();
+}
+#endif
 
 void bus_load_arm9_bios(const uint8_t* p, uint32_t n) {
     if (n > g_arm9_bios.size()) n = static_cast<uint32_t>(g_arm9_bios.size());
@@ -712,6 +770,9 @@ bool bus_mod_write_region(const char* name, uint32_t offset,
 
 bool bus_savestate_export(NdsBusMemorySnapshot* out) {
     if (!out) return false;
+#if defined(NDS_PLATFORM_EXTENSION)
+    return false;  // The state format describes a DS; refuse, never write half a machine.
+#endif
     out->main_ram = g_main_ram;
     out->itcm = g_itcm;
     out->dtcm = g_dtcm;
@@ -1081,10 +1142,10 @@ struct DeviceWriteScope {
     const uint64_t master=g_bus_master_write_timestamp;
     DeviceWriteScope(int target,uint64_t time) {
         g_bus_master_write_timestamp=time!=UINT64_MAX?time:
-            master!=UINT64_MAX?master:(cpu==NDS_ARM9?cycles>>1u:cycles);
+            master!=UINT64_MAX?master:(cpu==NDS_ARM9?cycles>>NDS_ARM9_CLOCK_SHIFT:cycles);
         g_nds_active=target==7?NDS_ARM7:NDS_ARM9;
         g_runtime_cycles=g_nds_active==NDS_ARM9?
-            g_bus_master_write_timestamp<<1u:g_bus_master_write_timestamp;
+            g_bus_master_write_timestamp<<NDS_ARM9_CLOCK_SHIFT:g_bus_master_write_timestamp;
     }
     ~DeviceWriteScope() {
         g_nds_active=cpu;g_runtime_cycles=cycles;g_bus_master_write_timestamp=master;
@@ -1176,6 +1237,12 @@ inline uint32_t arm7_s32(const Arm7Region& r) {
     return r.bus_width == 32u ? r.s16
          : r.bus_width == 16u ? 2u * r.s16
                               : 4u * r.s16;
+}
+
+// The uncached ARM9 costs below are written for an ARM9 at twice the bus
+// clock; a faster ARM9 waits proportionally longer for the same bus.
+constexpr uint32_t arm9_bus_clocks(uint32_t at_twice_bus) {
+    return at_twice_bus << (NDS_ARM9_CLOCK_SHIFT - 1);
 }
 
 enum class Arm9CodeTiming : uint8_t { Itcm, Cached, MainRam, Other };
@@ -1282,7 +1349,7 @@ inline uint32_t arm9_gba_slot_cycles(uint32_t addr, uint32_t width,
     const bool arm9_owns = (nds_exmemcnt(0) & 0x0080u) == 0u;
     if (!arm9_owns) {
         // SetARM9RegionTimings(..., region=void, buswidth=32, N=1, S=1).
-        return sequential && width >= 4u ? 2u : 8u;
+        return arm9_bus_clocks(sequential && width >= 4u ? 2u : 8u);
     }
 
     static constexpr uint8_t n[4] = {10u, 8u, 6u, 18u};
@@ -1291,17 +1358,17 @@ inline uint32_t arm9_gba_slot_cycles(uint32_t addr, uint32_t width,
         const uint32_t n16 = n[(ex >> 2u) & 3u];
         const uint32_t s16 = (ex & 0x0010u) ? 4u : 6u;
         if (sequential && width >= 4u)
-            return (2u * s16) << 1u;              // S32, then ARM9 x2
+            return (2u * s16) << NDS_ARM9_CLOCK_SHIFT;              // S32, then ARM9 x2
         const uint32_t nonseq = width >= 4u ? n16 + s16 : n16;
-        return (nonseq + 3u) << 1u;               // N32/N16 + CPU N, x2
+        return (nonseq + 3u) << NDS_ARM9_CLOCK_SHIFT;               // N32/N16 + CPU N, x2
     }
 
     // melonDS currently passes buswidth=8 to SetARM9RegionTimings(), whose
     // non-16-bit path models the SRAM window as a 32-bit bus: N32=N16 and
     // S32=S16.  Reproduce that effective model exactly.
     const uint32_t ram_n = n[ex & 3u];
-    if (sequential && width >= 4u) return ram_n << 1u;
-    return (ram_n + 3u) << 1u;
+    if (sequential && width >= 4u) return ram_n << NDS_ARM9_CLOCK_SHIFT;
+    return (ram_n + 3u) << NDS_ARM9_CLOCK_SHIFT;
 }
 
 // Data-access memory timing (Commit C for the ARM9; Commit D for the ARM7).
@@ -1397,6 +1464,7 @@ extern "C" uint32_t runtime_mem_cycles_slow(uint32_t addr, uint32_t width,
             data = main_ram ? 18u : (pal_vram ? 10u : 8u);
         else
             data = main_ram ? 16u : 8u;
+        data = arm9_bus_clocks(data);
     }
 #if defined(NDS_PROFILE_MEM_TIMING)
     mem_timing_note(0u, width, sequential, region, data);
@@ -1427,9 +1495,9 @@ extern "C" uint32_t runtime_mem_cycles_reference(uint32_t addr, uint32_t width,
         return arm9_gba_slot_cycles(addr, width, sequential != 0u);
     const bool main_ram = addr >= 0x02000000u && addr < 0x03000000u;
     const bool pal_vram = addr >= 0x05000000u && addr < 0x07000000u;
-    if (sequential) return (main_ram || pal_vram) ? 4u : 2u;
-    if (width >= 4u) return main_ram ? 18u : (pal_vram ? 10u : 8u);
-    return main_ram ? 16u : 8u;
+    if (sequential) return arm9_bus_clocks((main_ram || pal_vram) ? 4u : 2u);
+    if (width >= 4u) return arm9_bus_clocks(main_ram ? 18u : (pal_vram ? 10u : 8u));
+    return arm9_bus_clocks(main_ram ? 16u : 8u);
 }
 
 #if defined(NDS_PROFILE_MEM_TIMING)
@@ -1556,8 +1624,8 @@ extern "C" uint32_t runtime_code_cycles(uint32_t pc) {
         const uint32_t fetch_addr = pc + (thumb ? 4u : 8u);
         return (fetch_addr & 0x1Fu) ? 1u : 3u;
     }
-    if (timing == Arm9CodeTiming::MainRam)           return 18u;  // main RAM N32=(8+1), x2
-    return 8u;                                                    // WRAM/IO/OAM 32-bit: (1+3)x2
+    if (timing == Arm9CodeTiming::MainRam) return arm9_bus_clocks(18u);  // main RAM N32=(8+1), x2
+    return arm9_bus_clocks(8u);                                                    // WRAM/IO/OAM 32-bit: (1+3)x2
 }
 
 // ARM7 pipeline refill for a control transfer. `target` carries the
@@ -1595,7 +1663,7 @@ extern "C" uint32_t arm9_refill_cycles(uint32_t target) {
         }
         return cycles;
     }
-    const uint32_t cc = timing == Arm9CodeTiming::MainRam ? 18u : 8u;
+    const uint32_t cc = arm9_bus_clocks(timing == Arm9CodeTiming::MainRam ? 18u : 8u);
     return words * cc;
 }
 

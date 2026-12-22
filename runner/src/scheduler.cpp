@@ -26,6 +26,9 @@
 #include "profile_report.h"
 #include "spu.h"
 #include "wifi.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #if defined(NDS_OFFLINE_ARM7)
 #include "offline_arm7.h"
 #endif
@@ -89,7 +92,7 @@ void profile_add(uint64_t& dst, ProfileClock::time_point start) {
 // is in SYSTEM cycles (= ARM7 cycles = ARM9 cycles >> kArm9ClockShift).
 // g_slot[0].cycles is the ARM9 timestamp (ARM9 cycles); g_slot[1].cycles the ARM7.
 uint64_t           g_sys_timestamp = 0;
-constexpr int      kArm9ClockShift = 1;    // ARM9 runs at 2x the system clock
+constexpr int      kArm9ClockShift = NDS_ARM9_CLOCK_SHIFT;
 bool performance_window_active=false;
 uint64_t performance_windows=0,performance_fences=0;
 constexpr uint64_t kIterCap        = 64;   // system cycles per outer iteration
@@ -311,10 +314,21 @@ void run_slice(int cpu, uint32_t quantum) {
 #endif
 }
 
-#if defined(NDS_OFFLINE_ARM7)
+#if defined(NDS_OFFLINE_ARM7) || defined(NDS_PLATFORM_EXTENSION)
 void advance_offline_services(uint64_t timestamp) {
     NdsEmuScope scope(NDS_EMU_ARM7_SERVICE);
+#if defined(NDS_PLATFORM_EXTENSION)
+    nds_platform_extension().advance(timestamp);
+#else
     nds_offline_arm7_advance(timestamp);
+#endif
+}
+uint64_t offline_services_next_event(uint64_t timestamp) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    return nds_platform_extension().next_event(timestamp);
+#else
+    return nds_offline_arm7_next_event(timestamp);
+#endif
 }
 
 // There is no second instruction stream after the guarded driver takeover.
@@ -326,7 +340,7 @@ uint64_t offline_event_horizon() {
         (g_sys_timestamp - line_base < 1584 ? 1584 : line_cycles);
     uint64_t target = std::min(lcd, std::min(nds_next_system_event_time(),
         std::min(nds_next_timer_overflow_time_for_cpu(0),
-                 nds_offline_arm7_next_event(g_sys_timestamp))));
+                 offline_services_next_event(g_sys_timestamp))));
     // Capture writes RAM independently of ARM9. Its publication cannot be
     // deferred until a future CPU IO read when direct RAM access is enabled.
     if (nds_spu_read(0x04000508u, 2) & 0x8080u)
@@ -361,6 +375,9 @@ void run_offline_round(bool sample, ProfileClock::time_point round_start) {
     if (sample) phase_start = ProfileClock::now();
     if (g_slot[0].started && !g_slot[0].halted && g_slot[0].cycles < arm9_target)
         run_slice(0, static_cast<uint32_t>(arm9_target - g_slot[0].cycles));
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (nds_platform_stopped()) { scheduler_terminal_halt_all(nds_platform_stopped()); return; }
+#endif
     nds_tick_timers(0, g_slot[0].cycles);
     nds_gpu3d_run(g_slot[0].cycles);
     if (sample) profile_add(g_profile.arm9_ns, phase_start);
@@ -383,6 +400,9 @@ void run_offline_round(bool sample, ProfileClock::time_point round_start) {
     nds_tick_rtc(rendezvous);
     nds_run_system_events(rendezvous);
     advance_offline_services(rendezvous);
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (nds_platform_stopped()) scheduler_terminal_halt_all(nds_platform_stopped());
+#endif
     if (sample) {
         profile_add(g_profile.devices_ns, phase_start);
         profile_add(g_profile.sampled_round_ns, round_start);
@@ -440,6 +460,12 @@ void scheduler_set_cpu_boot(int cpu, uint32_t entry, uint32_t sp,
     st.R[14] = entry;
     st.banked_sp[ARM_BANK_IRQ] = sp_irq;
     st.banked_sp[ARM_BANK_SUPERVISOR] = sp_svc;
+}
+
+void scheduler_set_cpu_registers(int cpu, uint32_t entry, uint32_t sp, uint32_t cpsr) {
+    scheduler_reset_cpu(cpu, entry & ~1u, cpsr);
+    g_slot[cpu].state.R[13] = sp;
+    g_slot[cpu].state.R[14] = entry;
 }
 
 void scheduler_run_round() {
@@ -504,7 +530,11 @@ void scheduler_run_round() {
                                     : ProfileClock::time_point{};
     auto phase_start = round_start;
 
-#if defined(NDS_OFFLINE_ARM7)
+#if defined(NDS_PLATFORM_EXTENSION)
+    // The platform answers for the ARM7 side; no second instruction stream.
+    run_offline_round(sample, round_start);
+    return;
+#elif defined(NDS_OFFLINE_ARM7)
     if (nds_offline_arm7_active()) {
         run_offline_round(sample, round_start);
         return;
@@ -693,7 +723,7 @@ void scheduler_run_round() {
 void scheduler_performance_io_fence() {
     if(performance_window_active&&g_nds_active==NDS_ARM9) {
         ++performance_fences;
-        nds_reschedule_slice((g_runtime_cycles+1u)>>1u);
+        nds_reschedule_slice((g_runtime_cycles+(1u<<kArm9ClockShift)-1u)>>kArm9ClockShift);
     }
 }
 

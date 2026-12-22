@@ -20,6 +20,8 @@ void scheduler_reset_cpu(int cpu, uint32_t pc, uint32_t cpsr);
 // the mode is SVC — both are still set separately, exactly as melonDS
 // does, so a later mode round-trip observes the same values the oracle's
 // would.
+// Exact entry registers: all zero but SP, LR and PC, in the mode CPSR names.
+void scheduler_set_cpu_registers(int cpu, uint32_t entry, uint32_t sp, uint32_t cpsr);
 void scheduler_set_cpu_boot(int cpu, uint32_t entry, uint32_t sp,
                             uint32_t sp_irq, uint32_t sp_svc);
 

@@ -19,6 +19,12 @@
 
 #define NDS_RUNTIME_CALL_STACK_CAPACITY 16384u
 
+// ARM9 clocks per system clock, as a power of two. The DS runs its ARM9 at
+// twice the 33 MHz bus; a platform with a faster ARM9 builds with 2.
+#ifndef NDS_ARM9_CLOCK_SHIFT
+#define NDS_ARM9_CLOCK_SHIFT 1
+#endif
+
 #include "runtime_arm_types.h"
 
 #ifdef __cplusplus
@@ -260,6 +266,11 @@ typedef struct NdsBusFastWin {
 extern NdsBusFastWin g_busf_main;        // 0x02000000..0x02FFFFFF, both CPUs
 extern NdsBusFastWin g_busf_wram_lo[2];  // 0x03000000..0x037FFFFF, per CPU
 extern NdsBusFastWin g_busf_wram_hi[2];  // 0x03800000..0x03FFFFFF, per CPU
+#if defined(NDS_BANKED_WRAM)
+// A platform with movable work RAM maps 0x03000000..0x03FFFFFF in 32 KiB
+// units instead of the two windows above (platform_extension.h).
+extern NdsBusFastWin g_busf_bank[2][512];
+#endif
 extern NdsBusFastWin g_busf_itcm;        // ARM9 ITCM (guarded by the limit)
 extern NdsBusFastWin g_busf_dtcm;        // ARM9 DTCM (non-mirrored window)
 extern uint32_t g_busf_itcm_limit;       // virtual span; 0 = disabled
@@ -286,6 +297,13 @@ static inline const NdsBusFastWin* nds_busf_classify(uint32_t addr,
         *off = addr & g_busf_main.mask;
         return &g_busf_main;
     }
+#if defined(NDS_BANKED_WRAM)
+    if (addr - 0x03000000u < 0x01000000u) {
+        const NdsBusFastWin* w = &g_busf_bank[g_nds_active][(addr >> 15) & 511u];
+        *off = addr & w->mask;
+        return w;
+    }
+#endif
     if (addr - 0x03000000u < 0x00800000u) {
         const NdsBusFastWin* w = &g_busf_wram_lo[g_nds_active];
         *off = addr & w->mask;
@@ -497,9 +515,10 @@ NDS_MACHINERY_INLINE uint32_t runtime_mem_cycles(uint32_t addr, uint32_t width,
         {
             const uint32_t main_ram = (addr - 0x02000000u) < 0x01000000u;
             const uint32_t pal_vram = (addr - 0x05000000u) < 0x02000000u;
-            if (sequential) return (main_ram || pal_vram) ? 4u : 2u;
-            if (width >= 4u) return main_ram ? 18u : (pal_vram ? 10u : 8u);
-            return main_ram ? 16u : 8u;
+            // Costs for an ARM9 at twice the bus clock, scaled to its real rate.
+            if (sequential) return ((main_ram || pal_vram) ? 4u : 2u) << (NDS_ARM9_CLOCK_SHIFT - 1);
+            if (width >= 4u) return (main_ram ? 18u : (pal_vram ? 10u : 8u)) << (NDS_ARM9_CLOCK_SHIFT - 1);
+            return (main_ram ? 16u : 8u) << (NDS_ARM9_CLOCK_SHIFT - 1);
         }
     }
     g_last_data_addr[1] = addr;
