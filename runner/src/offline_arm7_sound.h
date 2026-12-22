@@ -8,6 +8,9 @@
 // sound-driver tick in system cycles; it must not invent a new timer phase.
 bool nds_offline_sound_configure(const char *rom_sha1);
 bool nds_offline_sound_takeover(uint64_t now, uint64_t next_driver_tick);
+// Start the driver from its own initial state, for a machine whose ARM7 program
+// never runs. No image is named and no driver memory is read.
+void nds_offline_sound_start(uint64_t now);
 bool nds_offline_sound_ready();
 bool nds_offline_sound_preflight(uint32_t payload, bool error);
 // Capacity is separate from protocol support. The IPC owner must leave a

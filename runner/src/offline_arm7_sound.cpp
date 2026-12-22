@@ -43,6 +43,8 @@ constexpr Profile Mkds{0x03807ECC, 0x03807EC8, 0x03807EA4,
 constexpr Profile Mph{0x03808AEC, 0x03808AE8, 0x03808AC4,
                       0x03808590, 0x038085A0, 0x038081E0,
                       0x0380858C, 0x038081E4, 0x0380157C};
+// No ARM7 program: names for voices and tracks that no guest can reach.
+constexpr Profile Standalone{0xFFFF0000, 0, 0, 0, 0, 0, 0, 0, 0xFFFFFFFC};
 struct Sound {
   Work work;
   Profile profile{};
@@ -1489,6 +1491,23 @@ bool nds_offline_sound_configure(const char *sha1) {
     g.profile_id = 2;
   }
   return g.profile_id != 0;
+}
+void nds_offline_sound_start(uint64_t now) {
+  nds_offline_sound_configure(nullptr);
+  g.profile = Standalone;
+  g.profile_id = 3;
+  for (unsigned i = 0; i < VoiceCount; ++i)
+    g.work.voice(i).byte(v::Id, uint8_t(i));
+  for (unsigned i = 0; i < PlayerCount; ++i)
+    g.work.player(i).byte(p::Id, uint8_t(i));
+  g.rng = 0x12345678; // the driver's initial value, the same in every image
+  g.now = now;
+  g.next = now + DriverPeriod;
+  g.active = true;
+  takeover_status = "started without an ARM7 program";
+  // Enabled, full volume, both sides from the mixer, middle bias.
+  write(0x04000500, 0x807F, 2);
+  write(0x04000504, 0x200, 2);
 }
 bool nds_offline_sound_ready() { return g.profile_id && !g.fault; }
 bool nds_offline_sound_takeover(uint64_t now, uint64_t next) {

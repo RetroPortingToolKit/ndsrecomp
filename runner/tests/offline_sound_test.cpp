@@ -274,6 +274,36 @@ void inactive_player_tests(bool mph) {
   check(spu_savestate_export(&hardware));
   check(hardware.channel[8].cnt & 0x80000000u);
 }
+// A machine without an ARM7 program starts the driver itself. The same music
+// must then sound as it does after a takeover.
+void standalone_tests() {
+  std::vector<int16_t> sound[2];
+  for (const bool standalone : {false, true}) {
+    boot();
+    if (standalone) {
+      wram.fill(0); // nothing may come from driver memory
+      nds_spu_reset();
+      nds_offline_sound_start(0);
+      check(nds_offline_sound_ready());
+      check(nds_offline_sound_next_event(0) == 174592);
+      check(nds_spu_read(0x04000500, 2) == 0x807F);
+    }
+    put<uint32_t>(0x02008038, 1);
+    put<uint32_t>(0x0200803C, (0x40u << 8) | 2);
+    const uint8_t instrument[] = {4, 0, 0, 0, 60, 127, 127, 127, 127, 64};
+    std::memcpy(ptr(0x02008040, 10), instrument, 10);
+    const uint8_t music[] = {60, 127, 0x81, 0x00, 0xFF};
+    std::memcpy(ptr(0x02009000, sizeof music), music, sizeof music);
+    commands({{0, 29, 0x02006000, 0, 0, 0}, {0, 0, 3, 0x02009000, 0, 0x02008000}});
+    check(get<uint32_t>(0x02006000) == 1);
+    for (unsigned i = 0; i < 4; ++i)
+      nds_offline_sound_advance(now += 174592);
+    check(get<uint32_t>(0x02006004) == 1u << 3);
+    sound[standalone] = pcm(0, 512);
+  }
+  check(sound[0] == sound[1]);
+  check(std::any_of(sound[1].begin(), sound[1].end(), [](int16_t x) { return x != 0; }));
+}
 // MPH builds its sound-effect bank at runtime: DirectPCM (type 4) records hold
 // a SNDWaveData pointer, and each effect is a one-note sequence
 // {program, note with length 0, FIN} prepared and started on a free player.
@@ -427,6 +457,7 @@ int main() {
   pending_queue_tests(true);
   inactive_player_tests(false);
   inactive_player_tests(true);
+  standalone_tests();
   direct_pcm_tests(false);
   direct_pcm_tests(true);
   for (bool mph : {false, true}) {

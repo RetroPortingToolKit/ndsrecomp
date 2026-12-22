@@ -1194,7 +1194,8 @@ if(NDS_PLATFORM_EXTENSION_SOURCES)
     if(NDS_OFFLINE_ARM7)
         message(FATAL_ERROR "A platform extension answers for the ARM7; NDS_OFFLINE_ARM7 does too")
     endif()
-    target_sources(nds_runner PRIVATE src/platform_extension.cpp ${NDS_PLATFORM_EXTENSION_SOURCES})
+    target_sources(nds_runner PRIVATE src/platform_extension.cpp src/offline_arm7_sound.cpp
+        ${NDS_PLATFORM_EXTENSION_SOURCES})
     target_include_directories(nds_runner PRIVATE ${NDS_PLATFORM_EXTENSION_INCLUDE_DIRS})
     target_compile_definitions(nds_runner PRIVATE NDS_PLATFORM_EXTENSION=1)
 endif()
@@ -1705,15 +1706,14 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   add_test(NAME video_savestate_test COMMAND video_savestate_test)
   target_link_libraries(video_savestate_test PRIVATE nds_headroom)
   set_tests_properties(video_savestate_test PROPERTIES TIMEOUT 20)
-  if(NDS_OFFLINE_ARM7)
-    add_executable(offline_sound_test tests/offline_sound_test.cpp
-        src/offline_arm7_sound.cpp src/spu.cpp)
-    target_link_libraries(offline_sound_test PRIVATE nds_headroom)
-    target_include_directories(offline_sound_test PRIVATE src
-        "${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/armv4t" ${NDS_ARM_RECOMP_INCLUDE_DIRS})
-    add_test(NAME offline_sound_test COMMAND offline_sound_test)
-    set_tests_properties(offline_sound_test PROPERTIES TIMEOUT 20)
-  endif()
+  # Shared by the DS services and any platform extension, so always tested.
+  add_executable(offline_sound_test tests/offline_sound_test.cpp
+      src/offline_arm7_sound.cpp src/spu.cpp)
+  target_link_libraries(offline_sound_test PRIVATE nds_headroom)
+  target_include_directories(offline_sound_test PRIVATE src
+      "${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/armv4t" ${NDS_ARM_RECOMP_INCLUDE_DIRS})
+  add_test(NAME offline_sound_test COMMAND offline_sound_test)
+  set_tests_properties(offline_sound_test PROPERTIES TIMEOUT 20)
   get_target_property(_native_raster_fixture video_savestate_test SOURCES)
   list(REMOVE_ITEM _native_raster_fixture tests/video_savestate_test.cpp)
   add_executable(native_3d_raster_test tests/native_3d_raster_test.cpp
