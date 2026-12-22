@@ -25,8 +25,10 @@ struct NdsPlatformExtension {
     const char* id;
     // Refuse any image this build is not made for.
     bool (*accept)(const uint8_t* image, size_t size, const std::string& sha1, std::string* error);
-    // Establish the start state after every device has been reset.
-    bool (*start)(NdsDirectBootMachine& machine, const uint8_t* image, size_t size, std::string* error);
+    // Establish the start state after every device has been reset. Saves belong
+    // under `saves`: --save-path, or "saves" in the first positional folder.
+    bool (*start)(NdsDirectBootMachine& machine, const uint8_t* image, size_t size, const std::string& saves,
+                  std::string* error);
     // First look at every I/O access. False leaves it to the DS model.
     bool (*io_read)(int cpu, uint32_t address, uint32_t width, uint32_t* value);
     bool (*io_write)(int cpu, uint32_t address, uint32_t value, uint32_t width);
@@ -39,6 +41,8 @@ struct NdsPlatformExtension {
     void (*vblank)(uint64_t now);
     // True when handled; false leaves the call to the BIOS image.
     bool (*swi)(uint32_t number);
+    // The run is over, however it ended: write what must last. False fails it.
+    bool (*finish)();
     // One line on what was provisional or refused; printed when the run ends.
     std::string (*summary)();
 };
@@ -54,10 +58,15 @@ void nds_platform_map_banks(const int16_t (&windows)[2][512]);
 #endif
 // The title is finished: leave as a DS power-off does, with success.
 void nds_platform_end(const char* reason);
+// Start the title again from its start state, at the end of this frame. The ARM9
+// is left waiting until then; do not answer it.
+void nds_platform_restart(const char* reason);
+bool nds_platform_restarting();
 // Something the extension does not implement: end the run, by name, with failure.
 void nds_platform_stop(const std::string& name);
 const char* nds_platform_stopped();  // null while running
 
 // Runner internals.
+void nds_platform_restarted();
 bool nds_platform_swi(uint32_t number);
 void nds_platform_access(uint32_t address, uint32_t width, bool write, const char* what);

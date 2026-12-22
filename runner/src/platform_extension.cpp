@@ -9,6 +9,7 @@ extern "C" void nds_halt(const char* reason);
 
 namespace {
 std::string stopped;
+bool restarting = false;
 }
 
 void nds_platform_start_arm9(uint32_t entry, uint32_t sp, uint32_t cpsr) {
@@ -26,6 +27,13 @@ void nds_platform_stop(const std::string& name) {
     std::fprintf(stderr, "[platform] stopped: %s\n", stopped.c_str());
     nds_halt(stopped.c_str());
 }
+
+void nds_platform_restart(const char* reason) {
+    std::fprintf(stderr, "[platform] title restarts: %s\n", reason);
+    restarting = true;
+}
+bool nds_platform_restarting() { return restarting; }
+void nds_platform_restarted() { restarting = false; }
 
 const char* nds_platform_stopped() { return stopped.empty() ? nullptr : stopped.c_str(); }
 

@@ -365,6 +365,15 @@ std::filesystem::path exe_dir_from_argv(const char* argv0) {
 
 }  // namespace
 
+#if defined(NDS_PLATFORM_EXTENSION)
+// Every way out of a run: write what must last, then say what was refused.
+static int finish_platform() {
+    const bool written = nds_platform_extension().finish();
+    std::fprintf(stderr, "[platform] %s\n", nds_platform_extension().summary().c_str());
+    return nds_platform_stopped() ? 3 : written ? 0 : 1;
+}
+#endif
+
 int main(int argc, char** argv) {
     std::atexit(nds_path_audit_report);
     std::atexit(nds_headroom_report);
@@ -2456,9 +2465,12 @@ int main(int argc, char** argv) {
 #endif
 #if defined(NDS_PLATFORM_EXTENSION)
         (void)reset_cpsr;
+        nds_platform_restarted();
         RunnerDirectBootMachine platform_machine;
         std::string platform_error = "no image: use --rom";
-        if (rom.empty() || !nds_platform_extension().start(platform_machine, rom.data(), rom.size(), &platform_error)) {
+        if (rom.empty() || !nds_platform_extension().start(platform_machine, rom.data(), rom.size(),
+                cli_save_path.empty() ? (std::filesystem::path(dir) / "saves").string() : cli_save_path,
+                &platform_error)) {
             std::fprintf(stderr, "refusing to boot: %s: %s\n", nds_platform_extension().id, platform_error.c_str());
             std::exit(1);
         }
@@ -2630,8 +2642,7 @@ int main(int argc, char** argv) {
         const bool firmware_ok = nds_io_flush_firmware_save();
         write_coverage_manifest();
 #if defined(NDS_PLATFORM_EXTENSION)
-        std::fprintf(stderr, "[platform] %s\n", nds_platform_extension().summary().c_str());
-        if (nds_platform_stopped()) return 3;
+        if (const int code = finish_platform()) return code;
 #endif
         return rc != 0 ? rc : (save_ok && firmware_ok && guest_profile_ok) ? 0 : 1;
     }
@@ -2650,6 +2661,9 @@ int main(int argc, char** argv) {
         const bool compute_failed = false;
 #endif
         write_coverage_manifest();
+#if defined(NDS_PLATFORM_EXTENSION)
+        if (const int code = finish_platform()) return code;
+#endif
         return (compute_failed || !save_ok || !firmware_ok) ? 1 : 0;
     }
 
@@ -2688,8 +2702,7 @@ int main(int argc, char** argv) {
     const bool firmware_ok = nds_io_flush_firmware_save();
     write_coverage_manifest();
 #if defined(NDS_PLATFORM_EXTENSION)
-    std::fprintf(stderr, "[platform] %s\n", nds_platform_extension().summary().c_str());
-    if (nds_platform_stopped()) return 3;
+    if (const int code = finish_platform()) return code;
 #endif
     return (compute_failed || !save_ok || !firmware_ok) ? 1 : 0;
 }

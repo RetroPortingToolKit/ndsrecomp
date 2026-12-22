@@ -20,6 +20,9 @@
 #include <thread>
 
 #include "scheduler.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #if defined(NDS_OFFLINE_ARM7)
 #include "offline_arm7.h"
 #include "offline_arm7_sound.h"
@@ -495,6 +498,9 @@ std::string handle(const std::string& line) {
         nds_savestate_wait_for_pending_save();
         g_reset_fn();
     }
+#endif
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (!g_play_mode && nds_platform_restarting() && g_reset_fn) g_reset_fn();
 #endif
 
     if (cmd == "ping") return "{\"pong\":true}";
@@ -2426,6 +2432,9 @@ void debug_pump() {
         nds_savestate_wait_for_pending_save();
         g_reset_fn();
     }
+#endif
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (nds_platform_restarting() && g_reset_fn) g_reset_fn();
 #endif
     if (!g_pump_server) return;
     std::unique_lock<std::mutex> lock(g_pump_mutex, std::try_to_lock);
