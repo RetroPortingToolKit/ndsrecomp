@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "profile_report.h"
 #include "coverage_manifest.h"
 #include "diagnostics.h"
 #include "execution_model.h"
@@ -414,6 +415,11 @@ uint32_t nds_vram_exec_page_generation(int, uint32_t) { return 0; }
 bool nds_vram_live_bytes_equal(int, uint32_t, const uint8_t*, uint32_t) {
     return false;
 }
+
+// Instruction shares are a report of the runner, not scheduler state.
+NdsInstructionCountScope::NdsInstructionCountScope(int cpu)
+    : cpu_(cpu), total_(0), interpreted_(0), jit_(0), pairs_(0) {}
+NdsInstructionCountScope::~NdsInstructionCountScope() {}
 
 int32_t nds_gpu3d_cycles_to_run() { return 0; }
 void nds_gpu3d_run(unsigned long long) {}

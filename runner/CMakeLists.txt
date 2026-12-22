@@ -1697,6 +1697,7 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   target_include_directories(native_3d_bridge_test PRIVATE ${_native_raster_includes})
   target_compile_definitions(native_3d_bridge_test PRIVATE
       NDS_BUILD_VIDEO_SAVESTATE_TEST=1 NDS_NATIVE_3D=1)
+  target_link_libraries(native_3d_bridge_test PRIVATE nds_headroom)
   add_test(NAME native_3d_bridge_test COMMAND native_3d_bridge_test)
   set_tests_properties(native_3d_bridge_test PROPERTIES TIMEOUT 20)
 
