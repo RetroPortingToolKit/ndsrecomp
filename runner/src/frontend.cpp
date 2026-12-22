@@ -4,6 +4,9 @@
 #include "host_profile.h"
 #include "frontend_window_size.h"
 #include "arm9_native.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 #include "cpu_render_handoff.h"
 #include "execution_model.h"
 #include "standard_review.h"
@@ -1170,6 +1173,15 @@ constexpr const char* kRuntimeMouseSensitivityKey =
 constexpr const char* kRuntimeResumeKey = "system.resume";
 constexpr const char* kRuntimeQuitKey = "system.quit";
 
+// A platform may let the title finish what it is doing, such as a save.
+bool player_may_leave() {
+#if defined(NDS_PLATFORM_EXTENSION)
+    return !nds_platform_extension().close();
+#else
+    return true;
+#endif
+}
+
 struct RuntimeMenuState {
     NdsFrontendOptions* options = nullptr;
     bool* running = nullptr;
@@ -1211,7 +1223,8 @@ int runtime_menu_run_action(void* context, const RecompRuntimeUiItem* item) {
         return 1;
     }
     if (std::strcmp(item->key, kRuntimeQuitKey) == 0) {
-        if (state->running) *state->running = false;
+        if (!player_may_leave()) state->close_requested = true;
+        else if (state->running) *state->running = false;
         return 1;
     }
     return 0;
@@ -3586,11 +3599,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             convert_mouse_event_to_logical_coordinates(event, presentation);
             if (event.type == SDL_QUIT) {
                 release_relative_mouse();
-                running = false;
+                if (player_may_leave()) running = false;
             }
             if (sdl_window_event_is(event, SDL_EVENT_WINDOW_CLOSE_REQUESTED)) {
                 release_relative_mouse();
-                running = false;
+                if (player_may_leave()) running = false;
             }
             if (sdl_window_event_is(event, SDL_EVENT_WINDOW_FOCUS_LOST) &&
                 is_presentation_window(event.window.windowID)) {
@@ -3693,7 +3706,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 } else if (scancode == SDL_SCANCODE_ESCAPE) {
                     if (relative_mouse.captured() || virtual_stylus_active())
                         release_relative_mouse();
-                    else
+                    else if (player_may_leave())
                         running = false;
                 } else if (process_virtual_stylus_key(scancode, true)) {
                     // Consumed by the generic lower-screen pointer helper.

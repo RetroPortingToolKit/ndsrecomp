@@ -41,6 +41,9 @@ struct NdsPlatformExtension {
     void (*vblank)(uint64_t now);
     // True when handled; false leaves the call to the BIOS image.
     bool (*swi)(uint32_t number);
+    // The player closes the window. True when the title was asked to leave and
+    // will do so itself; false to leave now.
+    bool (*close)();
     // The run is over, however it ended: write what must last. False fails it.
     bool (*finish)();
     // One line on what was provisional or refused; printed when the run ends.
