@@ -15,6 +15,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "state.h"
@@ -443,7 +444,7 @@ int main(int argc, char** argv) {
     std::string rom_path;
     std::string config_path = "game.toml";
     std::string cli_screen_layout;
-    std::string cli_screen_gap;
+    std::string cli_screen_gap, cli_screen_gap_size;
     std::string cli_pip_corner, cli_pip_main;
     std::string cli_fullscreen;
     std::string cli_adaptive_screens;
@@ -619,6 +620,8 @@ int main(int argc, char** argv) {
             cli_screen_layout = argv[++i];
         } else if (a == "--screen-gap" && i + 1 < argc) {
             cli_screen_gap = argv[++i];
+        } else if (a == "--screen-gap-size" && i + 1 < argc) {
+            cli_screen_gap_size = argv[++i];
         } else if (a == "--pip-corner" && i + 1 < argc) {
             cli_pip_corner = argv[++i];
         } else if (a == "--pip-main-screen" && i + 1 < argc) {
@@ -797,7 +800,7 @@ int main(int argc, char** argv) {
                 "[--bios7-path biosnds7.rom] [--bios9-path biosnds9.rom] "
                 "[--firmware-state-path mutable-firmware.bin] "
                 "[--config game.toml] "
-                "[--screen-layout stacked|separate|pip] [--screen-gap off|narrow|medium|console] "
+                "[--screen-layout stacked|separate|pip] [--screen-gap on|off] [--screen-gap-size 1..192] "
                 "[--pip-corner top-left|top-right|bottom-left|bottom-right] "
                 "[--pip-main-screen top|bottom] "
                 "[--fullscreen off|borderless|exclusive] [--start-paused] "
@@ -908,15 +911,19 @@ int main(int argc, char** argv) {
     }
     frontend_options.runtime_settings_path = cli_runtime_settings_path;
     // The game's configuration, then the player's saved choice, then this run's.
-    {
-        nds_parse_screen_gap(nds_runtime_setting(cli_runtime_settings_path, "screen_gap"),
-                             &frontend_options.screen_gap);
-        const char* environment = std::getenv("NDS_SCREEN_GAP");
-        for (const std::string& value : {std::string(environment ? environment : ""), cli_screen_gap}) {
-            if (!value.empty() && !nds_parse_screen_gap(value, &frontend_options.screen_gap)) {
-                std::fprintf(stderr, "invalid screen gap \"%s\" (expected off, narrow, medium or console)\n", value.c_str());
-                return 2;
-            }
+    nds_parse_on_off(nds_runtime_setting(cli_runtime_settings_path, "screen_gap"), &frontend_options.screen_gap);
+    nds_parse_screen_gap_size(nds_runtime_setting(cli_runtime_settings_path, "screen_gap_size"),
+                              &frontend_options.screen_gap_size);
+    for (const auto& [variable, argument, size] : {std::tuple{"NDS_SCREEN_GAP", cli_screen_gap, false},
+                                                   {"NDS_SCREEN_GAP_SIZE", cli_screen_gap_size, true}}) {
+        const char* environment = std::getenv(variable);
+        for (const std::string& value : {std::string(environment ? environment : ""), argument}) {
+            if (value.empty() || (size ? nds_parse_screen_gap_size(value, &frontend_options.screen_gap_size)
+                                       : nds_parse_on_off(value, &frontend_options.screen_gap)))
+                continue;
+            std::fprintf(stderr, "invalid screen gap%s \"%s\" (expected %s)\n", size ? " size" : "", value.c_str(),
+                         size ? "a number of lines from 1 to 192" : "on or off");
+            return 2;
         }
     }
     if (const char* value = std::getenv("NDS_SCREEN_LAYOUT")) {
