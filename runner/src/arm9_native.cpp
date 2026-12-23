@@ -173,7 +173,7 @@ public:
     struct Poll {
         std::array<uint32_t,16> registers{};
         uint32_t cpsr=0,address=0;
-        uint64_t entry=0,instructions=0;
+        uint64_t instructions=0;
         bool operator==(const Poll& b) const {return registers==b.registers&&cpsr==b.cpsr&&address==b.address;}
     } poll;
     uint32_t poll_address=0;
@@ -388,10 +388,10 @@ public:
     void observe_poll() {
         polling=false;
         if(!poll_address||pending)return;
-        Poll now{*registers,jit->Cpsr(),poll_address,entries,instructions};
+        Poll now{*registers,jit->Cpsr(),poll_address,instructions};
         const bool thumb=(now.cpsr&CPSR_T_BIT)!=0;
-        polling=now==poll&&now.entry==poll.entry+1&&
-            now.instructions-poll.instructions==poll_loop(now.registers[15],thumb);
+        // A slice may end inside the loop, so a turn can take several runs.
+        polling=now==poll&&now.instructions-poll.instructions==poll_loop(now.registers[15],thumb);
         poll=now;
     }
     bool controls() const {
@@ -801,8 +801,6 @@ bool nds_arm9_native_polling() {
     if(!n||!n->polling||g_cpu.cpsr!=n->poll.cpsr||
        !std::equal(n->poll.registers.begin(),n->poll.registers.end(),g_cpu.R))return false;
     n->polling=false;++n->poll_skips;
-    // The turn after the event counts as the next one.
-    n->poll.entry=n->entries;n->poll.instructions=n->instructions;
     return true;
 }
 // Addressless/legacy publications remain conservative. Normal writes from every
