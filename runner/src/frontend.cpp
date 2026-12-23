@@ -2773,7 +2773,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          "Black space for the hinge.",
          RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
         {kRuntimeScreenGapSizeKey, "Display", "Gap size",
-         "In lines of a screen. The console's own is about 88.",
+         "Lines, 1 to 192. The console's: 88.",
          RECOMP_RUNTIME_UI_INT, nds_screen_gap_size(0), nds_screen_gap_size(1000), 1, nullptr, 0, nullptr},
         {kRuntimeResumeKey, "System", "Resume game",
          "Close settings and return to the game.",
