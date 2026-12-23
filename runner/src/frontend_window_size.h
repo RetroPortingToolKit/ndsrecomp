@@ -9,11 +9,11 @@ struct NdsInitialWindowSize {
 
 inline NdsInitialWindowSize nds_initial_window_size(
     int top_width, int bottom_width, bool separate, int scale,
-    float coordinate_scale, int usable_width, int usable_height) {
+    float coordinate_scale, int usable_width, int usable_height, int gap = 0) {
     double factor = std::clamp(scale, 1, 8) *
         (std::isfinite(coordinate_scale) && coordinate_scale > 0
             ? coordinate_scale : 1.0);
-    const int height = separate ? 192 : 384;
+    const int height = separate ? 192 : 384 + gap;
     const int width = separate ? top_width + bottom_width
                                : std::max(top_width, bottom_width);
     // Fit both windows together, reserving space for borders/taskbar/gap.

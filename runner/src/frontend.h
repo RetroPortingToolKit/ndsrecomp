@@ -193,6 +193,11 @@ struct NdsFrontendOptions {
     std::string expected_rom_sha1;
     std::string title_id;
     NdsScreenLayout screen_layout = NdsScreenLayout::Stacked;
+    // Leave black space for the hinge between the stacked screens.
+    bool screen_gap = false;
+    int gap_lines() const {
+        return screen_gap && screen_layout == NdsScreenLayout::Stacked ? kNdsHingeLines : 0;
+    }
     NdsPipCorner pip_corner = NdsPipCorner::BottomRight;
     NdsPipMainScreen pip_main_screen = NdsPipMainScreen::Top;
     bool pip_allow_swap = true;
@@ -347,7 +352,9 @@ bool nds_load_frontend_config(const std::string& path,
 // Runtime menu preferences share the title's existing settings file. Only
 // the named frontend keys are changed; unrelated title choices are retained.
 bool nds_save_runtime_settings(const NdsFrontendOptions& options,
-                                bool mouse_changed);
+                                bool mouse_changed, bool gap_changed = false);
+// The value of one key of that file, empty if there is none.
+std::string nds_runtime_setting(const std::string& path, const std::string& key);
 bool nds_parse_screen_layout(const std::string& value,
                              NdsScreenLayout* out);
 bool nds_parse_fullscreen_mode(const std::string& value,

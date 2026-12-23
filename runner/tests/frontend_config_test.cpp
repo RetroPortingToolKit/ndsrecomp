@@ -146,6 +146,7 @@ int main() {
                 "startup_mode = \"automatic\"\n"
                 "[display]\n"
                 "screen_layout = \"separate\"\n"
+                "screen_gap = true\n"
                 "pip_corner = \"top-left\"\n"
                 "pip_main_screen = \"bottom\"\n"
                 "pip_allow_swap = false\n"
@@ -192,6 +193,8 @@ int main() {
         !require(options.expected_rom_sha1 ==
                  "90164d1ac127ee5f9815ea4ae7de798c7b5fc629") ||
         !require(options.screen_layout == NdsScreenLayout::Separate) ||
+        // Only stacked screens have a gap, and only when it is asked for.
+        !require(options.screen_gap && options.gap_lines() == 0) ||
         !require(options.pip_corner==NdsPipCorner::TopLeft && options.pip_main_screen==NdsPipMainScreen::Bottom && !options.pip_allow_swap) ||
         !require(options.fullscreen == NdsFullscreenMode::Borderless) ||
         !require(options.startup_mode == NdsStartupMode::Automatic) ||
@@ -533,6 +536,17 @@ int main() {
         if (!require(saved.find("automatic_quality") == std::string::npos))
             return 157;
     }
+    NdsFrontendOptions stacked;
+    if (!require(!stacked.screen_gap && stacked.gap_lines() == 0)) return 158;
+    stacked.screen_gap = true;
+    if (!require(stacked.gap_lines() == kNdsHingeLines)) return 158;
+    options.screen_gap = true;
+    options.relative_mouse_sensitivity = 99;
+    if (!require(nds_save_runtime_settings(options, false, true)) ||
+        !require(nds_runtime_setting(path.string(), "screen_gap") == "on") ||
+        !require(nds_runtime_setting(path.string(), "mouse_sensitivity") == "137") ||
+        !require(nds_runtime_setting(path.string(), "missing").empty()))
+        return 158;
     std::filesystem::remove(path);
     return 0;
 }

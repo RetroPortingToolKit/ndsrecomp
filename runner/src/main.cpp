@@ -443,6 +443,7 @@ int main(int argc, char** argv) {
     std::string rom_path;
     std::string config_path = "game.toml";
     std::string cli_screen_layout;
+    std::string cli_screen_gap;
     std::string cli_pip_corner, cli_pip_main;
     std::string cli_fullscreen;
     std::string cli_adaptive_screens;
@@ -616,6 +617,8 @@ int main(int argc, char** argv) {
             frontend_options.start_paused = true;
         } else if (a == "--screen-layout" && i + 1 < argc) {
             cli_screen_layout = argv[++i];
+        } else if (a == "--screen-gap" && i + 1 < argc) {
+            cli_screen_gap = argv[++i];
         } else if (a == "--pip-corner" && i + 1 < argc) {
             cli_pip_corner = argv[++i];
         } else if (a == "--pip-main-screen" && i + 1 < argc) {
@@ -794,7 +797,7 @@ int main(int argc, char** argv) {
                 "[--bios7-path biosnds7.rom] [--bios9-path biosnds9.rom] "
                 "[--firmware-state-path mutable-firmware.bin] "
                 "[--config game.toml] "
-                "[--screen-layout stacked|separate|pip] "
+                "[--screen-layout stacked|separate|pip] [--screen-gap on|off] "
                 "[--pip-corner top-left|top-right|bottom-left|bottom-right] "
                 "[--pip-main-screen top|bottom] "
                 "[--fullscreen off|borderless|exclusive] [--start-paused] "
@@ -904,6 +907,18 @@ int main(int argc, char** argv) {
         return 2;
     }
     frontend_options.runtime_settings_path = cli_runtime_settings_path;
+    // The game's configuration, then the player's saved choice, then this run's.
+    {
+        nds_parse_on_off(nds_runtime_setting(cli_runtime_settings_path, "screen_gap"),
+                         &frontend_options.screen_gap);
+        const char* environment = std::getenv("NDS_SCREEN_GAP");
+        for (const std::string& value : {std::string(environment ? environment : ""), cli_screen_gap}) {
+            if (!value.empty() && !nds_parse_on_off(value, &frontend_options.screen_gap)) {
+                std::fprintf(stderr, "invalid screen gap \"%s\" (expected on or off)\n", value.c_str());
+                return 2;
+            }
+        }
+    }
     if (const char* value = std::getenv("NDS_SCREEN_LAYOUT")) {
         if (!nds_parse_screen_layout(value,
                                      &frontend_options.screen_layout)) {

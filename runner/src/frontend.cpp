@@ -1167,6 +1167,7 @@ uint64_t framebuffer_rgb_fnv(int screen) {
 
 constexpr const char* kRuntimeMouseSensitivityKey =
     "input.mouse_sensitivity";
+constexpr const char* kRuntimeScreenGapKey = "display.screen_gap";
 constexpr const char* kRuntimeResumeKey = "system.resume";
 constexpr const char* kRuntimeQuitKey = "system.quit";
 
@@ -1175,6 +1176,7 @@ struct RuntimeMenuState {
     bool* running = nullptr;
     bool close_requested = false;
     bool mouse_changed = false;
+    bool gap_changed = false;
 };
 
 int runtime_menu_get_value(void* context, const RecompRuntimeUiItem* item,
@@ -1183,6 +1185,10 @@ int runtime_menu_get_value(void* context, const RecompRuntimeUiItem* item,
     if (!state || !state->options || !item || !value_out) return 0;
     if (std::strcmp(item->key, kRuntimeMouseSensitivityKey) == 0) {
         *value_out = state->options->relative_mouse_sensitivity;
+        return 1;
+    }
+    if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0) {
+        *value_out = state->options->screen_gap;
         return 1;
     }
     return 0;
@@ -1198,6 +1204,11 @@ int runtime_menu_set_value(void* context, const RecompRuntimeUiItem* item,
             static_cast<uint16_t>(value);
         state->mouse_changed = true;
         std::fprintf(stderr, "[sdl] mouse sensitivity set to %d%%\n", value);
+        return 1;
+    }
+    if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0) {
+        state->options->screen_gap = value != 0;
+        state->gap_changed = true;
         return 1;
     }
     return 0;
@@ -1222,16 +1233,19 @@ int runtime_menu_is_enabled(void* context, const RecompRuntimeUiItem* item) {
     if (!state || !state->options || !item) return 0;
     if (std::strcmp(item->key, kRuntimeMouseSensitivityKey) == 0)
         return state->options->relative_mouse_touch ? 1 : 0;
+    if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0)
+        return state->options->screen_layout == NdsScreenLayout::Stacked;
     return 1;
 }
 
 void runtime_menu_save(void* context) {
     auto* state = static_cast<RuntimeMenuState*>(context);
     if (!state || !state->options) return;
-    if (!nds_save_runtime_settings(*state->options, state->mouse_changed))
+    if (!nds_save_runtime_settings(*state->options, state->mouse_changed,
+                                   state->gap_changed))
         std::fprintf(stderr, "[sdl] could not save runtime settings\n");
     else
-        state->mouse_changed = false;
+        state->mouse_changed = state->gap_changed = false;
 }
 
 bool runtime_menu_key_input(SDL_Scancode scancode,
@@ -1335,6 +1349,7 @@ struct FrontendPresentation {
     int screen_widths[2]{kScreenWidth, kScreenWidth};
     int canvas_width = kScreenWidth;
     int canvas_height = kScreenHeight * 2;
+    int gap = 0;  // DS lines between stacked screens
     // Per window: the logical canvas its LCDs are arranged on and how that
     // canvas fits the drawable. Drawing and pointer mapping share it.
     NdsWindowCanvas canvases[2];
@@ -1802,10 +1817,11 @@ bool create_presentation(const NdsFrontendOptions& options,
         presentation.screen_widths[1]);
     if (presentation.pip)
         presentation.canvas_width = presentation.screen_widths[presentation.pip_main == NdsPipMainScreen::Bottom ? 1 : 0];
-    presentation.canvas_height = presentation.pip || presentation.separate ? kScreenHeight : kScreenHeight*2;
+    presentation.canvas_height = presentation.pip || presentation.separate ? kScreenHeight : kScreenHeight*2 + options.gap_lines();
+    presentation.gap = options.gap_lines();
     const int first_height = presentation.separate || presentation.pip
         ? kScreenHeight * kWindowScale
-        : kScreenHeight * 2 * kWindowScale;
+        : presentation.canvas_height * kWindowScale;
     const uint64_t top_window_flags =
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
         (g_capture.opt.enabled ? static_cast<uint64_t>(SDL_WINDOW_HIDDEN) : 0u) |
@@ -1842,7 +1858,7 @@ bool create_presentation(const NdsFrontendOptions& options,
         initial_size = nds_initial_window_size(
             presentation.screen_widths[0], presentation.screen_widths[1],
             presentation.separate || presentation.pip, options.window_scale, coordinate_scale,
-            usable.w, usable.h);
+            usable.w, usable.h, presentation.gap);
         SDL_SetWindowSize(presentation.windows[0],
             presentation.pip ? (presentation.pip_main == NdsPipMainScreen::Bottom ? initial_size.bottom_width : initial_size.top_width) : presentation.separate ? initial_size.top_width
                 : std::max(initial_size.top_width, initial_size.bottom_width),
@@ -2324,10 +2340,11 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         SDL_Renderer* renderer = presentation.renderers[0];
         start = SDL_GetPerformanceCounter();
         const CanvasView view = canvas_view(presentation, 0);
-        SDL_SetRenderDrawColor(renderer, 20, 20, 20, 255);
+        const uint8_t shade = presentation.gap ? 0 : 20;  // the gap is black
+        SDL_SetRenderDrawColor(renderer, shade, shade, shade, 255);
         SDL_RenderClear(renderer);
         const auto placement=nds_screen_placement(presentation.pip?NdsScreenLayout::PictureInPicture:NdsScreenLayout::Stacked,
-            presentation.screen_widths[0],presentation.screen_widths[1],presentation.pip_corner,presentation.pip_main);
+            presentation.screen_widths[0],presentation.screen_widths[1],presentation.pip_corner,presentation.pip_main,presentation.gap);
         const auto& a=placement.screens[0];const auto& b=placement.screens[1];
         const SDL_Rect top_rect{a.x,a.y,a.w,a.h},bottom_rect{b.x,b.y,b.w,b.h};
         const auto pointer=[&] {
@@ -2429,15 +2446,16 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         : presentation.canvas_width;
     const int bottom_content_left =
         (bottom_logical_width - kScreenWidth) / 2;
-    const auto touch_placement = nds_screen_placement(options.screen_layout,
+    auto touch_placement = nds_screen_placement(options.screen_layout,
         presentation.separate ? bottom_logical_width : presentation.screen_widths[0],
-        presentation.screen_widths[1], presentation.pip_corner, presentation.pip_main);
-    const auto bottom_touch_rect = nds_bottom_touch_rect(touch_placement, presentation.screen_widths[1]);
+        presentation.screen_widths[1], presentation.pip_corner, presentation.pip_main,
+        presentation.gap);
+    auto bottom_touch_rect = nds_bottom_touch_rect(touch_placement, presentation.screen_widths[1]);
     const int top_content_left = presentation.separate
         ? 0 : (presentation.canvas_width - presentation.screen_widths[0]) / 2;
     const auto& top_rect = touch_placement.screens[0];
     const NdsLogicalRect stacked_top_screen{top_rect.x, top_rect.y, top_rect.w, top_rect.h};
-    const NdsLogicalRect stacked_bottom_touch{
+    NdsLogicalRect stacked_bottom_touch{
         bottom_touch_rect.x, bottom_touch_rect.y, bottom_touch_rect.w, bottom_touch_rect.h};
     std::fprintf(stderr,
         "[sdl] layout=%s fullscreen=%s adaptive=%s supersampling=%ux aa=%ux "
@@ -2739,6 +2757,9 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         {kRuntimeMouseSensitivityKey, "Input", "Mouse sensitivity",
          "Prime Controls relative aim speed.",
          RECOMP_RUNTIME_UI_INT, 10, 400, 1, nullptr, 0, nullptr},
+        {kRuntimeScreenGapKey, "Display", "Gap between screens",
+         "Black space for the console's hinge.",
+         RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
         {kRuntimeResumeKey, "System", "Resume game",
          "Close settings and return to the game.",
          RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
@@ -3210,6 +3231,26 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             presentation.canvases[1].fit == NdsCanvasFit::Integer ? 1 : 0;
     };
     publish_input_debug();
+    // The menu switches the gap. The window keeps the size of its picture.
+    auto set_screen_gap = [&](int gap) {
+        const int before = presentation.canvas_height;
+        presentation.gap = gap;
+        presentation.canvas_height = kScreenHeight * 2 + gap;
+        for (auto& canvas : presentation.canvases) canvas.height = presentation.canvas_height;
+        touch_placement = nds_screen_placement(options.screen_layout, presentation.screen_widths[0],
+            presentation.screen_widths[1], presentation.pip_corner, presentation.pip_main, gap);
+        bottom_touch_rect = nds_bottom_touch_rect(touch_placement, presentation.screen_widths[1]);
+        stacked_bottom_touch = {bottom_touch_rect.x, bottom_touch_rect.y,
+                                bottom_touch_rect.w, bottom_touch_rect.h};
+        const auto flags = SDL_GetWindowFlags(presentation.windows[0]);
+        if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
+            int width = 0, height = 0;
+            SDL_GetWindowSize(presentation.windows[0], &width, &height);
+            SDL_SetWindowSize(presentation.windows[0], width,
+                              static_cast<int>(std::lround(double(height) * presentation.canvas_height / before)));
+        }
+        publish_input_debug();
+    };
     uint64_t max_emu_ticks = 0;
     uint64_t max_emu_frame = 0;
     uint64_t slow_frames_32ms = 0;
@@ -3326,6 +3367,15 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             }
             image=&joined;
         }
+        // Pictures hold the two screens as the machine made them, without the gap.
+        if(!presentation.separate&&presentation.gap){
+            auto &shown=review_images[0];const auto &canvas=presentation.canvases[0];
+            const auto r=nds_canvas_rect_to_device(nds_canvas_layout(canvas,int(shown.width),int(shown.height)),canvas,
+                {0,kScreenHeight,presentation.canvas_width,presentation.gap});
+            const size_t row=size_t(shown.width)*4;
+            shown.rgba.erase(shown.rgba.begin()+size_t(r.y)*row,shown.rgba.begin()+size_t(r.y+r.h)*row);
+            shown.height-=unsigned(r.h);
+        }
         return recomp_review_write_png_rgba(path,image->width,image->height,image->rgba.data(),size_t(image->width)*4,error,size);
     };
     NdsStandardReview standard_review(g_frontend_paused,running,
@@ -3337,6 +3387,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 #endif
     bool audio_review_paused = false;
     while (running) {
+        if (presentation.gap != options.gap_lines()) set_screen_gap(options.gap_lines());
         finish_pending_save(false);
         const uint64_t latency_loop = latency_trace ? SDL_GetPerformanceCounter() : 0;
         const uint64_t latency_cycles_loop = latency_trace ? nds_frontend_latency::cycles() : 0;
@@ -3415,7 +3466,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 injected.button.x =
                     (bottom_content_left + 127) * kWindowScale;
                 injected.button.y = (presentation.separate
-                    ? 180 : 192 + 180) * kWindowScale;
+                    ? 180 : kScreenHeight + presentation.gap + 180) * kWindowScale;
                 selftest_event_error |= !sdl_push_event(injected);
                 selftest_touch_down = true;
             } else if (selftest_touch_down && !selftest_touch_up &&
@@ -3428,7 +3479,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 injected.button.x =
                     (bottom_content_left + 127) * kWindowScale;
                 injected.button.y = (presentation.separate
-                    ? 180 : 192 + 180) * kWindowScale;
+                    ? 180 : kScreenHeight + presentation.gap + 180) * kWindowScale;
                 selftest_event_error |= !sdl_push_event(injected);
                 selftest_touch_up = true;
             }
@@ -3459,7 +3510,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                     : (bottom_content_left + 127) * kWindowScale;
                 injected.button.y = presentation.separate
                     ? 96 * kWindowScale
-                    : (kScreenHeight + 96) * kWindowScale;
+                    : (kScreenHeight + presentation.gap + 96) * kWindowScale;
                 relative_mouse_selftest_error |= !sdl_push_event(injected);
                 relative_mouse_selftest_stage = 1;
             } else if (relative_mouse_selftest_stage == 1 &&
@@ -3481,7 +3532,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                     injected.button.x =
                         (bottom_content_left + 127) * kWindowScale;
                     injected.button.y =
-                        (kScreenHeight + 96) * kWindowScale;
+                        (kScreenHeight + presentation.gap + 96) * kWindowScale;
                     relative_mouse_selftest_stage = 2;
                 }
                 relative_mouse_selftest_error |= !sdl_push_event(injected);
@@ -4884,7 +4935,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         (selftest_event_error || !selftest_key_up || !selftest_touch_up ||
          host_key_presses != 1 || host_touch_presses != 1 ||
          last_touch_event_x != bottom_content_left + 127 ||
-         last_touch_event_y != (presentation.separate ? 180 : 372) ||
+         last_touch_event_y != (presentation.separate ? 180 : 372 + presentation.gap) ||
          top_hash != 0xa0f41b93e4eefa55ull ||
          bottom_hash != 0x6c43b370e9cda730ull);
     const bool relative_mouse_selftest_failed = selftest_relative_mouse &&
