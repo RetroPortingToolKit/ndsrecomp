@@ -229,7 +229,7 @@ sha1 = "40-lowercase-hex-digits"
 
 [display]
 screen_layout = "stacked"          # stacked | separate
-screen_gap = false                 # black space for the hinge, stacked only
+screen_gap = "off"                 # off | narrow | console; stacked only
 adaptive_widescreen = "none"       # none | top | bottom | both
 adaptive_capability = "top"        # exact-ROM capability; same choices
 adaptive_width = 448               # even width from 256 through 448
@@ -248,11 +248,12 @@ save_type = "eeprom"                # none | eeprom-tiny | eeprom | flash
 save_size = 8192                    # bytes; nonzero power of two
 ```
 
-`screen_gap = true` draws stacked screens 88 lines apart, about the width of
-the console's hinge, because much artwork is drawn across it. The gap takes no
-touch and is left out of screenshots and captures. The runner's settings menu
-switches it and remembers the choice in the title's settings file;
-`NDS_SCREEN_GAP` and `--screen-gap on|off` do so for one run.
+`screen_gap` leaves black space between stacked screens, because much artwork is
+drawn across the console's hinge: `narrow` is 32 lines, `console` is 88, the
+real distance. `true` and `on` mean `narrow`. The gap takes no touch and is left
+out of screenshots and captures. The runner's settings menu changes it and
+remembers the choice in the title's settings file; `NDS_SCREEN_GAP` and
+`--screen-gap off|narrow|console` do so for one run.
 
 `screen_layout = "separate"` creates independently movable top and bottom
 windows. Pointer input is accepted only from the physical bottom-screen

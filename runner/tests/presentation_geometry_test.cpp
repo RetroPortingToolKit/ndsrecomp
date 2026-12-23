@@ -102,15 +102,20 @@ int main() {
         }
     }
 
-    // A gap for the hinge: every touch pixel still maps to itself at any scale,
-    // and the gap itself is no touch.
-    for (const auto& [w, h] : {std::pair{512, 944}, {700, 1000}, {300, 500}, {1920, 1080}})
-        check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, w, h, 1.0f, 88);
-    check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, 512, 944, 1.5f, 88);
-    const auto hinged = nds_screen_placement(NdsScreenLayout::Stacked, 256, 256,
-        NdsPipCorner::BottomRight, NdsPipMainScreen::Top, kNdsHingeLines);
-    assert(hinged.height == 472 && hinged.screens[0].y == 0 && hinged.screens[1].y == 280);
-    for (int y = 0; y < 280; ++y)
-        assert(!nds_screen_touch_position(hinged, 256, 128, float(y) + 0.5f, nullptr, nullptr));
-    assert(nds_screen_touch_position(hinged, 256, 128, 280, nullptr, nullptr));
+    // Off, Narrow and Console: every touch pixel still maps to itself at any
+    // scale, and the gap itself is no touch.
+    for (const auto size : {NdsScreenGap::Off, NdsScreenGap::Narrow, NdsScreenGap::Console}) {
+        const int gap = nds_screen_gap_lines(size);
+        for (const auto& [w, h] : {std::pair{512, 768 + 2 * gap}, {700, 1000}, {300, 500}, {1920, 1080}})
+            check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, w, h, 1.0f, gap);
+        check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, 512, 768 + 2 * gap, 1.5f, gap);
+        const auto placed = nds_screen_placement(NdsScreenLayout::Stacked, 256, 256,
+            NdsPipCorner::BottomRight, NdsPipMainScreen::Top, gap);
+        assert(placed.height == 384 + gap && placed.screens[0].y == 0 && placed.screens[1].y == 192 + gap);
+        for (int y = 0; y < 192 + gap; ++y)
+            assert(!nds_screen_touch_position(placed, 256, 128, float(y) + 0.5f, nullptr, nullptr));
+        assert(nds_screen_touch_position(placed, 256, 128, float(192 + gap), nullptr, nullptr));
+    }
+    assert(nds_screen_gap_lines(NdsScreenGap::Off) == 0 && nds_screen_gap_lines(NdsScreenGap::Narrow) == 32 &&
+           nds_screen_gap_lines(NdsScreenGap::Console) == 88);
 }

@@ -7,9 +7,14 @@ enum class NdsPipCorner : uint8_t { TopLeft, TopRight, BottomLeft, BottomRight }
 enum class NdsPipMainScreen : uint8_t { Top, Bottom };
 
 // Lines between the stacked screens, for the hinge that artwork is drawn across.
-// The original DS has 21 mm there at 0.24 mm a line: 87.5. A photograph of an
-// open DSi, with each screen taken as 256x192 dots, gives 85 (84 to 87).
-inline constexpr int kNdsHingeLines = 88;
+// Console is the real distance. The original DS has 21 mm there at 0.24 mm a
+// line: 87.5. A photograph of an open DSi, with each screen taken as 256x192
+// dots, gives 85 (84 to 87). Narrow is a matter of looks on a monitor.
+enum class NdsScreenGap : uint8_t { Off, Narrow, Console };
+inline constexpr const char* kNdsScreenGapNames[] = {"off", "narrow", "console"};
+inline constexpr int nds_screen_gap_lines(NdsScreenGap gap) {
+    return gap == NdsScreenGap::Off ? 0 : gap == NdsScreenGap::Narrow ? 32 : 88;
+}
 
 // Logical coordinates shared by presentation and touchscreen hit testing.
 struct NdsScreenRect { int x{}, y{}, w{}, h{}; };

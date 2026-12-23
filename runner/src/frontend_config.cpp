@@ -35,7 +35,7 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
     }
     const std::string sensitivity = "mouse_sensitivity=" +
         std::to_string(options.relative_mouse_sensitivity);
-    const std::string gap = std::string("screen_gap=") + (options.screen_gap ? "on" : "off");
+    const std::string gap = std::string("screen_gap=") + kNdsScreenGapNames[static_cast<int>(options.screen_gap)];
     bool saw_version = false, saw_sensitivity = !mouse_changed, saw_gap = !gap_changed;
     std::vector<std::string> lines;
     {
@@ -285,6 +285,21 @@ bool nds_parse_on_off(const std::string& value, bool* out) {
         return true;
     }
     return false;
+}
+
+bool nds_parse_screen_gap(const std::string& value, NdsScreenGap* out) {
+    if (!out) return false;
+    const std::string normalized = lower_ascii(value);
+    for (int i = 0; i < 3; ++i) {
+        if (normalized == kNdsScreenGapNames[i]) {
+            *out = static_cast<NdsScreenGap>(i);
+            return true;
+        }
+    }
+    bool on = false;
+    if (!nds_parse_on_off(value, &on)) return false;
+    *out = on ? NdsScreenGap::Narrow : NdsScreenGap::Off;
+    return true;
 }
 
 bool nds_parse_mouse_sensitivity(const std::string& value, uint16_t* out) {
@@ -665,8 +680,14 @@ bool nds_load_frontend_config(const std::string& path,
                 return false;
             }
         }
-        if (const auto value = (*display)["screen_gap"].value<bool>())
-            options->screen_gap = *value;
+        if (const auto node = (*display)["screen_gap"]) {
+            const auto flag = node.value_exact<bool>();
+            const std::string word = flag ? (*flag ? "on" : "off") : node.value_or(std::string{});
+            if (!nds_parse_screen_gap(word, &options->screen_gap)) {
+                if (error) *error = "display.screen_gap must be off, narrow, or console";
+                return false;
+            }
+        }
         if (const auto value = (*display)["pip_corner"].value<std::string>()) {
             if (!nds_parse_pip_corner(*value, &options->pip_corner)) {
                 if (error) *error = "display.pip_corner must be top-left, top-right, bottom-left, or bottom-right";
