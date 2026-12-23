@@ -2768,9 +2768,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     RuntimeMenuState runtime_menu_state{&options, &running, false};
     static const char* const gap_choices[] = {"Off", "Narrow", "Console"};
     static const RecompRuntimeUiItem runtime_menu_items[] = {
+#if !defined(NDS_PLATFORM_EXTENSION)
         {kRuntimeMouseSensitivityKey, "Input", "Mouse sensitivity",
          "Prime Controls relative aim speed.",
          RECOMP_RUNTIME_UI_INT, 10, 400, 1, nullptr, 0, nullptr},
+#endif
         {kRuntimeScreenGapKey, "Display", "Gap between screens",
          "Black space for the hinge. Console is the real distance.",
          RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, gap_choices, 3, nullptr},
