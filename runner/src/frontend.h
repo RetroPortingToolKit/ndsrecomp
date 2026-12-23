@@ -194,9 +194,9 @@ struct NdsFrontendOptions {
     std::string title_id;
     NdsScreenLayout screen_layout = NdsScreenLayout::Stacked;
     // Leave black space for the hinge between the stacked screens.
-    bool screen_gap = false;
+    NdsScreenGap screen_gap = NdsScreenGap::Off;
     int gap_lines() const {
-        return screen_gap && screen_layout == NdsScreenLayout::Stacked ? kNdsHingeLines : 0;
+        return screen_layout == NdsScreenLayout::Stacked ? nds_screen_gap_lines(screen_gap) : 0;
     }
     NdsPipCorner pip_corner = NdsPipCorner::BottomRight;
     NdsPipMainScreen pip_main_screen = NdsPipMainScreen::Top;
@@ -355,6 +355,8 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
                                 bool mouse_changed, bool gap_changed = false);
 // The value of one key of that file, empty if there is none.
 std::string nds_runtime_setting(const std::string& path, const std::string& key);
+// off, narrow or console. The words for true mean narrow.
+bool nds_parse_screen_gap(const std::string& value, NdsScreenGap* out);
 bool nds_parse_screen_layout(const std::string& value,
                              NdsScreenLayout* out);
 bool nds_parse_fullscreen_mode(const std::string& value,
