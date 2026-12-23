@@ -19,6 +19,10 @@ void nds_arm9_native_counters(NdsNativeCounters (&out)[2]);
 // Optional execution machinery. The faithful runner remains the portable host
 // implementation and owns device behavior, exceptions and unsupported opcodes.
 bool nds_arm9_native_run();
+// The ARM9 is in a loop that only reads a display or geometry status register
+// and branches back, and has the state it had one turn ago. Nothing changes for
+// it until the next event, so the caller may go straight there.
+bool nds_arm9_native_polling();
 bool nds_arm9_native_supported();
 bool nds_arm9_observation_service();
 void nds_arm9_native_note_write();

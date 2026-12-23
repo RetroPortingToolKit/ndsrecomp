@@ -169,6 +169,16 @@ public:
     uint32_t pending_pc=0;
     bool pending=false,known_write=false,running=false,device_halted=false;
     bool observation_service=false;
+    // The last run that ended on a status read, for nds_arm9_native_polling().
+    struct Poll {
+        std::array<uint32_t,16> registers{};
+        uint32_t cpsr=0,address=0;
+        uint64_t entry=0,instructions=0;
+        bool operator==(const Poll& b) const {return registers==b.registers&&cpsr==b.cpsr&&address==b.address;}
+    } poll;
+    uint32_t poll_address=0;
+    bool polling=false;
+    uint64_t poll_skips=0;
     uint64_t math_reads=0,math_writes=0,irq_control_writes=0,irq_observation_exits=0;
 #if defined(NDS_NATIVE_PUBLISHED_STORES)
     std::unique_ptr<NdsNativeStorePages<Dynarmic::PublishedMemoryWrites::Page>> store_pages;
@@ -354,6 +364,36 @@ public:
         using Op=armv4t::IrOp;
         return (i.op>=Op::LDR&&i.op<=Op::STM)||i.op==Op::SWP||i.op==Op::SWPB;
     }
+    // Instructions in the loop around the read that ends just before pc, or 0
+    // if anything in it does more than work on registers.
+    unsigned poll_loop(uint32_t pc,bool thumb) {
+        using Op=armv4t::IrOp;
+        constexpr unsigned longest=16;
+        const uint32_t width=thumb?2:4,read=pc-width;
+        const auto plain=[&](uint32_t at) {
+            const auto i=decode(thumb,at);
+            return !i.is_undefined&&!i.is_pc_writing&&i.op>=Op::AND&&i.op<=Op::MVN;
+        };
+        uint32_t at=pc;
+        while(at-pc<longest*width&&plain(at))at+=width;
+        const auto back=decode(thumb,at);
+        if(back.is_undefined||back.op!=Op::B||back.branch_target>read||at-back.branch_target>=longest*width)return 0;
+        for(uint32_t before=back.branch_target;before<read;before+=width)if(!plain(before))return 0;
+        const auto load=decode(thumb,read);
+        if(load.op!=Op::LDR&&load.op!=Op::LDRH&&load.op!=Op::LDRB)return 0;
+        return (at-back.branch_target)/width+1;
+    }
+    // After a run. One turn of such a loop that brought every register back
+    // will do so again for as long as the register read keeps its value.
+    void observe_poll() {
+        polling=false;
+        if(!poll_address||pending)return;
+        Poll now{*registers,jit->Cpsr(),poll_address,entries,instructions};
+        const bool thumb=(now.cpsr&CPSR_T_BIT)!=0;
+        polling=now==poll&&now.entry==poll.entry+1&&
+            now.instructions-poll.instructions==poll_loop(now.registers[15],thumb);
+        poll=now;
+    }
     bool controls() const {
 #if defined(NDS_NATIVE_CONTROL)
         return true;
@@ -462,6 +502,8 @@ public:
             }
         }
         read_boundary(a,sizeof(T));
+        // DISPSTAT, VCOUNT and GXSTAT change only at events of the scheduler.
+        if((a&~3u)==0x04000004u||(a&~3u)==0x04000600u)poll_address=a;
         if constexpr(sizeof(T)==1)return bus_read_u8(a);
         if constexpr(sizeof(T)==2)return bus_read_u16(a);
         if constexpr(sizeof(T)==4)return bus_read_u32(a);
@@ -694,7 +736,7 @@ bool nds_arm9_native_run() {
     std::copy(std::begin(g_cpu.R),std::end(g_cpu.R),n.registers->begin());n.jit->SetCpsr(g_cpu.cpsr);
     n.jit->ClearHalt(Dynarmic::HaltReason::UserDefined1|Dynarmic::HaltReason::MemoryAbort);
     n.remaining=std::max<uint64_t>(1,(g_nds_fast_limit-g_runtime_cycles)/cycles_per_instruction);
-    n.pending=false;++n.entries;
+    n.pending=false;++n.entries;n.poll_address=0;
     n.census(n.entry_census,(uint64_t(g_cpu.R[15])<<1)|((g_cpu.cpsr&CPSR_T_BIT)?1u:0u));
     if(diagnostic()&&n.entries<=32)std::fprintf(stderr,"[arm9-native] enter %llu pc=%08x cycles=%llu limit=%llu budget=%llu\n",
         static_cast<unsigned long long>(n.entries),g_cpu.R[15],g_runtime_cycles,g_nds_fast_limit,static_cast<unsigned long long>(n.remaining));
@@ -740,7 +782,7 @@ bool nds_arm9_native_run() {
             std::chrono::steady_clock::now()-n.compile_start).count());
         n.compile_start={};
     }
-    n.publish();n.flush_writes();
+    n.publish();n.flush_writes();n.observe_poll();
     if(diagnostic()&&n.entries<=32)std::fprintf(stderr,"[arm9-native] leave pc=%08x cycles=%llu pending=%u floorpc=%08x\n",
         g_cpu.R[15],g_runtime_cycles,unsigned(n.pending),n.pending_pc);
     if(n.pending&&!runtime_should_yield()) {
@@ -751,6 +793,16 @@ bool nds_arm9_native_run() {
         else tier3_step_one(n.pending_pc);
     }
     runtime_tick(0);
+    return true;
+}
+bool nds_arm9_native_polling() {
+    const auto& n=natives[NDS_ARM9];
+    // Something else may have run since, such as an interrupt handler.
+    if(!n||!n->polling||g_cpu.cpsr!=n->poll.cpsr||
+       !std::equal(n->poll.registers.begin(),n->poll.registers.end(),g_cpu.R))return false;
+    n->polling=false;++n->poll_skips;
+    // The turn after the event counts as the next one.
+    n->poll.entry=n->entries;n->poll.instructions=n->instructions;
     return true;
 }
 // Addressless/legacy publications remain conservative. Normal writes from every
@@ -969,6 +1021,7 @@ std::string nds_arm9_native_json() {
         ",\"gx_coalesced\":"+std::to_string(native->gx_coalesced)+
         ",\"gx_boundary_handoffs\":"+std::to_string(native->gx_boundary_handoffs)+
         ",\"slow_reads\":"+std::to_string(native->slow_reads)+
+        ",\"poll_skips\":"+std::to_string(native->poll_skips)+
         ",\"slow_writes\":"+std::to_string(native->slow_writes)+
         ",\"instructions\":"+std::to_string(native->instructions)+
         ",\"reference_stops\":"+std::to_string(native->floors)+

@@ -373,6 +373,13 @@ void run_offline_round(bool sample, ProfileClock::time_point round_start) {
     const uint64_t arm9_target = planned << kArm9ClockShift;
     nds_headroom_stage(NDS_HEADROOM_ARM9);
     if (sample) phase_start = ProfileClock::now();
+#if defined(NDS_PLATFORM_EXTENSION) && defined(NDS_ARM9_DYNARMIC)
+    // Each poll ends a slice, and a title may wait a whole field this way.
+    if (g_slot[0].started && !g_slot[0].halted && g_slot[0].cycles < arm9_target &&
+        !nds_cpu_halted(0) && !nds_dma_cpu_stalled(0) && !g_slot[0].deferred_cycles &&
+        (!nds_irq_pending(0) || (g_cpu.cpsr & CPSR_I_BIT)) && nds_arm9_native_polling())
+        g_slot[0].cycles = arm9_target;
+#endif
     if (g_slot[0].started && !g_slot[0].halted && g_slot[0].cycles < arm9_target)
         run_slice(0, static_cast<uint32_t>(arm9_target - g_slot[0].cycles));
 #if defined(NDS_PLATFORM_EXTENSION)
