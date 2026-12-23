@@ -29,6 +29,7 @@ std::string nds_arm9_native_preparation_json() { return "{\"available\":false}";
 #include "native_store_pages.h"
 #endif
 #include "arm9_native_ir.h"
+#include "arm9_native_poll.h"
 #include "arm9_native_watch.h"
 #include "native_code_watch.h"
 #include "native_write_census.h"
@@ -364,25 +365,6 @@ public:
         using Op=armv4t::IrOp;
         return (i.op>=Op::LDR&&i.op<=Op::STM)||i.op==Op::SWP||i.op==Op::SWPB;
     }
-    // Instructions in the loop around the read that ends just before pc, or 0
-    // if anything in it does more than work on registers.
-    unsigned poll_loop(uint32_t pc,bool thumb) {
-        using Op=armv4t::IrOp;
-        constexpr unsigned longest=16;
-        const uint32_t width=thumb?2:4,read=pc-width;
-        const auto plain=[&](uint32_t at) {
-            const auto i=decode(thumb,at);
-            return !i.is_undefined&&!i.is_pc_writing&&i.op>=Op::AND&&i.op<=Op::MVN;
-        };
-        uint32_t at=pc;
-        while(at-pc<longest*width&&plain(at))at+=width;
-        const auto back=decode(thumb,at);
-        if(back.is_undefined||back.op!=Op::B||back.branch_target>read||at-back.branch_target>=longest*width)return 0;
-        for(uint32_t before=back.branch_target;before<read;before+=width)if(!plain(before))return 0;
-        const auto load=decode(thumb,read);
-        if(load.op!=Op::LDR&&load.op!=Op::LDRH&&load.op!=Op::LDRB)return 0;
-        return (at-back.branch_target)/width+1;
-    }
     // After a run. One turn of such a loop that brought every register back
     // will do so again for as long as the register read keeps its value.
     void observe_poll() {
@@ -391,7 +373,8 @@ public:
         Poll now{*registers,jit->Cpsr(),poll_address,instructions};
         const bool thumb=(now.cpsr&CPSR_T_BIT)!=0;
         // A slice may end inside the loop, so a turn can take several runs.
-        polling=now==poll&&now.instructions-poll.instructions==poll_loop(now.registers[15],thumb);
+        polling=now==poll&&now.instructions-poll.instructions==
+            nds_arm9_poll_loop(now.registers[15],thumb,[&](uint32_t at) {return decode(thumb,at);});
         poll=now;
     }
     bool controls() const {
@@ -502,8 +485,7 @@ public:
             }
         }
         read_boundary(a,sizeof(T));
-        // DISPSTAT, VCOUNT and GXSTAT change only at events of the scheduler.
-        if((a&~3u)==0x04000004u||(a&~3u)==0x04000600u)poll_address=a;
+        if(nds_arm9_poll_register(a))poll_address=a;
         if constexpr(sizeof(T)==1)return bus_read_u8(a);
         if constexpr(sizeof(T)==2)return bus_read_u16(a);
         if constexpr(sizeof(T)==4)return bus_read_u32(a);

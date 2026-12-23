@@ -1706,6 +1706,11 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   add_test(NAME video_savestate_test COMMAND video_savestate_test)
   target_link_libraries(video_savestate_test PRIVATE nds_headroom)
   set_tests_properties(video_savestate_test PROPERTIES TIMEOUT 20)
+  add_executable(arm9_native_poll_test tests/arm9_native_poll_test.cpp)
+  target_include_directories(arm9_native_poll_test PRIVATE src)
+  target_link_libraries(arm9_native_poll_test PRIVATE nds_armv4t)
+  add_test(NAME arm9_native_poll_test COMMAND arm9_native_poll_test)
+
   # Shared by the DS services and any platform extension, so always tested.
   add_executable(offline_sound_test tests/offline_sound_test.cpp
       src/offline_arm7_sound.cpp src/spu.cpp)
