@@ -46,7 +46,8 @@ struct NdsPlatformExtension {
     bool (*close)();
     // The run is over, however it ended: write what must last. False fails it.
     bool (*finish)();
-    // One line on what was provisional or refused; printed when the run ends.
+    // What was provisional or refused and the last messages; printed when the
+    // run ends and by the debug server's "platform" command.
     std::string (*summary)();
 };
 const NdsPlatformExtension& nds_platform_extension();
