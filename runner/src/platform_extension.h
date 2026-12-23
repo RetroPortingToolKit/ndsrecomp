@@ -39,7 +39,8 @@ struct NdsPlatformExtension {
     void (*advance)(uint64_t now);
     uint64_t (*next_event)(uint64_t now);  // UINT64_MAX when none
     void (*vblank)(uint64_t now);
-    // True when handled; false leaves the call to the BIOS image.
+    // A BIOS call of the ARM9, with its registers in g_cpu. True when handled,
+    // and the title goes on behind the call; false leaves it to the BIOS image.
     bool (*swi)(uint32_t number);
     // The player closes the window. True when the title was asked to leave and
     // will do so itself; false to leave now.

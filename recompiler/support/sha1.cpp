@@ -39,6 +39,8 @@ void process_block(uint32_t h[5], const uint8_t* block) {
 
 }  // namespace
 
+void sha1_block(uint32_t state[5], const uint8_t* block) { process_block(state, block); }
+
 std::string Sha1Digest::hex() const {
     char buf[41];
     for (int i = 0; i < 20; ++i) {

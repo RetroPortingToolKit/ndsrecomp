@@ -21,4 +21,7 @@ struct Sha1Digest {
 // Hash a byte buffer.
 Sha1Digest sha1(const void* data, std::size_t len);
 
+// One 64-byte block, for callers that keep the five words of state themselves.
+void sha1_block(uint32_t state[5], const uint8_t* block);
+
 }  // namespace gba

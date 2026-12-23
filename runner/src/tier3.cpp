@@ -27,6 +27,9 @@
 #include "coverage_manifest.h"
 #include "live_overlay.h"
 #include "emu_profile.h"
+#if defined(NDS_PLATFORM_EXTENSION)
+#include "platform_extension.h"
+#endif
 
 using armv4t::CPUState;
 using armv4t::PackedCpuStateView;
@@ -583,6 +586,15 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
             case Interpreter::Result::Branched:
                 break;
             case Interpreter::Result::Swi:
+#if defined(NDS_PLATFORM_EXTENSION)
+                sync_out(ic);
+                if (nds_platform_swi(in.swi_imm)) {
+                    if (nds_platform_stopped()) return;
+                    for (int i = 0; i < 15; ++i) ic.R[i] = g_cpu.R[i];
+                    ic.R[15] = pc + (thumb ? 2u : 4u);
+                    break;
+                }
+#endif
                 // PC was not advanced by step(); LR_svc = next instruction.
                 Interpreter::enter_swi(ic, pc + (thumb ? 2u : 4u), thumb);
                 ic.R[15] = nds_exception_base() + 0x08u;
