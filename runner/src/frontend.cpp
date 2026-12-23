@@ -2781,7 +2781,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
     };
     RecompRuntimeUiConfig runtime_menu_config{};
+#if defined(NDS_PLATFORM_EXTENSION)
+    runtime_menu_config.title = "Settings";
+#else
     runtime_menu_config.title = "Metroid Prime Hunters";
+#endif
     runtime_menu_config.subtitle = "Runtime Settings";
     runtime_menu_config.items = runtime_menu_items;
     runtime_menu_config.item_count =
