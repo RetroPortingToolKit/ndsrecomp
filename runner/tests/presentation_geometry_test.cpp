@@ -2,6 +2,7 @@
 #include "presentation_geometry.h"
 #include <cassert>
 #include <cmath>
+#include <utility>
 
 namespace {
 
@@ -9,9 +10,9 @@ namespace {
 // frontend's mapping (window -> canvas -> touch) lands on that same pixel.
 void check_every_touch_pixel(NdsScreenLayout layout, NdsCanvasFit fit,
                              int top_width, int bottom_width,
-                             int window_width, int window_height, float density) {
+                             int window_width, int window_height, float density, int gap = 0) {
     const auto placement = nds_screen_placement(layout, top_width, bottom_width,
-        NdsPipCorner::BottomRight, NdsPipMainScreen::Top);
+        NdsPipCorner::BottomRight, NdsPipMainScreen::Top, gap);
     const int canvas_width = layout == NdsScreenLayout::Separate ? bottom_width : placement.width;
     const NdsWindowCanvas canvas{canvas_width, placement.height, fit};
     // A separate touch window holds only the bottom LCD at the canvas origin.
@@ -100,4 +101,16 @@ int main() {
             check_every_touch_pixel(NdsScreenLayout::PictureInPicture, NdsCanvasFit::Adaptive, 448, 256, size[0], size[1], density);
         }
     }
+
+    // A gap for the hinge: every touch pixel still maps to itself at any scale,
+    // and the gap itself is no touch.
+    for (const auto& [w, h] : {std::pair{512, 944}, {700, 1000}, {300, 500}, {1920, 1080}})
+        check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, w, h, 1.0f, 88);
+    check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, 512, 944, 1.5f, 88);
+    const auto hinged = nds_screen_placement(NdsScreenLayout::Stacked, 256, 256,
+        NdsPipCorner::BottomRight, NdsPipMainScreen::Top, kNdsHingeLines);
+    assert(hinged.height == 472 && hinged.screens[0].y == 0 && hinged.screens[1].y == 280);
+    for (int y = 0; y < 280; ++y)
+        assert(!nds_screen_touch_position(hinged, 256, 128, float(y) + 0.5f, nullptr, nullptr));
+    assert(nds_screen_touch_position(hinged, 256, 128, 280, nullptr, nullptr));
 }

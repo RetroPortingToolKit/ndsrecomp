@@ -24,8 +24,8 @@ std::string lower_ascii(std::string value) {
 }  // namespace
 
 bool nds_save_runtime_settings(const NdsFrontendOptions& options,
-                                bool mouse_changed) {
-    if (!mouse_changed) return true;
+                                bool mouse_changed, bool gap_changed) {
+    if (!mouse_changed && !gap_changed) return true;
     if (options.runtime_settings_path.empty()) return false;
     const std::filesystem::path path(options.runtime_settings_path);
     std::error_code error;
@@ -35,7 +35,8 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
     }
     const std::string sensitivity = "mouse_sensitivity=" +
         std::to_string(options.relative_mouse_sensitivity);
-    bool saw_version = false, saw_sensitivity = false;
+    const std::string gap = std::string("screen_gap=") + (options.screen_gap ? "on" : "off");
+    bool saw_version = false, saw_sensitivity = !mouse_changed, saw_gap = !gap_changed;
     std::vector<std::string> lines;
     {
         std::ifstream file(path);
@@ -48,9 +49,13 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
             // Retired setting: Automatic Quality was removed, so a value left
             // by an older build is dropped whenever the file is rewritten.
             if (key == "automatic_quality") continue;
-            if (key == "mouse_sensitivity") {
+            if (key == "mouse_sensitivity" && mouse_changed) {
                 line = sensitivity;
                 saw_sensitivity = true;
+            }
+            if (key == "screen_gap" && gap_changed) {
+                line = gap;
+                saw_gap = true;
             }
             lines.push_back(line);
         }
@@ -58,10 +63,19 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
     }
     if (!saw_version) lines.insert(lines.begin(), "settings_version=12");
     if (!saw_sensitivity) lines.push_back(sensitivity);
+    if (!saw_gap) lines.push_back(gap);
     std::ofstream file(path, std::ios::trunc);
     if (!file) return false;
     for (const auto& line : lines) file << line << '\n';
     return static_cast<bool>(file);
+}
+
+std::string nds_runtime_setting(const std::string& path, const std::string& key) {
+    std::ifstream file{std::filesystem::path(path)};
+    std::string line;
+    while (std::getline(file, line))
+        if (line.rfind(key + "=", 0) == 0) return line.substr(key.size() + 1);
+    return {};
 }
 
 static bool nds_set_virtual_stylus_binding(std::string* target,
@@ -651,6 +665,8 @@ bool nds_load_frontend_config(const std::string& path,
                 return false;
             }
         }
+        if (const auto value = (*display)["screen_gap"].value<bool>())
+            options->screen_gap = *value;
         if (const auto value = (*display)["pip_corner"].value<std::string>()) {
             if (!nds_parse_pip_corner(*value, &options->pip_corner)) {
                 if (error) *error = "display.pip_corner must be top-left, top-right, bottom-left, or bottom-right";

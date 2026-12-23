@@ -6,6 +6,11 @@ enum class NdsScreenLayout : uint8_t { Stacked, Separate, PictureInPicture };
 enum class NdsPipCorner : uint8_t { TopLeft, TopRight, BottomLeft, BottomRight };
 enum class NdsPipMainScreen : uint8_t { Top, Bottom };
 
+// Lines between the stacked screens, for the hinge that artwork is drawn across.
+// The original DS has 21 mm there at 0.24 mm a line: 87.5. A photograph of an
+// open DSi, with each screen taken as 256x192 dots, gives 85 (84 to 87).
+inline constexpr int kNdsHingeLines = 88;
+
 // Logical coordinates shared by presentation and touchscreen hit testing.
 struct NdsScreenRect { int x{}, y{}, w{}, h{}; };
 struct NdsScreenPlacement {
@@ -34,7 +39,8 @@ inline uint32_t nds_screen_blend_pixel(uint32_t background, uint32_t foreground,
 inline NdsScreenPlacement nds_screen_placement(
     NdsScreenLayout layout, int top_width, int bottom_width,
     NdsPipCorner corner = NdsPipCorner::BottomRight,
-    NdsPipMainScreen main = NdsPipMainScreen::Top) {
+    NdsPipMainScreen main = NdsPipMainScreen::Top,
+    int gap = 0) {  // stacked only: lines between the screens
     top_width = std::max(top_width, 256);
     bottom_width = std::max(bottom_width, 256);
     NdsScreenPlacement p{};
@@ -55,10 +61,10 @@ inline NdsScreenPlacement nds_screen_placement(
                             inset_width, inset_height};
     } else {
         p.width = std::max(top_width, bottom_width);
-        p.height = layout == NdsScreenLayout::Separate ? 192 : 384;
+        p.height = layout == NdsScreenLayout::Separate ? 192 : 384 + gap;
         p.screens[0] = {(p.width-top_width)/2, 0, top_width, 192};
         p.screens[1] = {(p.width-bottom_width)/2,
-                        layout == NdsScreenLayout::Separate ? 0 : 192,
+                        layout == NdsScreenLayout::Separate ? 0 : 192 + gap,
                         bottom_width, 192};
     }
     return p;
