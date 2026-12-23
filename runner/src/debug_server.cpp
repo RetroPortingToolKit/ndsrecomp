@@ -502,11 +502,14 @@ std::string handle(const std::string& line) {
 #if defined(NDS_PLATFORM_EXTENSION)
     if (!g_play_mode && nds_platform_restarting() && g_reset_fn) g_reset_fn();
     if (cmd == "platform") {
+        // As if the player closed the window.
+        const bool asked = json_bool(line, "close", false) && nds_platform_extension().close();
         std::string text = nds_platform_extension().summary(), out;
         for (const char c : text)
             out += c == '\n' ? "\\n" : c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
         return "{\"id\":\"" + std::string(nds_platform_extension().id) + "\",\"summary\":\"" + out +
-               "\",\"stopped\":" + (nds_platform_stopped() ? "true" : "false") + "}";
+               "\",\"asked_to_leave\":" + (asked ? "true" : "false") + ",\"powered_off\":" +
+               (nds_powered_off() ? "true" : "false") + ",\"stopped\":" + (nds_platform_stopped() ? "true" : "false") + "}";
     }
 #endif
 
