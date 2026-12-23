@@ -6,21 +6,11 @@ enum class NdsScreenLayout : uint8_t { Stacked, Separate, PictureInPicture };
 enum class NdsPipCorner : uint8_t { TopLeft, TopRight, BottomLeft, BottomRight };
 enum class NdsPipMainScreen : uint8_t { Top, Bottom };
 
-// Lines between the stacked screens, for the hinge that artwork is drawn across.
-// Console is the real distance. The original DS has 21 mm there at 0.24 mm a
-// line: 87.5. A photograph of an open DSi, with each screen taken as 256x192
-// dots, gives 85 (84 to 87). The others are a matter of looks on a monitor.
-enum class NdsScreenGap : uint8_t { Off, Narrow, Medium, Console };
-inline constexpr int kNdsScreenGapCount = 4;
-inline constexpr const char* kNdsScreenGapNames[] = {"off", "narrow", "medium", "console"};
-inline constexpr int nds_screen_gap_lines(NdsScreenGap gap) {
-    switch (gap) {
-        case NdsScreenGap::Narrow: return 32;
-        case NdsScreenGap::Medium: return 64;
-        case NdsScreenGap::Console: return 88;
-        default: return 0;
-    }
-}
+// Black lines between the stacked screens, for the hinge that artwork is drawn
+// across. The console's own distance is about 88: the original DS has 21 mm
+// there at 0.24 mm a line. A monitor shows it larger, so the default is less.
+inline constexpr int kNdsScreenGapDefault = 32;
+inline constexpr int nds_screen_gap_size(int lines) { return std::clamp(lines, 1, 192); }
 
 // Logical coordinates shared by presentation and touchscreen hit testing.
 struct NdsScreenRect { int x{}, y{}, w{}, h{}; };

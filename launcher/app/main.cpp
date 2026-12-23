@@ -90,7 +90,7 @@ struct ModState {
     int display_layout = NDS_TITLE_SCREEN_LAYOUT;
     int fullscreen = 0;
     bool linear_filter = false;
-    std::string screen_gap;  // the runner's own setting, kept as it is
+    std::string screen_gap, screen_gap_size;  // the runner's own settings, kept as they are
     int supersampling = 1;
     int antialiasing = 0;
     int volume = 100;
@@ -657,6 +657,8 @@ void load_mod_state(ModState& state) {
                 state.fullscreen = static_cast<int>(parsed);
         } else if (key == "screen_gap") {
             state.screen_gap = value;
+        } else if (key == "screen_gap_size") {
+            state.screen_gap_size = value;
         } else if (key == "linear_filter") {
             if (value == "true" || value == "1")
                 state.linear_filter = true;
@@ -849,6 +851,7 @@ bool save_mod_state(ModState& state) {
              << "biosnds9_path=" << state.bios9_path << '\n'
              << "player_name=" << state.player_name << '\n';
         if (!state.screen_gap.empty()) file << "screen_gap=" << state.screen_gap << '\n';
+        if (!state.screen_gap_size.empty()) file << "screen_gap_size=" << state.screen_gap_size << '\n';
         for (const BindingOption& option : kBindingOptions)
             file << option.id << "=" << state.action_bindings.at(option.id) << '\n';
         for (const BindingOption& option : kPadBindingOptions)

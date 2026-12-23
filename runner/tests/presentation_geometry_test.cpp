@@ -104,8 +104,7 @@ int main() {
 
     // At each size every touch pixel still maps to itself at any scale, and the
     // gap itself is no touch.
-    for (const auto size : {NdsScreenGap::Off, NdsScreenGap::Narrow, NdsScreenGap::Medium, NdsScreenGap::Console}) {
-        const int gap = nds_screen_gap_lines(size);
+    for (const int gap : {0, nds_screen_gap_size(0), kNdsScreenGapDefault, 47, 64, 88, nds_screen_gap_size(1000)}) {
         for (const auto& [w, h] : {std::pair{512, 768 + 2 * gap}, {700, 1000}, {300, 500}, {1920, 1080}})
             check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, w, h, 1.0f, gap);
         check_every_touch_pixel(NdsScreenLayout::Stacked, NdsCanvasFit::Integer, 256, 256, 512, 768 + 2 * gap, 1.5f, gap);
@@ -116,7 +115,5 @@ int main() {
             assert(!nds_screen_touch_position(placed, 256, 128, float(y) + 0.5f, nullptr, nullptr));
         assert(nds_screen_touch_position(placed, 256, 128, float(192 + gap), nullptr, nullptr));
     }
-    assert(nds_screen_gap_lines(NdsScreenGap::Off) == 0 && nds_screen_gap_lines(NdsScreenGap::Narrow) == 32 &&
-           nds_screen_gap_lines(NdsScreenGap::Medium) == 64 &&
-           nds_screen_gap_lines(NdsScreenGap::Console) == 88);
+    static_assert(nds_screen_gap_size(0) == 1 && nds_screen_gap_size(33) == 33 && nds_screen_gap_size(193) == 192);
 }

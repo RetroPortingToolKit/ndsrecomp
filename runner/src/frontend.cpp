@@ -1171,6 +1171,7 @@ uint64_t framebuffer_rgb_fnv(int screen) {
 constexpr const char* kRuntimeMouseSensitivityKey =
     "input.mouse_sensitivity";
 constexpr const char* kRuntimeScreenGapKey = "display.screen_gap";
+constexpr const char* kRuntimeScreenGapSizeKey = "display.screen_gap_size";
 constexpr const char* kRuntimeResumeKey = "system.resume";
 constexpr const char* kRuntimeQuitKey = "system.quit";
 
@@ -1200,7 +1201,11 @@ int runtime_menu_get_value(void* context, const RecompRuntimeUiItem* item,
         return 1;
     }
     if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0) {
-        *value_out = static_cast<int>(state->options->screen_gap);
+        *value_out = state->options->screen_gap;
+        return 1;
+    }
+    if (std::strcmp(item->key, kRuntimeScreenGapSizeKey) == 0) {
+        *value_out = state->options->screen_gap_size;
         return 1;
     }
     return 0;
@@ -1219,7 +1224,12 @@ int runtime_menu_set_value(void* context, const RecompRuntimeUiItem* item,
         return 1;
     }
     if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0) {
-        state->options->screen_gap = static_cast<NdsScreenGap>(std::clamp(value, 0, kNdsScreenGapCount - 1));
+        state->options->screen_gap = value != 0;
+        state->gap_changed = true;
+        return 1;
+    }
+    if (std::strcmp(item->key, kRuntimeScreenGapSizeKey) == 0) {
+        state->options->screen_gap_size = nds_screen_gap_size(value);
         state->gap_changed = true;
         return 1;
     }
@@ -1248,6 +1258,8 @@ int runtime_menu_is_enabled(void* context, const RecompRuntimeUiItem* item) {
         return state->options->relative_mouse_touch ? 1 : 0;
     if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0)
         return state->options->screen_layout == NdsScreenLayout::Stacked;
+    if (std::strcmp(item->key, kRuntimeScreenGapSizeKey) == 0)
+        return state->options->gap_lines() > 0;
     return 1;
 }
 
@@ -2766,7 +2778,6 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     nds_set_touch(0, 0, false);
     bool running = true;
     RuntimeMenuState runtime_menu_state{&options, &running, false};
-    static const char* const gap_choices[] = {"Off", "Narrow", "Medium", "Console"};
     static const RecompRuntimeUiItem runtime_menu_items[] = {
 #if !defined(NDS_PLATFORM_EXTENSION)
         {kRuntimeMouseSensitivityKey, "Input", "Mouse sensitivity",
@@ -2774,8 +2785,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          RECOMP_RUNTIME_UI_INT, 10, 400, 1, nullptr, 0, nullptr},
 #endif
         {kRuntimeScreenGapKey, "Display", "Gap between screens",
-         "Black space for the hinge. Console is the real distance.",
-         RECOMP_RUNTIME_UI_CHOICE, 0, kNdsScreenGapCount - 1, 1, gap_choices, kNdsScreenGapCount, nullptr},
+         "Black space for the hinge.",
+         RECOMP_RUNTIME_UI_BOOL, 0, 1, 1, nullptr, 0, nullptr},
+        {kRuntimeScreenGapSizeKey, "Display", "Gap size",
+         "In lines of a screen. The console's own is about 88.",
+         RECOMP_RUNTIME_UI_INT, nds_screen_gap_size(0), nds_screen_gap_size(1000), 1, nullptr, 0, nullptr},
         {kRuntimeResumeKey, "System", "Resume game",
          "Close settings and return to the game.",
          RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
@@ -3251,7 +3265,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             presentation.canvases[1].fit == NdsCanvasFit::Integer ? 1 : 0;
     };
     publish_input_debug();
-    // The menu switches the gap. The window keeps the size of its picture.
+    // The menu changes the gap. The window keeps the size of its picture unless
+    // the display is too low, and the scale it had for when the gap shrinks.
+    double gap_window_scale = 0;
+    int gap_window_height = 0;
     auto set_screen_gap = [&](int gap) {
         const int before = presentation.canvas_height;
         presentation.gap = gap;
@@ -3266,8 +3283,16 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         if (!(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
             int width = 0, height = 0;
             SDL_GetWindowSize(presentation.windows[0], &width, &height);
-            SDL_SetWindowSize(presentation.windows[0], width,
-                              static_cast<int>(std::lround(double(height) * presentation.canvas_height / before)));
+            if (height != gap_window_height) gap_window_scale = double(height) / before;
+            gap_window_height = static_cast<int>(std::lround(gap_window_scale * presentation.canvas_height));
+            SDL_Rect usable{};
+#if defined(NDS_HAVE_SDL3)
+            SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(presentation.windows[0]), &usable);
+#else
+            SDL_GetDisplayUsableBounds(SDL_GetWindowDisplayIndex(presentation.windows[0]), &usable);
+#endif
+            if (usable.h > 80) gap_window_height = std::min(gap_window_height, std::max(height, usable.h - 80));
+            SDL_SetWindowSize(presentation.windows[0], width, gap_window_height);
         }
         publish_input_debug();
     };

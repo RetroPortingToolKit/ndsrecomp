@@ -35,8 +35,9 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
     }
     const std::string sensitivity = "mouse_sensitivity=" +
         std::to_string(options.relative_mouse_sensitivity);
-    const std::string gap = std::string("screen_gap=") + kNdsScreenGapNames[static_cast<int>(options.screen_gap)];
-    bool saw_version = false, saw_sensitivity = !mouse_changed, saw_gap = !gap_changed;
+    const std::string gap = std::string("screen_gap=") + (options.screen_gap ? "true" : "false");
+    const std::string gap_size = "screen_gap_size=" + std::to_string(nds_screen_gap_size(options.screen_gap_size));
+    bool saw_version = false, saw_sensitivity = !mouse_changed, saw_gap = !gap_changed, saw_gap_size = !gap_changed;
     std::vector<std::string> lines;
     {
         std::ifstream file(path);
@@ -57,6 +58,10 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
                 line = gap;
                 saw_gap = true;
             }
+            if (key == "screen_gap_size" && gap_changed) {
+                line = gap_size;
+                saw_gap_size = true;
+            }
             lines.push_back(line);
         }
         if (file.bad()) return false;
@@ -64,6 +69,7 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
     if (!saw_version) lines.insert(lines.begin(), "settings_version=12");
     if (!saw_sensitivity) lines.push_back(sensitivity);
     if (!saw_gap) lines.push_back(gap);
+    if (!saw_gap_size) lines.push_back(gap_size);
     std::ofstream file(path, std::ios::trunc);
     if (!file) return false;
     for (const auto& line : lines) file << line << '\n';
@@ -287,18 +293,12 @@ bool nds_parse_on_off(const std::string& value, bool* out) {
     return false;
 }
 
-bool nds_parse_screen_gap(const std::string& value, NdsScreenGap* out) {
-    if (!out) return false;
-    const std::string normalized = lower_ascii(value);
-    for (int i = 0; i < kNdsScreenGapCount; ++i) {
-        if (normalized == kNdsScreenGapNames[i]) {
-            *out = static_cast<NdsScreenGap>(i);
-            return true;
-        }
-    }
-    bool on = false;
-    if (!nds_parse_on_off(value, &on)) return false;
-    *out = on ? NdsScreenGap::Narrow : NdsScreenGap::Off;
+bool nds_parse_screen_gap_size(const std::string& value, int* out) {
+    if (!out || value.empty()) return false;
+    char* end = nullptr;
+    const long parsed = std::strtol(value.c_str(), &end, 10);
+    if (end == value.c_str() || *end != '\0') return false;
+    *out = nds_screen_gap_size(static_cast<int>(std::clamp(parsed, 0L, 1000L)));
     return true;
 }
 
@@ -682,11 +682,19 @@ bool nds_load_frontend_config(const std::string& path,
         }
         if (const auto node = (*display)["screen_gap"]) {
             const auto flag = node.value_exact<bool>();
-            const std::string word = flag ? (*flag ? "on" : "off") : node.value_or(std::string{});
-            if (!nds_parse_screen_gap(word, &options->screen_gap)) {
-                if (error) *error = "display.screen_gap must be off, narrow, medium, or console";
+            if (!flag) {
+                if (error) *error = "display.screen_gap must be true or false";
                 return false;
             }
+            options->screen_gap = *flag;
+        }
+        if (const auto node = (*display)["screen_gap_size"]) {
+            const auto lines = node.value_exact<int64_t>();
+            if (!lines) {
+                if (error) *error = "display.screen_gap_size must be a whole number of lines";
+                return false;
+            }
+            options->screen_gap_size = nds_screen_gap_size(static_cast<int>(std::clamp<int64_t>(*lines, 0, 1000)));
         }
         if (const auto value = (*display)["pip_corner"].value<std::string>()) {
             if (!nds_parse_pip_corner(*value, &options->pip_corner)) {

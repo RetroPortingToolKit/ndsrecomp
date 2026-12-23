@@ -194,7 +194,7 @@ int main() {
                  "90164d1ac127ee5f9815ea4ae7de798c7b5fc629") ||
         !require(options.screen_layout == NdsScreenLayout::Separate) ||
         // Only stacked screens have a gap, and only when it is asked for.
-        !require(options.screen_gap == NdsScreenGap::Narrow && options.gap_lines() == 0) ||
+        !require(options.screen_gap && options.gap_lines() == 0) ||
         !require(options.pip_corner==NdsPipCorner::TopLeft && options.pip_main_screen==NdsPipMainScreen::Bottom && !options.pip_allow_swap) ||
         !require(options.fullscreen == NdsFullscreenMode::Borderless) ||
         !require(options.startup_mode == NdsStartupMode::Automatic) ||
@@ -537,21 +537,41 @@ int main() {
             return 157;
     }
     NdsFrontendOptions stacked;
-    if (!require(stacked.screen_gap == NdsScreenGap::Off && stacked.gap_lines() == 0)) return 158;
-    for (const auto& [word, lines] : {std::pair{"narrow", 32}, {"medium", 64}, {"console", 88}, {"off", 0},
-                                      {"on", 32}, {"false", 0}, {"true", 32}}) {
-        if (!require(nds_parse_screen_gap(word, &stacked.screen_gap)) ||
+    // Off, on at the first size, on at another, then outside both ends.
+    if (!require(!stacked.screen_gap && stacked.screen_gap_size == 32 && stacked.gap_lines() == 0)) return 158;
+    stacked.screen_gap = true;
+    if (!require(stacked.gap_lines() == 32)) return 158;
+    for (const auto& [word, lines] : {std::pair{"64", 64}, {"1", 1}, {"192", 192}, {"0", 1}, {"-5", 1},
+                                      {"193", 192}, {"99999999999999999999", 192}}) {
+        if (!require(nds_parse_screen_gap_size(word, &stacked.screen_gap_size)) ||
             !require(stacked.gap_lines() == lines))
             return 158;
     }
-    if (!require(!nds_parse_screen_gap("wide", &stacked.screen_gap))) return 158;
-    options.screen_gap = NdsScreenGap::Console;
+    for (const char* word : {"", "wide", "32x", " "})
+        if (!require(!nds_parse_screen_gap_size(word, &stacked.screen_gap_size))) return 158;
+    stacked.screen_gap = false;
+    if (!require(stacked.gap_lines() == 0 && stacked.screen_gap_size == 192)) return 158;
+    // The menu saves both, and only those.
+    options.screen_gap = true;
+    options.screen_gap_size = 48;
     options.relative_mouse_sensitivity = 99;
-    if (!require(nds_save_runtime_settings(options, false, true)) ||
-        !require(nds_runtime_setting(path.string(), "screen_gap") == "console") ||
-        !require(nds_runtime_setting(path.string(), "mouse_sensitivity") == "137") ||
-        !require(nds_runtime_setting(path.string(), "missing").empty()))
-        return 158;
+    for (int twice = 0; twice < 2; ++twice)
+        if (!require(nds_save_runtime_settings(options, false, true)) ||
+            !require(nds_runtime_setting(path.string(), "screen_gap") == "true") ||
+            !require(nds_runtime_setting(path.string(), "screen_gap_size") == "48") ||
+            !require(nds_runtime_setting(path.string(), "mouse_sensitivity") == "137") ||
+            !require(nds_runtime_setting(path.string(), "missing").empty()))
+            return 158;
+    for (const auto& [text, lines] : {std::pair{"screen_gap = true", 32}, {"screen_gap_size = 64", 0},
+                                      {"screen_gap = true\nscreen_gap_size = 64", 64},
+                                      {"screen_gap = true\nscreen_gap_size = 500", 192},
+                                      {"screen_gap = \"wide\"", -1}, {"screen_gap_size = true", -1}}) {
+        std::ofstream(path, std::ios::trunc) << "[display]\n" << text << '\n';
+        NdsFrontendOptions loaded{};
+        if (!require(nds_load_frontend_config(path.string(), &loaded, &error) == (lines >= 0)) ||
+            !require(lines < 0 || loaded.gap_lines() == lines))
+            return 159;
+    }
     std::filesystem::remove(path);
     return 0;
 }
