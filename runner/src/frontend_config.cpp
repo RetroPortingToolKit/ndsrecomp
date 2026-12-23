@@ -290,7 +290,7 @@ bool nds_parse_on_off(const std::string& value, bool* out) {
 bool nds_parse_screen_gap(const std::string& value, NdsScreenGap* out) {
     if (!out) return false;
     const std::string normalized = lower_ascii(value);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kNdsScreenGapCount; ++i) {
         if (normalized == kNdsScreenGapNames[i]) {
             *out = static_cast<NdsScreenGap>(i);
             return true;
@@ -684,7 +684,7 @@ bool nds_load_frontend_config(const std::string& path,
             const auto flag = node.value_exact<bool>();
             const std::string word = flag ? (*flag ? "on" : "off") : node.value_or(std::string{});
             if (!nds_parse_screen_gap(word, &options->screen_gap)) {
-                if (error) *error = "display.screen_gap must be off, narrow, or console";
+                if (error) *error = "display.screen_gap must be off, narrow, medium, or console";
                 return false;
             }
         }

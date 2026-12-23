@@ -538,7 +538,7 @@ int main() {
     }
     NdsFrontendOptions stacked;
     if (!require(stacked.screen_gap == NdsScreenGap::Off && stacked.gap_lines() == 0)) return 158;
-    for (const auto& [word, lines] : {std::pair{"narrow", 32}, {"console", 88}, {"off", 0},
+    for (const auto& [word, lines] : {std::pair{"narrow", 32}, {"medium", 64}, {"console", 88}, {"off", 0},
                                       {"on", 32}, {"false", 0}, {"true", 32}}) {
         if (!require(nds_parse_screen_gap(word, &stacked.screen_gap)) ||
             !require(stacked.gap_lines() == lines))

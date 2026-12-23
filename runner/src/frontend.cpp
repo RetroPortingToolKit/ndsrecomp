@@ -1219,7 +1219,7 @@ int runtime_menu_set_value(void* context, const RecompRuntimeUiItem* item,
         return 1;
     }
     if (std::strcmp(item->key, kRuntimeScreenGapKey) == 0) {
-        state->options->screen_gap = static_cast<NdsScreenGap>(std::clamp(value, 0, 2));
+        state->options->screen_gap = static_cast<NdsScreenGap>(std::clamp(value, 0, kNdsScreenGapCount - 1));
         state->gap_changed = true;
         return 1;
     }
@@ -2766,7 +2766,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     nds_set_touch(0, 0, false);
     bool running = true;
     RuntimeMenuState runtime_menu_state{&options, &running, false};
-    static const char* const gap_choices[] = {"Off", "Narrow", "Console"};
+    static const char* const gap_choices[] = {"Off", "Narrow", "Medium", "Console"};
     static const RecompRuntimeUiItem runtime_menu_items[] = {
 #if !defined(NDS_PLATFORM_EXTENSION)
         {kRuntimeMouseSensitivityKey, "Input", "Mouse sensitivity",
@@ -2775,7 +2775,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 #endif
         {kRuntimeScreenGapKey, "Display", "Gap between screens",
          "Black space for the hinge. Console is the real distance.",
-         RECOMP_RUNTIME_UI_CHOICE, 0, 2, 1, gap_choices, 3, nullptr},
+         RECOMP_RUNTIME_UI_CHOICE, 0, kNdsScreenGapCount - 1, 1, gap_choices, kNdsScreenGapCount, nullptr},
         {kRuntimeResumeKey, "System", "Resume game",
          "Close settings and return to the game.",
          RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},

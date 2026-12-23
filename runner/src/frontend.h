@@ -355,7 +355,7 @@ bool nds_save_runtime_settings(const NdsFrontendOptions& options,
                                 bool mouse_changed, bool gap_changed = false);
 // The value of one key of that file, empty if there is none.
 std::string nds_runtime_setting(const std::string& path, const std::string& key);
-// off, narrow or console. The words for true mean narrow.
+// off, narrow, medium or console. The words for true mean narrow.
 bool nds_parse_screen_gap(const std::string& value, NdsScreenGap* out);
 bool nds_parse_screen_layout(const std::string& value,
                              NdsScreenLayout* out);
