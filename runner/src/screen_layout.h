@@ -9,11 +9,17 @@ enum class NdsPipMainScreen : uint8_t { Top, Bottom };
 // Lines between the stacked screens, for the hinge that artwork is drawn across.
 // Console is the real distance. The original DS has 21 mm there at 0.24 mm a
 // line: 87.5. A photograph of an open DSi, with each screen taken as 256x192
-// dots, gives 85 (84 to 87). Narrow is a matter of looks on a monitor.
-enum class NdsScreenGap : uint8_t { Off, Narrow, Console };
-inline constexpr const char* kNdsScreenGapNames[] = {"off", "narrow", "console"};
+// dots, gives 85 (84 to 87). The others are a matter of looks on a monitor.
+enum class NdsScreenGap : uint8_t { Off, Narrow, Medium, Console };
+inline constexpr int kNdsScreenGapCount = 4;
+inline constexpr const char* kNdsScreenGapNames[] = {"off", "narrow", "medium", "console"};
 inline constexpr int nds_screen_gap_lines(NdsScreenGap gap) {
-    return gap == NdsScreenGap::Off ? 0 : gap == NdsScreenGap::Narrow ? 32 : 88;
+    switch (gap) {
+        case NdsScreenGap::Narrow: return 32;
+        case NdsScreenGap::Medium: return 64;
+        case NdsScreenGap::Console: return 88;
+        default: return 0;
+    }
 }
 
 // Logical coordinates shared by presentation and touchscreen hit testing.

@@ -797,7 +797,7 @@ int main(int argc, char** argv) {
                 "[--bios7-path biosnds7.rom] [--bios9-path biosnds9.rom] "
                 "[--firmware-state-path mutable-firmware.bin] "
                 "[--config game.toml] "
-                "[--screen-layout stacked|separate|pip] [--screen-gap off|narrow|console] "
+                "[--screen-layout stacked|separate|pip] [--screen-gap off|narrow|medium|console] "
                 "[--pip-corner top-left|top-right|bottom-left|bottom-right] "
                 "[--pip-main-screen top|bottom] "
                 "[--fullscreen off|borderless|exclusive] [--start-paused] "
@@ -914,7 +914,7 @@ int main(int argc, char** argv) {
         const char* environment = std::getenv("NDS_SCREEN_GAP");
         for (const std::string& value : {std::string(environment ? environment : ""), cli_screen_gap}) {
             if (!value.empty() && !nds_parse_screen_gap(value, &frontend_options.screen_gap)) {
-                std::fprintf(stderr, "invalid screen gap \"%s\" (expected off, narrow or console)\n", value.c_str());
+                std::fprintf(stderr, "invalid screen gap \"%s\" (expected off, narrow, medium or console)\n", value.c_str());
                 return 2;
             }
         }
