@@ -327,7 +327,9 @@ void ComputeRenderer::SetRenderSettings(int scale, bool highResolutionCoordinate
 
     HiresCoordinates = highResolutionCoordinates;
 
-    MaxWorkTiles = TilesPerLine*TileLines*16;
+    // Work descriptors carry their slot in 21 bits, so a larger budget could
+    // not be addressed.
+    MaxWorkTiles = std::min(TilesPerLine*TileLines*16, 1 << 21);
 
     for (int i = 0; i < tilememoryLayer_Num; i++)
     {
