@@ -1004,6 +1004,20 @@ void main()
 
     int linearTile = fineTile.x + fineTile.y * TilesPerLine + coarseTile.x * CoarseTileCountX + coarseTile.y * TilesPerLine * CoarseTileCountY;
 
+    // The work list and tile memory hold MaxWorkTiles entries. Reserve before
+    // publishing the mask, and trim polygons which did not get a slot, so mask
+    // bits, offsets and per-variant counts always describe the same entries.
+    // Trimming from the top keeps the remaining bits on consecutive slots,
+    // which is how DepthBlend walks them.
+    uint workOffset = 0U;
+    if (binnedMask != 0U)
+    {
+        workOffset = atomicAdd(VariantWorkCount[0].w, uint(bitCount(binnedMask)));
+        uint available = workOffset < uint(MaxWorkTiles) ? uint(MaxWorkTiles) - workOffset : 0U;
+        while (uint(bitCount(binnedMask)) > available)
+            binnedMask &= ~(1U << uint(findMSB(binnedMask)));
+    }
+
     BinningMaskAndOffset[BinningMaskStart + linearTile * BinStride + groupIdx] = binnedMask;
     int coarseMaskIdx = linearTile * CoarseBinStride + (groupIdx >> 5);
     if (binnedMask != 0U)
@@ -1011,7 +1025,6 @@ void main()
 
     if (binnedMask != 0U)
     {
-        uint workOffset = atomicAdd(VariantWorkCount[0].w, uint(bitCount(binnedMask)));
         BinningMaskAndOffset[BinningWorkOffsetsStart + linearTile * BinStride + groupIdx] = workOffset;
 
         uint tilePositionCombined = bitfieldInsert(fineTileTopLeft.x, fineTileTopLeft.y, 16, 16);
@@ -1047,7 +1060,8 @@ void main()
         if (gl_GlobalInvocationID.x == 0)
         {
             // a bit of a cheat putting this here, but this shader won't run that often
-            uint groups = (VariantWorkCount[0].w + 31u) / 32u;
+            // Binning may have asked for more entries than it was given.
+            uint groups = (min(VariantWorkCount[0].w, uint(MaxWorkTiles)) + 31u) / 32u;
             uint columns = max(1u, (groups + 65534u) / 65535u);
             SortWorkWorkCount = uvec4(columns, (groups + columns - 1u) / columns, 1, 0);
         }
@@ -1077,7 +1091,7 @@ void main()
 {
     uint workIndex = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) *
         gl_WorkGroupSize.x + gl_LocalInvocationID.x;
-    if (workIndex < VariantWorkCount[0].w)
+    if (workIndex < min(VariantWorkCount[0].w, uint(MaxWorkTiles)))
     {
         uvec2 workDesc = WorkDescs[WorkDescsUnsortedStart + workIndex];
         int inVariantOffset = int(bitfieldExtract(workDesc.y, 11, 21));

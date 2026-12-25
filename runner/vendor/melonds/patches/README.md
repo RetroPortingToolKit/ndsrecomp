@@ -526,3 +526,19 @@ when packing vertices for NativeGL. Slight negative clipping coordinates no
 longer wrap into distant screen positions or overwrite the paired coordinate.
 Polygon centers use signed accumulation, and both Z/W vertex shaders sign-extend
 the screen components.
+
+## 0027-gpu3d-compute-work-bounds.patch
+
+2026-11-12 and 2026-12-24: `GPU3D_Compute.{h,cpp}` and
+`GPU3D_Compute_shaders.h`. These are the two causes described in melonDS issue
+2683 of tile-shaped corruption at high internal resolution.
+
+- The raster and sort dispatches kept one work group per entry on a single
+  axis. OpenGL guarantees 65,535 groups per axis and NVIDIA stops there, without
+  an error for an indirect dispatch. The counts are now spread over two axes,
+  the real count is kept in `VariantWorkItems`, and unused groups return early.
+- `MaxWorkTiles` allows an average of 16 polygons per tile, and binning reserved
+  entries past it, overwriting the sorted list and the end of tile memory. A tile
+  now publishes only the polygons which got an entry. A frame that needs more
+  loses the last polygons binned instead of corrupting the picture.
+- `MaxWorkTiles` stops at 2^21, the number of entries a descriptor can name.

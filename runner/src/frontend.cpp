@@ -932,6 +932,14 @@ uint8_t sdl_controller_button(const SDL_Event& event) {
 #endif
 }
 
+SDL_JoystickID sdl_controller_button_device_id(const SDL_Event& event) {
+#if defined(NDS_HAVE_SDL3)
+    return event.gbutton.which;
+#else
+    return event.cbutton.which;
+#endif
+}
+
 SDL_JoystickID sdl_controller_id(SDL_GameController* controller) {
 #if defined(NDS_HAVE_SDL3)
     return SDL_GetGamepadID(controller);
@@ -2856,6 +2864,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     int32_t mph_pad_frame_y = 0;
     bool mph_pad_trigger_left_held = false;
     bool mph_pad_trigger_right_held = false;
+    bool mph_pad_stylus_mode = false;
     uint64_t mph_pad_aim_writes = 0;
     bool runtime_stick_held = false;
     RecompRuntimeUiInput runtime_stick_input =
@@ -2863,7 +2872,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     uint32_t runtime_stick_frames = 0;
     auto mph_prime_active = [&]() {
         return mph_prime_controls_available &&
-               (relative_mouse.captured() || mph_prime_pad_engaged);
+               (relative_mouse.captured() || mph_prime_pad_engaged ||
+                mph_pad_stylus_mode);
+    };
+    auto mph_stylus_requested = [&]() {
+        return mph_pad_stylus_mode || mph_prime_held[static_cast<size_t>(
+            MphPrimeAction::VirtualStylus)];
     };
     auto virtual_stylus_active = [&]() {
         return virtual_stylus_available &&
@@ -2871,9 +2885,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     };
     auto update_mph_prime_pressed = [&]() {
         uint16_t mask = 0;
-        const bool virtual_stylus =
-            mph_prime_held[static_cast<size_t>(
-                MphPrimeAction::VirtualStylus)];
+        const bool virtual_stylus = mph_stylus_requested();
         for (size_t i = 0; i < mph_prime_held.size(); ++i) {
             if (!mph_prime_held[i]) continue;
             const auto action = static_cast<MphPrimeAction>(i);
@@ -2889,6 +2901,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     };
     auto clear_mph_prime_controls = [&]() {
         mph_prime_held.fill(false);
+        mph_pad_stylus_mode = false;
         mph_prime_pressed = 0;
         mph_touch_sequence = {};
     };
@@ -2914,7 +2927,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             update_mph_prime_pressed();
             return true;
         }
-        if (down && !repeat)
+        if (down && !repeat && !mph_pad_stylus_mode)
             start_mph_touch_action(action, mph_touch_sequence);
         return true;
     };
@@ -2954,8 +2967,28 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 mph_prime_pad_engaged = true;
                 mph_pad_idle_frames = 0;
             }
-            set_mph_prime_action(static_cast<MphPrimeAction>(i), down,
-                                 false);
+            const auto action = static_cast<MphPrimeAction>(i);
+            if (action == MphPrimeAction::VirtualStylus) {
+                if (down) {
+                    mph_pad_stylus_mode = !mph_pad_stylus_mode;
+                    mph_touch_sequence = {};
+                    // A press held across the toggle belongs to the old mode.
+                    // Require a fresh press before touching or shooting.
+                    mph_prime_held[static_cast<size_t>(
+                        MphPrimeAction::Shoot)] = false;
+                    mph_prime_held[static_cast<size_t>(
+                        MphPrimeAction::ScanShoot)] = false;
+                    relative_delta_x = relative_delta_y = 0;
+                    mph_pad_aim_rem_x = mph_pad_aim_rem_y = 0.0f;
+                    mph_pad_frame_x = mph_pad_frame_y = 0;
+                    nds_set_touch(0, 0, false);
+                    std::fprintf(stderr, "[sdl] MPH controller touch cursor %s\n",
+                        mph_pad_stylus_mode ? "on" : "off");
+                }
+                update_mph_prime_pressed();
+                continue;
+            }
+            set_mph_prime_action(action, down, false);
         }
         return consumed;
     };
@@ -3848,6 +3881,12 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 clear_virtual_stylus();
                 publish_keys();
             }
+            if ((event.type == SDL_CONTROLLERBUTTONDOWN ||
+                 event.type == SDL_CONTROLLERBUTTONUP) &&
+                (!controller ||
+                 sdl_controller_button_device_id(event) != controller_id)) {
+                continue;
+            }
             if (event.type == SDL_CONTROLLERBUTTONDOWN ||
                 event.type == SDL_CONTROLLERBUTTONUP) {
                 RecompRuntimeUiInput menu_input{};
@@ -4057,8 +4096,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                   is_presentation_window(event.motion.windowID)) ||
                  event.motion.windowID == 0)) {
                 const bool prime_virtual_stylus = mph_prime_active() &&
-                    mph_prime_held[static_cast<size_t>(
-                        MphPrimeAction::VirtualStylus)];
+                    mph_stylus_requested();
                 if (prime_virtual_stylus) {
                     mph_virtual_x +=
                         static_cast<float>(event.motion.xrel) *
@@ -4246,7 +4284,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                             "[sdl] MPH pad aim engaged (right stick / "
                             "triggers); idles out when released\n");
                     }
-                } else if (mph_prime_pad_engaged &&
+                } else if (mph_prime_pad_engaged && !mph_pad_stylus_mode &&
                            !relative_mouse.captured() &&
                            ++mph_pad_idle_frames > 45) {
                     mph_prime_pad_engaged = false;
@@ -4262,14 +4300,24 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                     const float rate = curved * curved * 5.0f *
                         (options.mph_pad_aim_sensitivity / 100.0f) / mag;
                     mph_pad_aim_rem_x += rx * rate;
-                    mph_pad_aim_rem_y += ry * rate * 1.5f *
-                        (options.relative_mouse_invert_y ? -1.0f : 1.0f);
+                    mph_pad_aim_rem_y += ry * rate *
+                        (mph_stylus_requested() ? 256.0f / 192.0f :
+                            1.5f * (options.relative_mouse_invert_y ? -1.0f : 1.0f));
                     mph_pad_frame_x =
                         static_cast<int32_t>(mph_pad_aim_rem_x);
                     mph_pad_frame_y =
                         static_cast<int32_t>(mph_pad_aim_rem_y);
                     mph_pad_aim_rem_x -= static_cast<float>(mph_pad_frame_x);
                     mph_pad_aim_rem_y -= static_cast<float>(mph_pad_frame_y);
+                    if (mph_stylus_requested()) {
+                        mph_virtual_x = std::clamp(
+                            mph_virtual_x + static_cast<float>(mph_pad_frame_x),
+                            0.0f, 255.0f);
+                        mph_virtual_y = std::clamp(
+                            mph_virtual_y + static_cast<float>(mph_pad_frame_y),
+                            0.0f, 191.0f);
+                        mph_pad_frame_x = mph_pad_frame_y = 0;
+                    }
                 }
             }
         } else {
@@ -4301,8 +4349,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                                           SDL_CONTROLLER_BUTTON_INVALID,
                                           false);
             }
-            if (mph_prime_pad_engaged) {
+            if (mph_prime_pad_engaged || mph_pad_stylus_mode) {
                 mph_prime_pad_engaged = false;
+                mph_pad_stylus_mode = false;
+                update_mph_prime_pressed();
                 if (!relative_mouse.captured()) nds_set_touch(0, 0, false);
             }
             if (virtual_stylus_pad_held) clear_virtual_stylus();
@@ -4310,8 +4360,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 
         const bool mph_prime_is_active = mph_prime_active();
         const bool mph_prime_virtual_stylus = mph_prime_is_active &&
-            mph_prime_held[static_cast<size_t>(
-                MphPrimeAction::VirtualStylus)];
+            mph_stylus_requested();
         const bool generic_virtual_stylus = virtual_stylus_active();
 
         const bool turbo_want = turbo_pressed || nds_debug_turbo();

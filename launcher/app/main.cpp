@@ -348,6 +348,27 @@ constexpr std::array<BindingChoice, 17> kPadChoices{{
     {"Pad Start", "Start"}, {"Pad Back", "Back / Select"},
 }};
 
+// Until settings version 14 a controller could not move the touch cursor, so
+// every launcher saved its button as unbound whether or not the player had
+// looked at it. Give those profiles the title's button once, unless something
+// else already uses it. An unbind saved from version 14 on is kept.
+void adopt_touch_cursor_button(ModState& state) {
+    for (const BindingOption& cursor : kPadBindingOptions) {
+        if (std::strcmp(cursor.id, "pad-virtual-stylus") != 0) continue;
+        const std::string wanted = cursor.default_value;
+        std::string& saved = state.action_bindings.at(cursor.id);
+        if (saved != "None" || wanted == "None") return;
+        for (const BindingOption& other : kPadBindingOptions)
+            if (state.action_bindings.at(other.id) == wanted) return;
+        // Plain DS buttons are stored as button+1; a stick click is the only
+        // default a title uses here that they could also hold.
+        const int code = wanted == "Pad L3" ? 8 : wanted == "Pad R3" ? 9 : 0;
+        if (code && nds_binding_mask(state.gamepad_bindings, code)) return;
+        saved = wanted;
+        return;
+    }
+}
+
 // EXACTLY the runner's nds_validate_player_name() rule set
 // (runner/src/firmware_user_settings.cpp): 1..10 characters, letters,
 // digits, spaces and a fixed punctuation set, no leading/trailing space.
@@ -778,6 +799,7 @@ void load_mod_state(ModState& state) {
         state.mouse_sensitivity == 20) {
         state.mouse_sensitivity = 13;
     }
+    if (settings_version < 14) adopt_touch_cursor_button(state);
     state.mouse_aim = state.prime_controls;
 }
 
@@ -798,7 +820,7 @@ bool save_mod_state(ModState& state) {
             state.last_error = "Could not write launcher mod settings.";
             return false;
         }
-        file << "settings_version=13\n";
+        file << "settings_version=14\n";
         if (NDS_TITLE_ONLINE_CHOICE)
             file << "wireless_online_play=" << (state.online_play ? "true" : "false") << '\n';
         file << "virtual_stylus=" << state.virtual_stylus << '\n'

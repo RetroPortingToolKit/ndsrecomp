@@ -386,9 +386,8 @@ NdsMphPrimeControlBindings nds_default_mph_pad_bindings() {
     pad.weapon4 = "None";
     pad.weapon5 = "None";
     pad.weapon6 = "None";
-    // Keep the virtual stylus on a keyboard binding by default; reserving a
-    // controller button for it would reduce the already limited pad bindings.
-    pad.virtual_stylus = "None";
+    // Clicking the left stick switches the right stick between aim and touch.
+    pad.virtual_stylus = "Pad L3";
     pad.menu = "Pad Start";
     return pad;
 }
