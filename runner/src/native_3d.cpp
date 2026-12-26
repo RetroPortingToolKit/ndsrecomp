@@ -342,7 +342,36 @@ void Service::Normal(uint32_t p) {
     for (unsigned i = 0; i < 3; ++i) s.color[i] = Color(std::clamp(color[i], 0, 31));
 }
 
-void Service::SubmitPolygon(std::span<const Vertex> vertices) {
+bool Service::NarrowsFlat(std::span<const Vertex> vertices) const {
+    // A guest-wide projection widens the world only. Shapes drawn flat on top
+    // of it (text, icons) still use the 256-pixel layout, so keep their size
+    // and centre that layout. One that spans the view (a fade) stays wide.
+    if (state_.output_width <= 256 || !state_.guest_wide_projection ||
+        (state_.viewport & 0x00FF00FFu) != 0x00FF0000u) return false;
+    bool left = false, right = false;
+    for (const auto& v : vertices) {
+        if (v.perspective) return false;
+        left |= int64_t{v.clip[0]} * 128 <= int64_t{v.clip[3]} * -127;
+        right |= int64_t{v.clip[0]} * 128 >= int64_t{v.clip[3]} * 127;
+    }
+    return !(left && right);
+}
+
+void Service::SubmitPolygon(std::span<const Vertex> submitted) {
+    std::array<Vertex, 4> flat;
+    std::span<const Vertex> vertices = submitted;
+    if (state_.output_width > 256 && state_.guest_wide_projection && !submitted[0].perspective) {
+        const bool narrow = NarrowsFlat(submitted);
+        std::copy(submitted.begin(), submitted.end(), flat.begin());
+        for (unsigned i = 0; i < submitted.size(); ++i) {
+            auto& v = flat[i];
+            if (narrow) v.clip[0] = static_cast<int32_t>(int64_t{v.clip[0]} * 256 / state_.output_width);
+            // A strip can share an edge with a shape that was placed the other way.
+            if (v.output_index != UINT16_MAX && building_.vertices[v.output_index].clip[0] != v.clip[0])
+                v.output_index = UINT16_MAX;
+        }
+        vertices = {flat.data(), submitted.size()};
+    }
     auto points = Clip(vertices, state_.next_identity, (state_.active_attributes & (1u << 12)) != 0);
     if (points.size() < 3 || points.size() > 10) { ++statistics_.culled; return; }
     bool front = true;
