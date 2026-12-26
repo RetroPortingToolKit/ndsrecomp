@@ -67,8 +67,11 @@ NdsServiceProfile nds_service_profile_select(const NdsServiceProfileRequest& req
     const bool connected = request.network || request.wfc ||
         request.local_wireless || request.replay;
     NdsServiceProfile profile;
+    // Opt-in only. A title turns its wireless on from an ordinary menu, with or
+    // without a host connection, and this service has no wireless manager: the
+    // request is never answered and the game stops.
     profile.offline_arm7 = request.performance && !connected &&
-        enabled(request.offline_arm7_env);
+        request.offline_arm7_env && std::strcmp(request.offline_arm7_env, "1") == 0;
     profile.whole_assets = request.performance && enabled(request.whole_assets_env);
     return profile;
 }

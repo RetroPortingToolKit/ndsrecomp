@@ -53,26 +53,29 @@ int main() {
         r = {};
         r.performance = true;
         p = nds_service_profile_select(r);
-        require(p.offline_arm7 && p.whole_assets);              // enhanced offline
+        require(!p.offline_arm7 && p.whole_assets);             // enhanced offline
+        r.offline_arm7_env = "1";
+        p = nds_service_profile_select(r);
+        require(p.offline_arm7 && p.whole_assets);              // chosen explicitly
         r.network = true; r.wfc = true;                         // launcher online
         p = nds_service_profile_select(r);
         require(!p.offline_arm7 && p.whole_assets);
-        r = {}; r.performance = true; r.network = true;
+        r = {}; r.performance = true; r.offline_arm7_env = "1"; r.network = true;
         p = nds_service_profile_select(r);
         require(!p.offline_arm7 && p.whole_assets);
-        r = {}; r.performance = true; r.wfc = true;
+        r = {}; r.performance = true; r.offline_arm7_env = "1"; r.wfc = true;
         p = nds_service_profile_select(r);
         require(!p.offline_arm7 && p.whole_assets);
-        r = {}; r.performance = true; r.local_wireless = true;
+        r = {}; r.performance = true; r.offline_arm7_env = "1"; r.local_wireless = true;
         p = nds_service_profile_select(r);
         require(!p.offline_arm7 && p.whole_assets);
-        r = {}; r.performance = true; r.replay = true;
+        r = {}; r.performance = true; r.offline_arm7_env = "1"; r.replay = true;
         p = nds_service_profile_select(r);
         require(!p.offline_arm7 && p.whole_assets);
         r = {}; r.performance = true; r.offline_arm7_env = "0";
         p = nds_service_profile_select(r);
         require(!p.offline_arm7 && p.whole_assets);
-        r = {}; r.performance = true; r.whole_assets_env = "0";
+        r = {}; r.performance = true; r.offline_arm7_env = "1"; r.whole_assets_env = "0";
         p = nds_service_profile_select(r);
         require(p.offline_arm7 && !p.whole_assets);
         r.network = true;

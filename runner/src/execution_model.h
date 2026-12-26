@@ -19,7 +19,7 @@ bool nds_performance_execution();
 // follow the performance model and their own switch, not connectivity.
 struct NdsServiceProfileRequest {
     bool performance = false;
-    const char* offline_arm7_env = nullptr;  // NDS_OFFLINE_ARM7; "0" disables
+    const char* offline_arm7_env = nullptr;  // NDS_OFFLINE_ARM7; only "1" enables
     const char* whole_assets_env = nullptr;  // NDS_WHOLE_ASSETS; "0" disables
     bool network = false;
     bool wfc = false;
