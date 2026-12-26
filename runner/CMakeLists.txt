@@ -1564,14 +1564,14 @@ ndsrecomp_link_tomlpp(frontend_config_test)
     target_compile_options(io_spi_savestate_test PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(io_spi_savestate_test PRIVATE -Wl,--gc-sections)
     add_test(NAME io_spi_savestate_test COMMAND io_spi_savestate_test)
-    add_executable(io_card_read_test tests/io_card_read_test.cpp
+    add_executable(io_slice_test tests/io_slice_test.cpp
         src/emu_profile.cpp src/dispatch_timing.cpp src/cart_backup.cpp)
-    target_include_directories(io_card_read_test PRIVATE src vendor/melonds
+    target_include_directories(io_slice_test PRIVATE src vendor/melonds
         ${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/armv4t
         ${NDS_ARM_RECOMP_INCLUDE_DIRS})
-    target_compile_options(io_card_read_test PRIVATE -ffunction-sections -fdata-sections)
-    target_link_options(io_card_read_test PRIVATE -Wl,--gc-sections)
-    add_test(NAME io_card_read_test COMMAND io_card_read_test)
+    target_compile_options(io_slice_test PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(io_slice_test PRIVATE -Wl,--gc-sections)
+    add_test(NAME io_slice_test COMMAND io_slice_test)
   endif()
 
   add_executable(savestate_test

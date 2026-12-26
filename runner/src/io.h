@@ -27,6 +27,9 @@ void     nds_io_write(uint32_t addr, uint32_t value, uint32_t width);
 bool nds_io_native_math_address(uint32_t addr, uint32_t width);
 bool nds_io_native_math_read(uint32_t addr, uint32_t width,
                              uint64_t arm9_cycles, uint32_t* value);
+// Registers a long slice may read where it stands: they catch up when read, or
+// change only at an event that ends the slice.
+bool nds_io_read_is_current(uint32_t addr);
 // Cartridge status and data reads. The word that ends a transfer, or one that
 // starts DMA, is left to the ordinary bus read.
 bool nds_io_native_card_address(uint32_t addr, uint32_t width);

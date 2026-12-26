@@ -727,6 +727,8 @@ void scheduler_run_round() {
     // run_due_system_events(rendezvous);  // Commit B+
 }
 
+bool scheduler_performance_window() { return performance_window_active; }
+
 void scheduler_performance_io_fence() {
     if(performance_window_active&&g_nds_active==NDS_ARM9) {
         ++performance_fences;

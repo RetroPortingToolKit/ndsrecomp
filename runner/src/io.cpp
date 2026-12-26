@@ -3748,8 +3748,36 @@ void nds_tick_timers(int cpu, unsigned long long cpu_cycles) {
     }
 }
 
+namespace {
+bool timer_addr(uint32_t addr) {
+    return addr >= 0x04000100u && addr < 0x04000110u;
+}
+
+bool irq_addr(uint32_t addr) {
+    return addr >= 0x04000208u && addr < 0x04000218u;
+}
+
+// A newly pending interrupt ends the slice by itself. The GXFIFO request is a
+// level, so acknowledging it needs the geometry engine up to date.
+bool write_needs_round(uint32_t addr, uint32_t value) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    return true;   // the platform may act on any register
+#endif
+    if (addr == 0x04000214u) return (value & 0x00200000u) != 0u;
+    if (addr == 0x04000216u) return (value & 0x0020u) != 0u;
+    return !irq_addr(addr) && !timer_addr(addr) && !math_addr(addr);
+}
+}  // namespace
+
+bool nds_io_read_is_current(uint32_t addr) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    return false;
+#endif
+    return timer_addr(addr) || irq_addr(addr) || math_addr(addr);
+}
+
 uint32_t nds_io_read(uint32_t addr, uint32_t width) {
-    scheduler_performance_io_fence();
+    if (!nds_io_read_is_current(addr)) scheduler_performance_io_fence();
     const int cpu = active();
     const uint32_t m = mask_for(width);
 #if defined(NDS_PLATFORM_EXTENSION)
@@ -3910,9 +3938,11 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
 }
 
 void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
-    scheduler_performance_io_fence();
     const int cpu = active();
-    if (cpu == 0) card_release_native();
+    if (write_needs_round(addr, value)) {
+        scheduler_performance_io_fence();
+        if (cpu == 0) card_release_native();
+    }
 #if defined(NDS_PLATFORM_EXTENSION)
     if (nds_platform_extension().io_write(cpu, addr, value, width)) return;
 #endif
@@ -3976,7 +4006,8 @@ void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
     }
     if (cpu == 0 && math_addr(addr)) {
         finish_math_at(active_system_timestamp(),true);
-        math_reg_write(addr, value, width);
+        math_reg_write(addr, value, width, active_system_timestamp(),
+                       scheduler_performance_window());
         return;
     }
     // Timer reload/control (0x04000100..0x0400010F). A 16/32-bit write to a
@@ -3999,6 +4030,9 @@ void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
             T.ctrl = newctrl;
             if (now_on && !was_on) { T.counter = T.reload; T.accum = 0; }
         }
+        // The slice was planned with the old overflow.
+        if (cpu == 0 && scheduler_performance_window())
+            nds_reschedule_slice(nds_next_timer_overflow_time_for_cpu(0));
         return;
     }
     switch (addr) {

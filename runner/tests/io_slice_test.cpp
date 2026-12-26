@@ -159,6 +159,73 @@ void other_processor() {
            !nds_io_native_card_address(0x040001A0u, 4) &&
            !nds_io_native_card_address(kData + 2u, 2), "only whole registers");
 }
+
+bool window = true;
+unsigned rounds = 0;
+
+bool ends_slice(uint32_t address, uint32_t value, bool write) {
+    rounds = 0;
+    if (write) nds_io_write(address, value, 4);
+    else nds_io_read(address, 4);
+    return rounds != 0;
+}
+
+void quiet_registers() {
+    Machine m(true, 0);
+    for (uint32_t a : {0x04000100u, 0x04000104u, 0x04000208u, 0x04000210u,
+                       0x04000214u, 0x04000280u, 0x040002A0u, 0x040002B4u})
+        expect(!ends_slice(a, 0, false), "a register that is current keeps the slice");
+    for (uint32_t a : {0x040000B8u, 0x04000180u, 0x040001A4u})
+        expect(ends_slice(a, 0, false), "other registers end it");
+    for (uint32_t a : {0x04000208u, 0x04000210u, 0x04000290u, 0x040002B8u})
+        expect(!ends_slice(a, 1, true), "nor do interrupt and math writes end it");
+    expect(!ends_slice(0x04000214u, 0x8u, true), "nor acknowledging a timer");
+    expect(ends_slice(0x04000214u, 0x00200000u, true),
+           "acknowledging the GXFIFO needs the geometry engine");
+}
+
+// A timer started inside a slice still interrupts on its exact cycle.
+void timer_moves_the_slice() {
+    Machine m(true, 0);
+    slice_end = UINT64_MAX;
+    nds_io_write(0x04000100u, 0x00C0FF00u, 4);   // 256 cycles, with interrupt
+    const uint64_t due = now() + 256u;
+    expect(slice_end == due && nds_next_timer_overflow_time_for_cpu(0) == due,
+           "the slice ends when the new timer overflows");
+    g_runtime_cycles = (due - 1u) << NDS_ARM9_CLOCK_SHIFT;
+    expect(nds_io_read(0x04000100u, 2) == 0xFFFFu && !(g_if[0] & 8u),
+           "a read brings the timer up to date");
+    g_runtime_cycles = due << NDS_ARM9_CLOCK_SHIFT;
+    nds_io_read(0x04000100u, 2);
+    expect((g_if[0] & 8u) != 0, "and raises its interrupt when due");
+    window = false;
+    slice_end = UINT64_MAX;
+    nds_io_write(0x04000100u, 0x00000000u, 4);
+    nds_io_write(0x04000100u, 0x00C0FF00u, 4);
+    expect(slice_end == UINT64_MAX, "the lockstep grid keeps its own steps");
+    window = true;
+}
+
+// Division: ready on its cycle, without an event inside a long slice.
+void math_waits_for_its_reader() {
+    for (bool wide : {true, false}) {
+        window = wide;
+        Machine m(true, 0);
+        nds_io_write(0x04000280u, 0, 4);
+        nds_io_write(0x04000298u, 7, 4);
+        nds_io_write(0x04000290u, 100, 4);
+        const uint64_t due = now() + 18u;
+        expect(nds_next_system_event_time() == (wide ? UINT64_MAX : due),
+               "only the lockstep grid schedules the result");
+        g_runtime_cycles = (due - 1u) << NDS_ARM9_CLOCK_SHIFT;
+        expect((nds_io_read(0x04000280u, 4) & 0x8000u) != 0, "busy until then");
+        g_runtime_cycles = due << NDS_ARM9_CLOCK_SHIFT;
+        nds_run_system_events(now());
+        expect(!(nds_io_read(0x04000280u, 4) & 0x8000u) &&
+               nds_io_read(0x040002A0u, 4) == 14u, "then the quotient");
+    }
+    window = true;
+}
 } // namespace
 
 NdsCpu g_nds_active = NDS_ARM9;
@@ -175,7 +242,8 @@ extern "C" void runtime_clear_fast_limit() {}
 extern "C" void runtime_request_yield_poll() {}
 uint64_t scheduler_system_timestamp() { return now(); }
 uint64_t scheduler_cpu_cycles(int) { return g_runtime_cycles; }
-void scheduler_performance_io_fence() {}
+void scheduler_performance_io_fence() { ++rounds; }
+bool scheduler_performance_window() { return window; }
 uint32_t nds_gpu2d_read(uint32_t, uint32_t) { return 0; }
 void nds_gpu2d_write(uint32_t, uint32_t, uint32_t) {}
 void nds_gpu2d_reset() {}
@@ -207,6 +275,9 @@ int main() {
     late_release();
     restored_state();
     other_processor();
-    if (!failed) std::puts("cartridge reads match the bus");
+    quiet_registers();
+    timer_moves_the_slice();
+    math_waits_for_its_reader();
+    if (!failed) std::puts("long slices match the bus");
     return failed ? 1 : 0;
 }

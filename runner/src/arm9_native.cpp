@@ -469,6 +469,7 @@ public:
         if(census_enabled)census(read_census,access_key(a));
         ++slow_reads;
         if(nds_native_options().data&&nds_native_plain_video(a,width)) {context();++data_coalesced;}
+        else if(observation_service&&nds_io_read_is_current(a))context();
         else device();
     }
     template<class T> T read(uint32_t a) {
