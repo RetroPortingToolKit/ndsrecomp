@@ -7,12 +7,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nds_tools import title, application, dependencies, pgo
+from nds_tools import title, application, dependencies, host, pgo, shards
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -32,17 +31,18 @@ def build_once(args):
     manifest, data = title.load(args.title)
     firmware = data['game'].get('kind') == 'firmware'
     out = args.build_dir.resolve(); out.mkdir(parents=True, exist_ok=True)
-    compiler = args.toolchain_bin or (Path(shutil.which('gcc.exe')).parent if shutil.which('gcc.exe') else None)
+    compiler = host.toolchain_bin(args.toolchain_bin)
     if not compiler:
-        raise ValueError('A MinGW toolchain is required; supply --toolchain-bin')
+        raise ValueError(f'A {"MinGW" if host.WINDOWS else "GCC"} toolchain is required; supply --toolchain-bin')
     compiler = compiler.resolve()
-    cmake, ninja = compiler/'cmake.exe', compiler/'ninja.exe'
-    flags = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={ninja}', f'-DCMAKE_C_COMPILER={compiler/"gcc.exe"}',
-             f'-DCMAKE_CXX_COMPILER={compiler/"g++.exe"}', f'-DNDS_BUILD_PROFILE={args.profile}',
+    cmake, ninja = host.tool(compiler, 'cmake'), host.tool(compiler, 'ninja')
+    flags = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={ninja}', f'-DCMAKE_C_COMPILER={compiler/host.executable("gcc")}',
+             f'-DCMAKE_CXX_COMPILER={compiler/host.executable("g++")}', f'-DNDS_BUILD_PROFILE={args.profile}',
              f'-DPython3_EXECUTABLE={sys.executable}', f'-DNDSRECOMP_COMPILE_JOBS={args.jobs}', '-DNDSRECOMP_LINK_JOBS=1',
              '-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DCMAKE_C_FLAGS_DEBUG=-O0 -g0','-DCMAKE_CXX_FLAGS_DEBUG=-O0 -g0']
     flags.append(f'-DNDS_RECOMP_UI_ROOT={(args.ui_root or ENGINE/"third_party/recomp-ui").resolve()}')
     flags.append('-DNDS_STANDARD_REVIEW=' + ('OFF' if args.profile == 'release' else 'ON'))
+    flags += host.cmake_flags()
     # Keep compiler diagnostics useful without embedding the build machine's
     # source paths in player binaries. Generated code stays in this build tree.
     maps=' '.join(f'"-ffile-prefix-map={p}=."' for p in [ENGINE, manifest.parent, out])
@@ -51,7 +51,7 @@ def build_once(args):
     run([cmake,'-S',ENGINE/'tools'/'title-build','-B',generation,*flags,
          f'-DNDS_TITLE_MANIFEST={manifest}',f'-DNDS_TITLE_ROM={args.rom.resolve()}',f'-DNDS_TITLE_OUTPUT={banks}'])
     run([cmake,'--build',generation,'--target','nds_generate_banks','--parallel',str(args.jobs)])
-    recompiler = generation/'recompiler'/'nds_recompile.exe'
+    recompiler = generation/'recompiler'/host.executable('nds_recompile')
     bios=out/'bios-code'; bios.mkdir(exist_ok=True)
     for bank, config, image in [('freebios_arm9','freebios9.toml','drastic_bios_arm9.bin'),
                                 ('freebios_arm7','freebios7.toml','drastic_bios_arm7.bin')]:
@@ -143,13 +143,23 @@ def main():
     p.add_argument('--stage-dir',type=Path)
     p.add_argument('--shard-cache-dir',type=Path,help='Runtime-produced native shard cache to stage; defaults to the build native-shards directory')
     p.add_argument('--archive',type=Path)
-    p.add_argument('command',choices=['plan','prepare','bank','header','build','stage','package'])
+    p.add_argument('--input-script',type=Path,help='shards: scripted input for the hidden run that observes uncompiled code')
+    p.add_argument('--frames',type=int,help='shards: guest frames of that hidden run')
+    p.add_argument('--coverage-manifest',type=Path,action='append',default=[],
+                   help='shards: a coverage manifest from another play session of this title; repeatable')
+    p.add_argument('--shard-backend',choices=['gcc','tcc'],default='gcc')
+    p.add_argument('command',choices=['plan','prepare','bank','header','build','shards','stage','package'])
     args=p.parse_args()
+    # A Linux compiler directory rarely needs naming; Windows keeps asking for it.
+    if not host.WINDOWS:args.toolchain_bin=host.toolchain_bin(args.toolchain_bin)
     if args.build_dir.resolve().drive.upper()=='C:': p.error('Choose a non-system build drive')
     if args.command in {'plan','prepare','build','package'} and not args.rom: p.error('An original title image is required')
     if args.jobs<1: p.error('--jobs must be positive')
     if args.lto_jobs is not None and args.lto_jobs<1:p.error('--lto-jobs must be positive')
-    if args.command in {'stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
+    if args.command=='shards' and not (args.coverage_manifest or (args.rom and args.frames)):
+        p.error('Choose --rom with --frames for a hidden run, or --coverage-manifest from an earlier session')
+    if args.frames is not None and args.frames<1:p.error('--frames must be positive')
+    if args.command in {'shards','stage','package'} and not args.toolchain_bin:p.error('--toolchain-bin is required for staging')
     if args.command=='package' and (args.profile!='release' or not args.archive):p.error('Packaging needs --profile release and --archive')
     firmware = title.load(args.title)[1]['game'].get('kind') == 'firmware'
     if args.command=='package' and (args.ui_root or args.sdk_root or (args.bios_dir and not firmware)):
@@ -178,6 +188,7 @@ def main():
     elif args.command=='prepare': title.prepare(args.title,args.rom,args.build_dir,args.profile)
     elif args.command=='bank': title.generate_bank(args.build_dir,args.bank,args.recompiler)
     elif args.command=='plan': title.cmake_plan(args.title,args.build_dir,args.profile,sys.executable,Path(__file__).resolve(),args.rom,args.plan_file)
+    elif args.command=='shards': print(shards.produce(ENGINE,args))
     elif args.command=='stage': print(application.stage(ENGINE,args))
     elif args.command=='package':
         manifest,_=title.load(args.title)

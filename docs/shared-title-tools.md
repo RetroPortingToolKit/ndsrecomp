@@ -64,8 +64,10 @@ operation before any copy.
 relative payload names, excludes private images/saves/generated material, and
 checks archived content hashes. Supply `--objdump <path>` to check Windows
 DLL dependency closure. Title-specific bank, license, dependency and overlay
-cache checks run before it. `tools/package_appimage.sh` provides the final
-AppImage write primitive; relocation and inventory gates keep their existing
-order in each title.
+cache checks run before it. On Linux `tools/nds.py package` writes an AppImage
+instead: `nds_tools/appimage` checks and lays out the stage, and
+`tools/package_appimage.sh` is its final write primitive. See
+[linux-release-build.md](linux-release-build.md).
 
-Run `python tools/test_shared_title_tools.py` for the image-free contract tests.
+Run `python tools/test_shared_title_tools.py` and
+`python tools/test_linux_packaging.py` for the image-free contract tests.

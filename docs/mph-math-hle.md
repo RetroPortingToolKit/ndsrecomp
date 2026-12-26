@@ -14,10 +14,8 @@ cmake --build runner/build-mph-release-0610 --target nds_runner hle_mph_math_tes
 
 Configure the same runner with `"-DNDS_MPH_MATH_IMPLEMENTATION=LLE"` to build
 the maintained generated-code implementation. This cache variable accepts
-only `HLE` or `LLE`. The generic framework configure defaults to LLE; the MPH
-Windows and Linux build scripts explicitly select HLE by default. Developers
-can pass `-MathImplementation LLE` to either PowerShell build script or
-`--math-implementation LLE` to `tools/build-linux.sh` in the game repository.
+only `HLE` or `LLE` and defaults to HLE. The shared builder (`tools/nds.py`)
+uses that default on Windows and Linux.
 There is no launcher control, environment variable, runtime mode setter,
 mid-operation fallback, or state-conversion mechanism.
 

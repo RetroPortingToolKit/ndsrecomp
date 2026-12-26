@@ -37,14 +37,24 @@ function(_ndsrecomp_stage_tomlpp destination)
         "ndsrecomp: fetching toml++ v${NDSRECOMP_TOMLPP_VERSION} header")
     file(DOWNLOAD
         "https://raw.githubusercontent.com/marzer/tomlplusplus/v${NDSRECOMP_TOMLPP_VERSION}/toml.hpp"
-        "${destination}"
-        EXPECTED_HASH "SHA256=${NDSRECOMP_TOMLPP_SHA256}"
+        "${destination}.part"
         STATUS status
         TLS_VERIFY ON)
+    # A failed download leaves a file behind. Only a complete, matching header
+    # may take the final name, which the next configure accepts as staged.
     list(GET status 0 code)
+    list(GET status 1 error)
+    if(code EQUAL 0)
+        file(SHA256 "${destination}.part" digest)
+        if(digest STREQUAL NDSRECOMP_TOMLPP_SHA256)
+            file(RENAME "${destination}.part" "${destination}")
+        else()
+            set(code 1)
+            set(error "unexpected SHA-256 ${digest}")
+        endif()
+    endif()
     if(NOT code EQUAL 0)
-        file(REMOVE "${destination}")
-        list(GET status 1 error)
+        file(REMOVE "${destination}.part")
         message(FATAL_ERROR
             "Failed to fetch toml++ (${error}). Pass "
             "-DNDSRECOMP_TOMLPP_HEADER=<path to toml.hpp> to stage a local "

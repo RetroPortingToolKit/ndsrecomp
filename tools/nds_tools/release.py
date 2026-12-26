@@ -15,6 +15,15 @@ def sha256(path):
         return digest.hexdigest()
 
 
+def digest(path, algorithm):
+    """Hexadecimal digest of a file (hashlib.file_digest needs Python 3.11)."""
+    result = hashlib.new(algorithm)
+    with Path(path).open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
 def validate_name(name):
     path = PurePosixPath(name)
     if (not name or "\\" in name or path.is_absolute() or ".." in path.parts
@@ -23,7 +32,11 @@ def validate_name(name):
     tools={'python.exe','pythonw.exe','tcc.exe','gcc.exe','g++.exe','clang.exe','clang++.exe',
            'cmake.exe','ninja.exe','nds_recompile.exe','compile_live_shards.py',
            'runtime_arm.h','runtime_arm_types.h'}
-    if path.name.casefold() in tools or {'overlay_toolchain','developer-toolchain'} & {part.casefold() for part in path.parts}:
+    # The same tools as Linux programs; python3.10 and tcc-runtime included.
+    linux_tools={'nds_recompile','cmake','ninja','gcc','g++','clang','clang++'}
+    if (path.name.casefold() in tools | linux_tools
+            or re.fullmatch(r'python(\d+(\.\d+)*)?(-runtime)?|tcc(-runtime)?', path.name.casefold())
+            or {'overlay_toolchain','developer-toolchain'} & {part.casefold() for part in path.parts}):
         raise ValueError(f"Developer build tool is not a player payload: {name}")
     if (path.suffix.lower() in {".nds", ".rom", ".sav", ".ndss", ".bin", ".gpr"}
             or "generated" in {part.casefold() for part in path.parts}

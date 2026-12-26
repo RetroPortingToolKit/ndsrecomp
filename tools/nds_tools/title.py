@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10, as in the Ubuntu 22.04 release image
+    import tomli as tomllib
 
 from .cartridge import executable_images, extract_overlay, write_overlay_config, write_seed_config, write_text_if_changed
 

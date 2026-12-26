@@ -1,5 +1,12 @@
 # Offline ARM7 services
 
+This service is off unless `NDS_OFFLINE_ARM7=1` is set in the environment. It
+has no wireless manager, and both games turn wireless on from their
+multiplayer menus even without a host connection: Metroid Prime Hunters then
+waited forever on Multi-Card Play, also for a match with bots only. Until a
+wireless request can hand control back to the original ARM7 driver, that
+driver is the default. In Prime Hunters it costs 0.15 ms per frame.
+
 The supported enhanced MKDS and MPH builds can replace their offline ARM7
 drivers after a verified boot handoff. `NDS_OFFLINE_ARM7` is a build option;
 selection is fixed before boot, requires native geometry and the ARM9
@@ -25,8 +32,8 @@ whole-asset service. Whole assets are ARM9-only file operations that already
 ran beside the original ARM7 driver during the offline bootstrap; their
 publication still completes old PCM before mutating it. Selection is
 `nds_service_profile_select` (`runner/src/execution_model.h`), fixed before
-boot and reported on stderr and in the execution identity. `NDS_OFFLINE_ARM7=0`
-and `NDS_WHOLE_ASSETS=0` remain independent diagnostic switches.
+boot and reported on stderr and in the execution identity. `NDS_OFFLINE_ARM7=1`
+and `NDS_WHOLE_ASSETS=0` are independent switches.
 
 Peers interact only through guest protocols: the emulated radio (local
 wireless) or Nintendo WFC servers, where real DS units also participate. No

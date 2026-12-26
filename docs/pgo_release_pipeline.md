@@ -81,15 +81,11 @@ settings menus in exchange for optimizing the one route that was measured.
 
 ## Sequence
 
-A title repo drives this with one flag. For Prime Hunters:
+`tools/nds.py --profile release build` drives this on Windows and Linux; its
+training step is one finite Play session through the launcher
+(`tools/nds_tools/pgo.py`), with no visible window.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
-  tools\build-windows.ps1 -Version 0.6.3 -Pgo
-```
-
-That expands to the three passes below, all against one runner build
-directory. Any title can follow the same shape.
+The same three passes by hand, all against one runner build directory:
 
 ```powershell
 # 1. Instrument. Same arguments as the normal runner configure, plus the two
@@ -101,10 +97,8 @@ cmake -G Ninja -S <framework>\runner -B <runnerBuild> `
   -DNDSRECOMP_COMPILER_CACHE=OFF -DNDS_PGO_MODE=GENERATE
 cmake --build <runnerBuild> -j <jobs>
 
-# 2. Train on the scripted routes. No human input. Clears stale profiles,
-#    refuses to run against a non-instrumented build, and fails if the routes
-#    produced no profile data.
-powershell -File tools\pgo_train.ps1 -RunnerBuildDir <runnerBuild>
+# 2. Train: run the instrumented runner on scripted routes with no human
+#    input. Remove stale profiles first and check that new ones were written.
 
 # 3. Optimize. Only runner-core TUs recompile; bank objects are reused.
 cmake -G Ninja -S <framework>\runner -B <runnerBuild> `

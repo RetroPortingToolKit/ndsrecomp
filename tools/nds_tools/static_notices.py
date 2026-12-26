@@ -1,4 +1,4 @@
-"""Code statically linked into shipped Windows PEs, found by its bytes; fail closed.
+"""Code statically linked into shipped programs, found by its bytes; fail closed.
 
 Ported from snesrecomp tools/release/windows_notices.py. Two classes:
 
@@ -133,7 +133,9 @@ def third_party(data, relative, engine, build, catalog, catalog_root=CATALOG):
     for family in sorted(families.keys()-matched):
         problems.append(f'{relative}: contains {family} code ({families[family][0]}) '
                         'with no reviewed component and notice (unreviewed version or unknown library)')
-    for name in catalog.get('release_programs', {}).get(relative, ()):
+    # A Linux program holds the same components as its .exe.
+    expected = catalog.get('release_programs', {})
+    for name in expected.get(relative, expected.get(relative+'.exe', ())):
         if name not in {component for component, _ in found}:
             problems.append(f'{relative}: expected release component {name} not detected '
                             '(evidence no longer visible; update the catalog markers)')

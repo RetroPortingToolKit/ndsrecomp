@@ -8,7 +8,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 
 TOOL = Path(__file__).with_name('ingest_coverage_manifests.py')
 ROM = '1' * 40

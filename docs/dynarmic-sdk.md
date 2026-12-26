@@ -1,6 +1,6 @@
 # Pinned native CPU SDK
 
-The Windows/x64 native ARM implementation uses the engine submodule
+The Windows/x64 and Linux/x64 native ARM implementation uses the engine submodule
 `external/dynarmic`, from `RetroPortingToolKit/nds-dynarmic` default-branch
 commit `edc803ba852cbeb3e935335bae48b4a7865b576e`.
 
@@ -19,7 +19,7 @@ The engine does not apply patches to a dependency's working tree.
 The shared build selects this pin automatically. `NDS_ARM9_DYNARMIC_ROOT` is an
 explicit development source override; build its library and consumer together
 so headers and callback ABI agree. The portable recompiled/interpreted CPU path
-remains available on hosts without the qualified Windows/x64 implementation.
+remains available on hosts without a qualified x64 implementation.
 Current CMake versions may require `CMAKE_POLICY_VERSION_MINIMUM=3.5` for the
 SDK's bundled dependencies.
 
