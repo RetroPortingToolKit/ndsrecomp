@@ -105,4 +105,6 @@ void scheduler_savestate_end();
 
 // Experimental peer-asleep event windows, fenced by every MMIO access.
 void scheduler_performance_io_fence();
+// True while a slice may run to the next event instead of the lockstep grid.
+bool scheduler_performance_window();
 void scheduler_performance_window_counts(uint64_t* windows,uint64_t* fences);

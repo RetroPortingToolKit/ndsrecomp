@@ -100,6 +100,9 @@ uint32_t g_card_transfer_pos = 0;   // bytes prepared so far
 uint32_t g_card_transfer_len = 0;   // bytes in this block
 uint64_t g_card_deadline = UINT64_MAX;
 bool     g_card_end_event = false;
+// Set while the pending word would only set the data-ready bit, so the ARM9 can
+// finish it by reading instead of the scheduler stopping for it.
+bool     g_card_native_owned = false;
 int      g_card_irq_cpu = 0;
 std::vector<uint8_t> g_card_rom;
 std::vector<uint8_t> g_card_response;
@@ -559,6 +562,7 @@ void math_reg_write(uint32_t addr, uint32_t value, uint32_t width,
 void schedule_card_event(uint64_t delay, bool end_event) {
     g_card_deadline = active_system_timestamp() + delay;
     g_card_end_event = end_event;
+    g_card_native_owned = false;
     nds_reschedule_slice(g_card_deadline);
 }
 
@@ -600,6 +604,25 @@ uint32_t card_response_word(uint32_t position) {
         word |= uint32_t{value} << (byte * 8u);
     }
     return word;
+}
+
+bool card_word_waiting() {
+    return !(g_romctrl & 0x40000000u) && (g_romctrl & 0x00800000u);
+}
+
+uint32_t card_take_word() {
+    const uint32_t word = card_response_word(g_card_transfer_pos);
+    g_romctrl &= ~0x00800000u;
+    g_card_transfer_pos += 4u;
+    return word;
+}
+
+// System cycles until the word at the current position is ready.
+uint64_t card_word_delay() {
+    const uint32_t xfercycle = (g_romctrl & 0x08000000u) ? 8u : 5u;
+    uint32_t delay = 4u;
+    if (!(g_card_transfer_pos & 0x1FFu)) delay += (g_romctrl >> 16) & 0x3Fu;
+    return uint64_t{xfercycle} * delay;
 }
 
 void card_trace_push(uint8_t kind, int owner, const uint8_t* command,
@@ -792,6 +815,37 @@ struct DmaChannel {
     bool burst_start = false;
 };
 DmaChannel g_dma[2][4] = {};
+void card_data_ready() {
+    g_romctrl |= 0x00800000u;
+    const uint32_t mode = static_cast<uint32_t>(g_card_mode);
+    card_trace_push(NDS_CARD_TRACE_DATA_READY, g_card_irq_cpu, g_card_command,
+                    g_romctrl, g_auxspicnt,
+                    card_response_word(g_card_transfer_pos), mode, mode,
+                    g_card_data_mode, g_card_data_mode, false);
+    nds_dma_trigger(g_card_irq_cpu, g_card_irq_cpu == 0 ? 5u : 0x12u);
+}
+
+// True while a ready word does nothing but set the bit in ROMCTRL. An ARM9 DMA
+// channel waiting for the cartridge would start instead.
+bool card_ready_is_silent() {
+    if (g_card_irq_cpu != 0 || g_card_end_event) return false;
+    for (const DmaChannel& d : g_dma[0])
+        if ((d.cnt & 0x80000000u) && d.start_mode == 5u) return false;
+    return true;
+}
+
+// Any other ARM9 access may change that, so the scheduler takes the event back.
+void card_release_native() {
+    if (!g_card_native_owned) return;
+    g_card_native_owned = false;
+    if (g_card_deadline <= active_system_timestamp()) {
+        g_card_deadline = UINT64_MAX;
+        card_data_ready();
+    } else {
+        nds_reschedule_slice(g_card_deadline);
+    }
+}
+
 uint64_t g_dma_entry_cycle[2] = {};
 bool g_gxfifo_stall = false;
 
@@ -1902,7 +1956,7 @@ bool nds_io_offline_card_read(uint8_t command,uint32_t address,uint8_t* bytes,ui
         g_romctrl=(control&~0x07000000u)|(command==0xB7?0x21000000u:0x27000000u);
         if(command==0xB8)g_romctrl&=~0x1FFFu;
         g_romctrl&=~0x80800000u;
-        g_auxspicnt=0xC000;g_card_irq_cpu=1;g_card_deadline=UINT64_MAX;g_card_end_event=false;
+        g_auxspicnt=0xC000;g_card_irq_cpu=1;g_card_deadline=UINT64_MAX;g_card_end_event=false;g_card_native_owned=false;
         nds_raise_irq(1,1u<<19);
         address+=amount;bytes+=amount;size-=amount;
     }
@@ -2058,6 +2112,44 @@ bool nds_io_native_math_write(uint32_t addr, uint32_t value, uint32_t width,
     return true;
 }
 
+bool nds_io_native_card_address(uint32_t addr, uint32_t width) {
+    return width==4u && (addr==0x040001A4u || addr==0x04100010u);
+}
+
+bool nds_io_native_card_read(uint32_t addr, uint32_t width,
+                             uint64_t arm9_cycles, uint32_t* value) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    // The platform may answer these registers itself.
+    return false;
+#endif
+    if (g_nds_active!=NDS_ARM9 || !value || g_brk_ptr ||
+        !nds_io_native_card_address(addr,width) || !card_owned_by(0))
+        return false;
+    const uint64_t timestamp=arm9_cycles>>NDS_ARM9_CLOCK_SHIFT;
+    if (g_card_deadline<=timestamp) {
+        if (!card_ready_is_silent()) return false;
+        g_card_deadline=UINT64_MAX;
+        g_card_native_owned=false;
+        card_data_ready();
+    }
+    if (addr==0x040001A4u) {
+        *value=g_romctrl;
+        return true;
+    }
+    if (!card_word_waiting()) {
+        *value=0xFFFFFFFFu;
+        return true;
+    }
+    // The last word ends the transfer and may interrupt; the bus read does that.
+    if (g_card_transfer_pos+4u>=g_card_transfer_len || !card_ready_is_silent())
+        return false;
+    *value=card_take_word();
+    g_card_deadline=timestamp+card_word_delay();
+    g_card_end_event=false;
+    g_card_native_owned=true;
+    return true;
+}
+
 void nds_io_reset() {
     for (int i = 0; i < 2; ++i) {
         g_ipcsync_out[i] = 0; g_postflg[i] = 0;
@@ -2084,6 +2176,7 @@ void nds_io_reset() {
     g_card_trace_w = 0; g_card_trace_count = 0; g_card_trace_seq = 0;
     g_romctrl = 0; g_card_transfer_pos = 0; g_card_transfer_len = 0;
     g_card_deadline = UINT64_MAX; g_card_end_event = false; g_card_irq_cpu = 0;
+    g_card_native_owned = false;
     g_card_response.clear();
     std::memset(g_card_command, 0, sizeof(g_card_command));
     g_card_mode = CardCommandMode::Raw;
@@ -2535,7 +2628,7 @@ uint64_t nds_next_system_event_time() {
     // Native math has no IRQ/DMA side effects. Its exact result deadline is
     // retained, but observation completes it lazily rather than ending a JIT
     // run just to publish a register value. Other device deadlines stay live.
-    return std::min(std::min(g_card_deadline, g_spi_deadline),
+    return std::min(std::min(g_card_native_owned?UINT64_MAX:g_card_deadline, g_spi_deadline),
                     std::min(g_auxspi_deadline,
                              std::min(g_div_native_owned?UINT64_MAX:g_div_deadline,
                                       g_sqrt_native_owned?UINT64_MAX:g_sqrt_deadline)));
@@ -2620,6 +2713,7 @@ void nds_run_system_events(uint64_t timestamp) {
     if (g_card_deadline <= timestamp) {
         const bool end_event = g_card_end_event;
         g_card_deadline = UINT64_MAX;
+        g_card_native_owned = false;
         if (end_event) {
             g_romctrl &= ~0x80000000u;
             const uint32_t auxspicnt = g_auxspicnt;
@@ -2631,16 +2725,7 @@ void nds_run_system_events(uint64_t timestamp) {
                             mode, mode, g_card_data_mode, g_card_data_mode,
                             false);
         } else {
-            g_romctrl |= 0x00800000u;
-            const uint32_t mode = static_cast<uint32_t>(g_card_mode);
-            card_trace_push(NDS_CARD_TRACE_DATA_READY, g_card_irq_cpu,
-                            g_card_command, g_romctrl,
-                            g_auxspicnt,
-                            card_response_word(g_card_transfer_pos),
-                            mode, mode, g_card_data_mode, g_card_data_mode,
-                            false);
-            nds_dma_trigger(g_card_irq_cpu,
-                            g_card_irq_cpu == 0 ? 5u : 0x12u);
+            card_data_ready();
         }
     }
     finish_math_at(timestamp);
@@ -3247,6 +3332,7 @@ bool io_peripheral_savestate_import(const NdsIoPeripheralSaveState& in,
     g_card_transfer_pos = in.card_transfer_pos;
     g_card_transfer_len = in.card_transfer_len;
     g_card_deadline = in.card_deadline;
+    g_card_native_owned = false;
     g_card_end_event = in.card_end_event != 0u;
     g_card_irq_cpu = in.card_irq_cpu;
     std::memcpy(g_card_command, in.card_command, sizeof(g_card_command));
@@ -3662,14 +3748,45 @@ void nds_tick_timers(int cpu, unsigned long long cpu_cycles) {
     }
 }
 
+namespace {
+bool timer_addr(uint32_t addr) {
+    return addr >= 0x04000100u && addr < 0x04000110u;
+}
+
+bool irq_addr(uint32_t addr) {
+    return addr >= 0x04000208u && addr < 0x04000218u;
+}
+
+// A newly pending interrupt ends the slice by itself. The GXFIFO request is a
+// level, so acknowledging it needs the geometry engine up to date.
+bool write_needs_round(uint32_t addr, uint32_t value) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    return true;   // the platform may act on any register
+#endif
+    if (addr == 0x04000214u) return (value & 0x00200000u) != 0u;
+    if (addr == 0x04000216u) return (value & 0x0020u) != 0u;
+    return !irq_addr(addr) && !timer_addr(addr) && !math_addr(addr);
+}
+}  // namespace
+
+bool nds_io_read_is_current(uint32_t addr) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    return false;
+#endif
+    return timer_addr(addr) || irq_addr(addr) || math_addr(addr);
+}
+
 uint32_t nds_io_read(uint32_t addr, uint32_t width) {
-    scheduler_performance_io_fence();
+    if (!nds_io_read_is_current(addr)) scheduler_performance_io_fence();
     const int cpu = active();
     const uint32_t m = mask_for(width);
 #if defined(NDS_PLATFORM_EXTENSION)
     if (uint32_t value = 0; nds_platform_extension().io_read(cpu, addr, width, &value)) return value & m;
 #endif
-    if (card_register_address(addr) && !card_owned_by(cpu)) return 0;
+    if (card_register_address(addr)) {
+        if (!card_owned_by(cpu)) return 0;
+        if (cpu == 0) card_release_native();
+    }
     if (cpu == 0 && gpu2d_reg_addr(addr))
         return nds_gpu2d_read(addr, width) & m;
     if (addr >= 0x04000130u && addr < 0x04000134u) {
@@ -3788,17 +3905,10 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
             return (rtc_read() >> ((addr & 1u) * 8)) & m;
         case 0x04100010: { // gamecard data port
             uint32_t word = 0xFFFFFFFFu;
-            if (!(g_romctrl & 0x40000000u) && (g_romctrl & 0x00800000u)) {
-                word = card_response_word(g_card_transfer_pos);
-                g_romctrl &= ~0x00800000u;
-                g_card_transfer_pos += 4u;
+            if (card_word_waiting()) {
+                word = card_take_word();
                 if (g_card_transfer_pos < g_card_transfer_len) {
-                    const uint32_t xfercycle =
-                        (g_romctrl & 0x08000000u) ? 8u : 5u;
-                    uint32_t delay = 4u;
-                    if (!(g_card_transfer_pos & 0x1FFu))
-                        delay += (g_romctrl >> 16) & 0x3Fu;
-                    schedule_card_event(uint64_t{xfercycle} * delay, false);
+                    schedule_card_event(card_word_delay(), false);
                 } else {
                     g_romctrl &= ~0x80000000u;
                     const uint32_t auxspicnt = g_auxspicnt;
@@ -3828,8 +3938,11 @@ uint32_t nds_io_read(uint32_t addr, uint32_t width) {
 }
 
 void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
-    scheduler_performance_io_fence();
     const int cpu = active();
+    if (write_needs_round(addr, value)) {
+        scheduler_performance_io_fence();
+        if (cpu == 0) card_release_native();
+    }
 #if defined(NDS_PLATFORM_EXTENSION)
     if (nds_platform_extension().io_write(cpu, addr, value, width)) return;
 #endif
@@ -3893,7 +4006,8 @@ void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
     }
     if (cpu == 0 && math_addr(addr)) {
         finish_math_at(active_system_timestamp(),true);
-        math_reg_write(addr, value, width);
+        math_reg_write(addr, value, width, active_system_timestamp(),
+                       scheduler_performance_window());
         return;
     }
     // Timer reload/control (0x04000100..0x0400010F). A 16/32-bit write to a
@@ -3916,6 +4030,9 @@ void nds_io_write(uint32_t addr, uint32_t value, uint32_t width) {
             T.ctrl = newctrl;
             if (now_on && !was_on) { T.counter = T.reload; T.accum = 0; }
         }
+        // The slice was planned with the old overflow.
+        if (cpu == 0 && scheduler_performance_window())
+            nds_reschedule_slice(nds_next_timer_overflow_time_for_cpu(0));
         return;
     }
     switch (addr) {

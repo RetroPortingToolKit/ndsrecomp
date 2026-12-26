@@ -180,7 +180,7 @@ public:
     uint32_t poll_address=0;
     bool polling=false;
     uint64_t poll_skips=0;
-    uint64_t math_reads=0,math_writes=0,irq_control_writes=0,irq_observation_exits=0;
+    uint64_t math_reads=0,math_writes=0,card_reads=0,irq_control_writes=0,irq_observation_exits=0;
 #if defined(NDS_NATIVE_PUBLISHED_STORES)
     std::unique_ptr<NdsNativeStorePages<Dynarmic::PublishedMemoryWrites::Page>> store_pages;
     Dynarmic::PublishedMemoryWrites store_publication{};
@@ -469,6 +469,7 @@ public:
         if(census_enabled)census(read_census,access_key(a));
         ++slow_reads;
         if(nds_native_options().data&&nds_native_plain_video(a,width)) {context();++data_coalesced;}
+        else if(observation_service&&nds_io_read_is_current(a))context();
         else device();
     }
     template<class T> T read(uint32_t a) {
@@ -480,6 +481,14 @@ public:
             context();uint32_t value{};
             if(nds_io_native_math_read(a,sizeof(T),g_runtime_cycles,&value)) {
                 ++math_reads;++slow_reads;
+                if(census_enabled)census(read_census,access_key(a));
+                return T(value);
+            }
+        }
+        if(observation_service&&nds_io_native_card_address(a,sizeof(T))) {
+            context();uint32_t value{};
+            if(nds_io_native_card_read(a,sizeof(T),g_runtime_cycles,&value)) {
+                ++card_reads;++slow_reads;
                 if(census_enabled)census(read_census,access_key(a));
                 return T(value);
             }
@@ -991,6 +1000,7 @@ std::string nds_arm9_native_json() {
 #endif
     if(native)out+=",\"entries\":"+std::to_string(native->entries)+
         ",\"math_reads\":"+std::to_string(native->math_reads)+
+        ",\"card_reads\":"+std::to_string(native->card_reads)+
         ",\"math_writes\":"+std::to_string(native->math_writes)+
         ",\"irq_control_writes\":"+std::to_string(native->irq_control_writes)+
         ",\"irq_observation_exits\":"+std::to_string(native->irq_observation_exits)+
