@@ -1,4 +1,4 @@
-"""Engine-owned, finite normal-Play training for optimized Windows builds."""
+"""Engine-owned, finite normal-Play training for optimized builds."""
 from __future__ import annotations
 
 import argparse
@@ -11,7 +11,7 @@ import re
 import shutil
 import subprocess
 
-from . import application, title
+from . import application, host, release, title
 
 
 def signature(engine: Path, args) -> str:
@@ -32,10 +32,10 @@ def signature(engine: Path, args) -> str:
             digest.update(subprocess.check_output(['git', '-C', str(override), 'rev-parse', 'HEAD']))
             digest.update(subprocess.check_output(['git', '-C', str(override), 'diff', '--binary']))
     digest.update(args.title.read_bytes())
-    compiler = args.toolchain_bin / 'g++.exe'
+    compiler = args.toolchain_bin / host.executable('g++')
     digest.update(subprocess.check_output([str(compiler), '--version']))
     game = title.load(args.title)[1]['game']
-    original_sha1 = hashlib.file_digest(args.rom.open('rb'), 'sha1').hexdigest() if game.get('kind') == 'firmware' else game['sha1']
+    original_sha1 = release.digest(args.rom, 'sha1') if game.get('kind') == 'firmware' else game['sha1']
     digest.update(json.dumps({'profile': args.profile, 'ipo': args.ipo, 'lto_jobs':args.lto_jobs or args.jobs,
                               'rom': original_sha1,
                               'sdk': str(args.sdk_root), 'ui': str(args.ui_root)}, sort_keys=True).encode())
@@ -50,7 +50,7 @@ def wait_runner(pid: int) -> int:
     # The launcher owns Play; wait for the child it reports, never enumerate or
     # terminate another game. Finite guest fields own completion, not a timer.
     if os.name != 'nt':
-        raise ValueError('The MinGW Play trainer requires Windows')
+        raise ValueError('Waiting for a detached runner is the Windows Play path')
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     kernel.OpenProcess.restype = ctypes.c_void_p
@@ -88,10 +88,9 @@ def training_rom(root: Path, rom: Path, game: dict) -> Path:
     folder.mkdir()
     copy = folder / rom.name
     shutil.copyfile(rom, copy)
-    with copy.open('rb') as image:
-        digest = hashlib.file_digest(image, 'sha1').hexdigest()
+    digest = release.digest(copy, 'sha1')
     firmware = game.get('kind') == 'firmware'
-    expected = hashlib.file_digest(rom.open('rb'), 'sha1').hexdigest() if firmware else game['sha1']
+    expected = release.digest(rom, 'sha1') if firmware else game['sha1']
     if digest != expected or (firmware and copy.stat().st_size not in {0x20000, 0x40000}):
         raise ValueError(f'Training cartridge copy does not match the title identity: {copy}')
     return copy
@@ -107,7 +106,7 @@ def train(engine: Path, args):
     # not depend on a player's runtime cache or create precompiled shard DLLs.
     stage_args.profile = 'review'
     stage_args.shard_cache_dir = root / 'training-no-shards'
-    stage = application.stage(engine, stage_args)
+    stage = application.private_stage(engine, stage_args)
     _, data = title.load(args.title)
     rom = training_rom(root, args.rom.resolve(), data['game'])
     firmware = data['game'].get('kind') == 'firmware'
@@ -133,34 +132,35 @@ def train(engine: Path, args):
     settings.write_text('settings_version=13\nrom_path=' + str(rom).replace('\\', '/') +
                         bios_settings + '\ndiagnostics=false\nfullscreen=0\nvolume=100\n', encoding='utf-8')
     env = {key: value for key, value in os.environ.items() if not key.startswith(('NDS_', 'LNG_'))}
-    env.update(APPDATA=str(appdata), LNG_SCRIPT='wait-ready;play', LNG_TEST_HIDDEN='1',
+    env.update(host.hidden_environment(appdata), LNG_SCRIPT='wait-ready;play', LNG_TEST_HIDDEN='1',
                NDS_FRONTEND_HIDDEN='1', NDS_FRONTEND_AUDIO_MUTE='1',
                NDS_FRONTEND_MAX_FRAMES='900', NDS_PGO_TRAINING='1')
     log = root / 'training-launcher.log'
     print('[pgo] Training 900 frontend iterations through normal hidden, muted Play', flush=True)
     with log.open('wb') as output:
-        completed = subprocess.run([str(stage / 'nds-recomp.exe')], cwd=stage, env=env,
+        completed = subprocess.run([str(stage / host.executable('nds-recomp'))], cwd=stage, env=env,
                                    stdout=output, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
-    if completed.returncode:
-        raise ValueError(f'PGO launcher failed ({completed.returncode}); see {log}')
     match = re.search(r'Game started \(process (\d+)\); log: (.+)', log.read_text(errors='replace'))
+    # Off Windows the game replaces the launcher process, so the status after
+    # a reported start is the game's.
+    if completed.returncode and (host.WINDOWS or not match):
+        raise ValueError(f'PGO launcher failed ({completed.returncode}); see {log}')
     if not match:
         raise ValueError(f'Normal Play did not start the PGO runner; see {log}')
-    code = wait_runner(int(match[1]))
+    code = wait_runner(int(match[1])) if host.WINDOWS else completed.returncode
     if code:
         raise ValueError(f'PGO runner failed ({code}); see {match[2]}')
     files = profiles(build)
     if not files:
         raise ValueError('PGO training produced no profiles; refusing an untrained optimized build')
-    with rom.open('rb') as training_input:
-        input_sha1 = hashlib.file_digest(training_input, 'sha1').hexdigest()
+    input_sha1 = release.digest(rom, 'sha1')
     receipt = {'frontend_iterations': 900, 'route': 'normal firmware boot' if firmware else 'normal cartridge boot',
                'input_sha1': input_sha1,
                'scope': 'compiler training only; frontend iterations do not prove guest video progress',
-               'launcher_exit': completed.returncode,
+               'launcher_exit': completed.returncode if host.WINDOWS else 0,
                'runner_exit': code, 'runner_log': match[2], 'profile_files': len(files),
-               'runner_sha256': hashlib.file_digest((stage / 'nds_runner.exe').open('rb'), 'sha256').hexdigest(),
+               'runner_sha256': release.sha256(stage / host.executable('nds_runner')),
                'unvisited_code': 'retains normal optimization through partial training'}
     (root / 'training.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 

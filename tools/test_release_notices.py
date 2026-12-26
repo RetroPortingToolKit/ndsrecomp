@@ -458,9 +458,10 @@ class PackagingEngineTests(unittest.TestCase):
             application.packaging_engine(self.engine, self.built)
 
     def test_submodule_move_is_listed_despite_user_config(self):
-        git(self.engine, 'config', 'diff.ignoreSubmodules', 'all')
         git(self.engine, 'update-index', '--add', '--cacheinfo', f'160000,{self.built},external/core')
         git(self.engine, 'commit', '-q', '-m', 'submodule')
+        # After the commit: older git versions apply this to "nothing to commit" too.
+        git(self.engine, 'config', 'diff.ignoreSubmodules', 'all')
         with self.assertRaisesRegex(ValueError, r'and docs/: external/core$'):
             application.packaging_engine(self.engine, self.built)
 
@@ -513,11 +514,18 @@ class PackagingEngineTests(unittest.TestCase):
             'title': git(title, 'rev-parse', 'HEAD')}))
         args = types.SimpleNamespace(profile='release', title=title/'game.toml', build_dir=build)
         staged = []
+
+        class Staged(Exception):
+            pass
+
+        def stage(_engine, _args, packaging=None):
+            staged.append(packaging)
+            raise Staged
+
         with mock.patch.object(application, 'default_source'), \
                 mock.patch.object(application.title, 'load', return_value=(title/'game.toml', {})), \
-                mock.patch.object(application, 'stage', side_effect=lambda e, a, p=None: staged.append(p) or
-                                  (_ for _ in ()).throw(StopIteration)):
-            with self.assertRaises(StopIteration):
+                mock.patch.object(application, 'stage', side_effect=stage):
+            with self.assertRaises(Staged):
                 application.package(self.engine, args)
         return staged[0]
 

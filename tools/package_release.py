@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 from nds_tools.release import archive_stage, stage_runtime_dlls
+from nds_tools import host
 from nds_tools.application import package_review
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -20,7 +21,7 @@ if __name__ == "__main__":
     review.add_argument("--build-dir", type=Path, required=True)
     review.add_argument("--stage", dest="stage_dir", type=Path, required=True)
     review.add_argument("--out", dest="archive", type=Path, required=True)
-    review.add_argument("--toolchain-bin", type=Path, required=True)
+    review.add_argument("--toolchain-bin", type=Path, required=host.WINDOWS)
     review.add_argument("--shard-cache-dir", type=Path)
     review.set_defaults(profile="review")
     args = parser.parse_args()
@@ -29,4 +30,7 @@ if __name__ == "__main__":
     elif args.command == "archive":
         print(archive_stage(args.stage, args.out, args.objdump, args.embedded_python), args.out)
     else:
+        args.toolchain_bin = host.toolchain_bin(args.toolchain_bin)
+        if not args.toolchain_bin:
+            parser.error("No gcc on PATH; supply --toolchain-bin")
         print(package_review(Path(__file__).resolve().parent.parent,args),args.archive)

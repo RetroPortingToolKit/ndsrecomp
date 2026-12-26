@@ -1,0 +1,40 @@
+#!/bin/sh
+# Entry point of the @NAME@ AppImage.
+# It must not export LD_LIBRARY_PATH: the system programs that the launcher
+# starts would load the packaged libraries. The packaged programs carry
+# relative run paths instead.
+HERE="$(dirname "$(readlink -f "$0")")"
+export SDL_JOYSTICK_HIDAPI_STEAM=1
+export SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=1
+export SDL_GAMEPAD_ALLOW_STEAM_VIRTUAL_GAMEPAD=1
+
+if [ "$#" -gt 0 ]; then
+  exec "$HERE/usr/bin/nds_runner" --config "$HERE/usr/bin/game.toml" "$@"
+fi
+
+SELF="${APPIMAGE:-$0}"
+RUNDIR="$(dirname "$(readlink -f "$SELF")")"
+export RECOMP_APPIMAGE_PATH="$SELF"
+export RECOMP_UI_BUILTIN_FILE_PICKER="${RECOMP_UI_BUILTIN_FILE_PICKER:-1}"
+
+# Console identity, save states and logs live beside the AppImage, or in the
+# user's data directory when that folder cannot be written.
+if [ -z "${NDS_DATA_DIR:-}" ]; then
+  if [ -w "$RUNDIR" ]; then
+    NDS_DATA_DIR="$RUNDIR"
+  else
+    NDS_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/@PROFILE@"
+    mkdir -p "$NDS_DATA_DIR"
+  fi
+fi
+export NDS_DATA_DIR
+# Files that the launcher names without a directory belong there too.
+cd "$NDS_DATA_DIR" || exit 1
+
+for ROM in "$RUNDIR"/*.nds "$RUNDIR"/*.NDS "$RUNDIR"/*.srl "$RUNDIR"/*.SRL; do
+  if [ -f "$ROM" ]; then
+    export RECOMP_DISC_HINT="$ROM"
+    break
+  fi
+done
+exec "$HERE/usr/bin/nds-recomp"

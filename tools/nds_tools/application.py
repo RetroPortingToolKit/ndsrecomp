@@ -2,13 +2,16 @@
 from pathlib import Path
 import json
 import argparse
+import hashlib
 import re
 import importlib.util
+import shlex
 import shutil
 import subprocess
+import sys
 import urllib.request
 import zipfile
-from . import notices, release, title
+from . import appimage, elf, host, notices, release, title
 
 TOOLS = (
     ('python-3.13.1-embed-amd64.zip', 'https://www.python.org/ftp/python/3.13.1/python-3.13.1-embed-amd64.zip',
@@ -39,7 +42,8 @@ def default_source(repo):
 
 # Paths a packaging-tools commit may change relative to the commit that built
 # the artifacts. Nothing here is compiled, shipped or read by the build.
-PACKAGING_ONLY = re.compile(r'(tools/nds_tools/|tools/notices/|docs/).*|tools/test_[^/]*\.py|tools/package_release\.py')
+PACKAGING_ONLY = re.compile(r'(tools/nds_tools/|tools/notices/|docs/|packaging/linux/).*|tools/test_[^/]*\.py|'
+                            r'tools/package_release\.py|tools/linux_container\.py')
 
 
 def packaging_engine(engine, built):
@@ -69,8 +73,41 @@ def packaging_engine(engine, built):
     return head
 
 
+def linux_developer_toolchain(engine, build):
+    """The provider layout over the system's Python and TinyCC, for source builds.
+
+    The TinyCC wrapper names the exact compiler and support files, so its own
+    digest, which is part of the provider identity, follows either of them.
+    """
+    tools=build/'developer-toolchain'/'overlay_toolchain'
+    runtime=shutil.which('tcc')
+    if not runtime:raise ValueError('Building TinyCC shards on Linux needs the tcc package')
+    runtime=Path(runtime).resolve()
+    places=subprocess.check_output([str(runtime),'-print-search-dirs'],text=True)
+    support=re.search(r'^install: (.+)$',places,re.MULTILINE)
+    if not support or not (Path(support[1])/'libtcc1.a').is_file():
+        raise ValueError('Cannot locate the TinyCC runtime support (libtcc1.a)')
+    support=Path(support[1])
+    tree=hashlib.sha256()
+    for path in sorted(p for p in support.rglob('*') if p.is_file()):
+        tree.update(path.relative_to(support).as_posix().encode()+b'\0'+release.sha256(path).encode())
+    def script(path,command,*comments):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('\n'.join(['#!/bin/sh',*('# '+line for line in comments),command,'']),encoding='utf-8',newline='\n')
+        path.chmod(0o755)
+    script(tools/'tcc/tcc',f'exec {shlex.quote(str(runtime))} "$@"',
+           'tcc-runtime-sha256='+release.sha256(runtime),'tcc-support-sha256='+tree.hexdigest())
+    script(tools/'python/bin/python3',f'exec {shlex.quote(sys.executable)} "$@"')
+    copy(build/'generation/recompiler/nds_recompile',tools/'nds_recompile')
+    copy(engine/'tools/compile_live_shards.py',tools/'compile_live_shards.py')
+    copy(engine/'recompiler/armv4t/runtime_arm.h',tools/'include/runtime_arm.h')
+    copy(engine/'external/arm-recomp-core/common/runtime_arm_types.h',tools/'include/runtime_arm_types.h')
+    return tools
+
+
 def developer_toolchain(engine, build, compiler):
     """Source-build tools only; this directory is never a player payload."""
+    if not host.WINDOWS:return linux_developer_toolchain(engine,build)
     tools=build/'developer-toolchain'/'overlay_toolchain'
     cache=build/'downloads';cache.mkdir(parents=True,exist_ok=True)
     for filename,url,digest in TOOLS:
@@ -102,7 +139,7 @@ def prebuilt_shards(engine, build, destination, compiler, args, data):
     """Stage compatible compiled code; exclude private snapshots and work files.
 
     The existing provider produces the source cache while the original image
-    runs. Packages receive DLLs and a relative index, with no runtime captures.
+    runs. Packages receive libraries and a relative index, with no runtime captures.
     """
     source=(args.shard_cache_dir or build/'native-shards').resolve()
     index_path=source/'live-index.json'
@@ -119,9 +156,9 @@ def prebuilt_shards(engine, build, destination, compiler, args, data):
     expected={}
     for backend in sorted(backends & {'gcc','tcc'}):
         expected[backend]=provider.provider_identity(argparse.Namespace(
-            compiler=backend,gcc=str(compiler/'gcc.exe'),
-            tcc=str(tools/'tcc/tcc.exe') if tools else '',
-            recompiler=build/'generation/recompiler/nds_recompile.exe',
+            compiler=backend,gcc=str(compiler/host.executable('gcc')),
+            tcc=str(tools/'tcc'/host.executable('tcc')) if tools else '',
+            recompiler=build/'generation/recompiler'/host.executable('nds_recompile'),
             runtime_include=[engine/'recompiler/armv4t',engine/'external/arm-recomp-core/common'],
             generated_opt='-O2',max_function_bytes=512))
     projected={'schema':2,'rom_sha1':data['game']['sha1'],'captures':{}}
@@ -135,7 +172,7 @@ def prebuilt_shards(engine, build, destination, compiler, args, data):
         path=path.resolve();relative=path.relative_to(source)
         if len(relative.parts)!=2 or relative.parts[0] not in expected:
             raise ValueError('Indexed native shard is outside its backend directory')
-        if path.suffix.lower()!='.dll' or path.name.endswith('.stage.dll'):
+        if path.suffix.lower()!=host.library_suffix() or path.name.endswith('.stage'+host.library_suffix()):
             raise ValueError('Only completed native code libraries can be staged')
         if entry.get('provider_id')!=expected[relative.parts[0]]:continue
         if not path.is_file():raise ValueError('Indexed native shard is missing')
@@ -162,12 +199,15 @@ def stage(engine, args, packaging=None):
         raise ValueError('Player stage contains old developer tools; choose a fresh --stage-dir')
     destination.mkdir(parents=True,exist_ok=True)
     compiler=args.toolchain_bin.resolve()
-    for source,name in [(build/'app/nds-recomp.exe','nds-recomp.exe'),(build/'runner/nds_runner.exe','nds_runner.exe'),
+    launcher,runner=host.executable('nds-recomp'),host.executable('nds_runner')
+    for source,name in [(build/'app'/launcher,launcher),(build/'runner'/runner,runner),
                         (manifest,'game.toml'),(engine/'LICENSE','LICENSE'),(engine/'LICENSE-MIT','LICENSE-MIT'),
                         (engine/'LICENSE-GPL','LICENSE-GPL')]:copy(source,destination/name)
     # recomp-ui stages its selected console artwork and fonts beside the app.
     shutil.copytree(build/'app/assets',destination/'assets',dirs_exist_ok=True)
-    for name,source in release.runtime_dll_files(compiler,['SDL3']).items():copy(source,destination/name)
+    libraries=(release.runtime_dll_files(compiler,['SDL3']) if host.WINDOWS else
+               elf.runtime_libraries(build,host.tool(compiler,'objdump')))
+    for name,source in libraries.items():copy(source,destination/name)
     identity=json.loads((build/'build-identity.json').read_text())
     (destination/'build-identity.json').write_text(json.dumps(identity,indent=2)+'\n',encoding='utf-8')
     prebuilt_shards(engine,build,destination,compiler,args,data)
@@ -178,6 +218,18 @@ def stage(engine, args, packaging=None):
     (destination/'SOURCE.txt').write_text(source_text(identity,packaging,
         firmware=data['game'].get('kind')=='firmware'),encoding='utf-8')
     return destination
+
+
+def private_stage(engine, args):
+    """A fresh stage for one unattended run inside the build tree.
+
+    The game keeps its state beside itself, so the folder of an earlier run
+    holds files that no stage may contain.
+    """
+    destination=args.stage_dir.resolve()
+    destination.relative_to(args.build_dir.resolve())
+    if destination.exists():shutil.rmtree(destination)
+    return stage(engine,args)
 
 
 def source_text(identity, packaging=None, firmware=False):
@@ -219,8 +271,19 @@ def package(engine,args):
     if len(pinned)<3 or pinned[2]!=identity['engine']:raise ValueError('Title must pin the built engine source commit')
     destination=stage(engine,args,packaging)
     notices.validate(destination)
-    # The existing archive validator checks names/private payload and DLL closure.
-    return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
+    return write_package(engine,args,destination)
+
+
+def write_package(engine, args, destination):
+    """Archive one complete stage as this host's player package."""
+    if host.WINDOWS:
+        # The existing archive validator checks names/private payload and DLL closure.
+        return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
+    manifest,data=title.load(args.title)
+    artwork=data['launcher'].get('boxart')
+    return appimage.write(engine,args.build_dir.resolve(),destination,args.archive,data,
+                          host.tool(args.toolchain_bin,'objdump'),
+                          title.relative(manifest.parent,artwork) if artwork else None)
 
 
 def package_review(engine, args):
@@ -265,7 +328,7 @@ def package_review(engine, args):
               'configuration':'optimized Release, IPO, PGO off, private review interface'}
     (destination/'private-review.json').write_text(json.dumps(marker,indent=2)+'\n',encoding='utf-8')
     notices.validate(destination)
-    digest = release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
+    digest = write_package(engine,args,destination)
     report = {**marker, 'archive':args.archive.name, 'archive_sha256':digest,
               'archive_bytes':args.archive.stat().st_size,
               'checks':{'optimized_configuration':True,'compiled_source_pins':True,

@@ -4,7 +4,9 @@ A title supplies `game.toml`, original-image identity, artwork, coverage address
 and its own hook bodies. The engine owns generation, CPU coverage fallback,
 startup, recomp-ui, settings, controls, Mods and packaging.
 
-From a recursive source checkout with Python and the declared MinGW toolchain:
+From a recursive source checkout with Python and the declared toolchain (MinGW
+on Windows; on Linux GCC, where `--toolchain-bin` may be left out, see
+[linux-release-build.md](linux-release-build.md)):
 
 ```sh
 python -m pip install -r ndsrecomp/requirements-dev.txt
@@ -111,7 +113,8 @@ and source identities, and uses the shared archive/import-closure checks. A
 quick application cannot be labelled as a release.
 It refuses retail BIOS build inputs. Native shards are built by the existing
 `tools/compile_live_shards.py` provider from execution of the player's original
-image. Select that cache with `--shard-cache-dir`, or keep it under the build's
+image. `tools/nds.py shards` produces that cache from a hidden scripted run or
+from coverage manifests of earlier sessions. Select it with `--shard-cache-dir`, or keep it under the build's
 `native-shards` directory. The stager selects only matching provider identities
 and emits compiled libraries and a relative index, excluding snapshots, logs
 and intermediate source. Titles declaring `package.prebuilt_native_shards`
@@ -129,6 +132,8 @@ that developer payload into the player package.
 
 Windows staging attributes each shipped binary to its build, installed MSYS2 package or pinned tool archive. Font and image identities require their full upstream notices; the static MinGW-w64 runtime and companion texts are mandatory. The package records exact file/notice hashes in `licenses/SOURCES.json` and refuses missing or unattributed files. A title with cover artwork declares `[package.asset_notices]` entries keyed by staged image path, with `source` and `notice` paths relative to its manifest. The source image hash must match the staged image; cover ownership notices are separate from the source-code licence.
 
+Linux staging attributes each shipped ELF file to its build, its installed distribution package or its source-built installation prefix, under `linux_packages` in `licenses/SOURCES.json`; the same completeness rules apply.
+
 Code statically inside the shipped PEs is attributed by its bytes (`tools/nds_tools/static_notices.py`). Every MinGW program carries the MinGW-w64 startup objects and libgcc/libgcc_eh; winpthreads, libstdc++, libgomp, libquadmath and libatomic are attributed to their MSYS2 package when a PE carries their marker bytes or defines their COFF symbols (import thunks do not count). Third-party code is matched against `tools/notices/static/SOURCES.json`: a known library family needs a reviewed component whose version evidence and source pins hold, and the release programs must still show the components listed there. Developer tool-archive notice catalogs remain pinned and available to source workflows; those archives, embedded Python modules and Unicode tables are not player payloads. Notice attribution and dependency closure still apply to every binary actually shipped. No Python import exemption is used for player archives.
 
-Packaging tools may be newer than the engine that built the artifacts. `tools/nds.py package` always builds first, so its build identity names the checkout running it. `python -m tools.nds_tools.repackage` (from a separate engine checkout; the title's submodule stays at its pin) packages an existing release build tree instead. The checkout may differ from the build identity's engine only when that engine is an ancestor of the checkout and every changed path is under `tools/nds_tools/`, `tools/notices/` or `docs/`, or is a `tools/test_*.py` file; anything else, including `tools/compile_live_shards.py`, `tools/title-build/` and the runtime headers used to compile the payload, refuses and lists the paths. The title must still pin the build identity's engine, and every other release check applies. The package then records the tools commit: `SOURCE.txt` gains a `Packaging engine commit:` line after `Engine commit:`, and `licenses/SOURCES.json` gains `engine` (the built engine) and `packaging_engine` (the tools commit that attributed the notices). When the checkout is the built engine, neither appears and the output is unchanged.
+Packaging tools may be newer than the engine that built the artifacts. `tools/nds.py package` always builds first, so its build identity names the checkout running it. `python -m tools.nds_tools.repackage` (from a separate engine checkout; the title's submodule stays at its pin) packages an existing release build tree instead. The checkout may differ from the build identity's engine only when that engine is an ancestor of the checkout and every changed path is under `tools/nds_tools/`, `tools/notices/`, `packaging/linux/` or `docs/`, or is `tools/package_release.py`, `tools/linux_container.py` or a `tools/test_*.py` file; anything else, including `tools/compile_live_shards.py`, `tools/title-build/` and the runtime headers used to compile the payload, refuses and lists the paths. The title must still pin the build identity's engine, and every other release check applies. The package then records the tools commit: `SOURCE.txt` gains a `Packaging engine commit:` line after `Engine commit:`, and `licenses/SOURCES.json` gains `engine` (the built engine) and `packaging_engine` (the tools commit that attributed the notices). When the checkout is the built engine, neither appears and the output is unchanged.
