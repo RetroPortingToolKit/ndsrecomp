@@ -27,6 +27,11 @@ void     nds_io_write(uint32_t addr, uint32_t value, uint32_t width);
 bool nds_io_native_math_address(uint32_t addr, uint32_t width);
 bool nds_io_native_math_read(uint32_t addr, uint32_t width,
                              uint64_t arm9_cycles, uint32_t* value);
+// Cartridge status and data reads. The word that ends a transfer, or one that
+// starts DMA, is left to the ordinary bus read.
+bool nds_io_native_card_address(uint32_t addr, uint32_t width);
+bool nds_io_native_card_read(uint32_t addr, uint32_t width,
+                             uint64_t arm9_cycles, uint32_t* value);
 bool nds_io_native_math_write(uint32_t addr, uint32_t value, uint32_t width,
                               uint64_t arm9_cycles);
 // Complete host peripheral transactions reuse the canonical chip backing and
