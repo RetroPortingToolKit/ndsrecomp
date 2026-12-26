@@ -79,7 +79,8 @@ bool nds_performance_execution() {
 const char* nds_execution_model_identity() {
 #if defined(NDS_ARM9_DYNARMIC)
     if(!nds_performance_execution())return "faithful-v1";
-    static const std::string identity=std::string("performance-arm9-native-v2-timing2")+
+    // Never destroyed: the exit report prints it.
+    static const std::string& identity=*new std::string(std::string("performance-arm9-native-v2-timing2")+
 #if defined(NDS_ARM7_NATIVE)
         "-arm7-v1-timing2"+
 #endif
@@ -98,7 +99,7 @@ const char* nds_execution_model_identity() {
         (nds_native_options().blocks?"-block64":"")+
         (nds_native_options().data?"-data-window":"")+
         (nds_native_options().gx?"-gx-window":"")+
-        (nds_native_options().events?"-event256":"");
+        (nds_native_options().events?"-event256":""));
     return identity.c_str();
 #else
     return nds_performance_execution() ? "performance-flat-aot-v3-timing-v3" : "faithful-v1";
