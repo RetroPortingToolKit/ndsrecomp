@@ -128,5 +128,6 @@ private:
     std::array<int16_t, 2> MapTexture(std::span<const int32_t, 3> source, unsigned fractional_bits) const;
     Matrix ClipMatrix() const;
     void Widen(std::array<int32_t, 4>& clip) const;
+    bool NarrowsFlat(std::span<const Vertex> vertices) const;
 };
 } // namespace nds_native_3d

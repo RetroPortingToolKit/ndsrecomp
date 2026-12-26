@@ -127,6 +127,30 @@ void JobBoundariesAndPresentation() {
     Op(wide,0x70,{XY(5000,-100),XY(-100,500),XY(200,200)});
     Check(!(wide.Read(0x04000600)&2),"guest-wide projection must not widen culling twice");
 }
+void FlatShapesOverGuestWideWorld() {
+    auto x=[](const Service& s,unsigned polygon,unsigned corner) {
+        const auto& f=s.Display();return f.vertices[f.polygons[polygon].indices[corner]].clip[0];
+    };
+    auto quad=[](Service& s,int left,int right) {
+        Begin(s,1);V(s,left,-1024);V(s,right,-1024);V(s,right,1024);V(s,left,1024);
+    };
+    Service text;text.SetPresentation(512,true);
+    quad(text,1024,2048);quad(text,-4096,4096);quad(text,-4096,0);Publish(text);
+    Check(x(text,0,0)==512&&x(text,0,1)==1024,"flat text keeps its size and distance from the centre");
+    Check(x(text,1,0)==-4096&&x(text,1,1)==4096,"a full-width fade still covers the wide view");
+    Check(x(text,2,0)==-2048&&x(text,2,1)==0,"a shape at one edge follows the centred layout");
+    Service world;world.SetPresentation(512,true);
+    Op(world,0x10,{0});Op(world,0x16,{4096,0,0,0,0,4096,0,0,0,0,4096,4096,0,0,0,4096});
+    quad(world,1024,2048);Publish(world);
+    Check(x(world,0,0)==1024&&x(world,0,1)==2048,"the guest's own wide world is left alone");
+    Service native;native.SetPresentation(256,true);quad(native,1024,2048);Publish(native);
+    Check(x(native,0,0)==1024,"native width is unchanged");
+    Service strip;strip.SetPresentation(512,true);
+    Begin(strip,3);V(strip,-4096,-1024);V(strip,-4096,0);V(strip,4096,-1024);V(strip,4096,0);
+    V(strip,2048,-1024);V(strip,2048,0);V(strip,1024,-1024);V(strip,1024,0);Publish(strip);
+    Check(strip.Display().polygons.size()==3&&x(strip,0,2)==4096&&x(strip,1,0)==2048&&x(strip,2,0)==1024&&x(strip,2,2)==512,
+          "a strip does not reuse a corner that was placed the other way");
+}
 void PartialStripStateSafety() {
     Service strip;Begin(strip,2);V(strip,-1234,-1024);V(strip,1234,-1024);strip.Flush();
     const auto state=strip.Save();Service restored;std::string error;
@@ -194,7 +218,7 @@ void FrameCapacityObservation() {
 }
 int main() {
     try {
-        GeometryAndObservation();MatricesAndResults();ClippingAndStrips();PackedAndCurrentState();BoxAndPositionSideEffect();JobBoundariesAndPresentation();PartialStripStateSafety();CompiledDisplayLists();FrameCapacityObservation();
+        GeometryAndObservation();MatricesAndResults();ClippingAndStrips();PackedAndCurrentState();BoxAndPositionSideEffect();JobBoundariesAndPresentation();FlatShapesOverGuestWideWorld();PartialStripStateSafety();CompiledDisplayLists();FrameCapacityObservation();
         std::puts("native geometry command jobs, matrices, clipping, strips, observations and current states passed");
         return 0;
     } catch(const std::exception& error) {std::fprintf(stderr,"%s\n",error.what());return 1;}
