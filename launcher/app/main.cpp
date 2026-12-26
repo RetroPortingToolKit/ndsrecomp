@@ -12,6 +12,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +21,8 @@ extern char **environ;
 
 #include <array>
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -419,8 +422,8 @@ std::filesystem::path firmware_state_path(
 }
 
 std::filesystem::path diagnostics_dir_path(
-    const std::filesystem::path& game_dir) {
-    return game_dir / "diagnostics";
+    const std::filesystem::path& data_dir) {
+    return data_dir / "diagnostics";
 }
 
 std::string read_firmware_state_mac(const std::filesystem::path& path) {
@@ -2123,7 +2126,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         ? data_dir / NDS_TITLE_FIRMWARE_STATE
         : firmware_state_path(mods.settings_path, no_dumps_mode);
     const std::filesystem::path diagnostics_dir =
-        diagnostics_dir_path(game_dir);
+        diagnostics_dir_path(data_dir);
     // Some existing titles placed battery saves beside their old launcher.
     // Keep using that declared location; never copy over a player's save.
     const std::filesystem::path save_path = NDS_TITLE_SAVE_PATH[0]
@@ -2343,33 +2346,50 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         argv.push_back(arg.data());
     argv.push_back(nullptr);
 
+    if (access(runner.c_str(), X_OK) != 0) {
+        std::fprintf(stderr, "Cannot run %s: %s\n", runner.c_str(),
+                     std::strerror(errno));
+        return false;
+    }
+    if (chdir(data_dir.c_str()) != 0) {
+        std::fprintf(stderr, "Cannot open %s: %s\n", data_dir.c_str(),
+                     std::strerror(errno));
+        return false;
+    }
     ScopedRendererEnv renderer_env(runner_renderer_policy_arg(mods));
-    posix_spawn_file_actions_t actions;
-    if (posix_spawn_file_actions_init(&actions) != 0)
-        return false;
-
-    const int chdir_rc =
-        posix_spawn_file_actions_addchdir_np(&actions,
-                                             data_dir.c_str());
-    if (chdir_rc != 0) {
-        posix_spawn_file_actions_destroy(&actions);
-        std::fprintf(stderr, "posix_spawn chdir setup failed: %s\n",
-                     std::strerror(chdir_rc));
-        return false;
+    // Keep the normal launch's startup/exit diagnostics available even though
+    // a desktop launch has no terminal, as on Windows.
+    std::error_code log_error;
+    std::filesystem::create_directories(diagnostics_dir, log_error);
+    const auto log_path = diagnostics_dir / (
+        "runner-" + std::to_string(getpid()) + "-" +
+        std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()) +
+        ".log");
+    const int log = open(log_path.c_str(),
+                         O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    std::fprintf(stderr, "Game started (process %lu); log: %s\n",
+                 static_cast<unsigned long>(getpid()),
+                 log >= 0 ? log_path.c_str() : "(standard error)");
+    std::fflush(nullptr);
+    const int terminal = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+    if (log >= 0) {
+        dup2(log, STDOUT_FILENO);
+        dup2(log, STDERR_FILENO);
     }
-
-    pid_t pid = 0;
-    const int rc = posix_spawn(
-        &pid, runner.c_str(), &actions, nullptr, argv.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-
-    if (rc != 0) {
-        std::fprintf(stderr, "posix_spawn failed: %s\n",
-                     std::strerror(rc));
-        return false;
+    // The game replaces the launcher instead of outliving it. Whatever started
+    // the launcher (Steam, a desktop, an AppImage runtime that removes its
+    // extracted files when its child exits) therefore waits for the game.
+    execve(runner.c_str(), argv.data(), environ);
+    const int launch_error = errno;
+    if (terminal >= 0) {
+        dup2(terminal, STDOUT_FILENO);
+        dup2(terminal, STDERR_FILENO);
+        close(terminal);
     }
-
-    return true;
+    std::fprintf(stderr, "Cannot start the game: %s\n",
+                 std::strerror(launch_error));
+    return false;
 #endif
 }
 
