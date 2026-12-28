@@ -869,6 +869,15 @@ target_compile_definitions(nds_runner PRIVATE
     NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>
     NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>
     NDS_STANDARD_REVIEW=$<BOOL:${NDS_STANDARD_REVIEW}>)
+if(NDS_RUNTIME_TITLE)
+    string(REPLACE "\\" "\\\\" runtime_title "${NDS_RUNTIME_TITLE}")
+    string(REPLACE "\"" "\\\"" runtime_title "${runtime_title}")
+    set_property(SOURCE src/frontend.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        NDS_RUNTIME_TITLE="${runtime_title}")
+endif()
+if(NDS_RUNTIME_MENU_SELECT)
+    set_property(SOURCE src/frontend.cpp APPEND PROPERTY COMPILE_DEFINITIONS NDS_RUNTIME_MENU_SELECT=1)
+endif()
 set(NDS_SINGLE_SCREEN_SOURCE "" CACHE FILEPATH "Optional title viewport hooks")
 if(NDS_SINGLE_SCREEN_SOURCE)
     target_sources(nds_runner PRIVATE src/single_view.cpp "${NDS_SINGLE_SCREEN_SOURCE}")

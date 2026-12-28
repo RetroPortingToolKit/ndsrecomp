@@ -916,7 +916,7 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                      const uint8_t* oam, const uint8_t* palette,
                      const NdsVramRendererView& vram,
                      uint8_t* obj_window = nullptr,
-                     int hud_anchor = -1, int hud_center_width = -1) {
+                     int hud_anchor = -1, int hud_center_width = -1, bool world_objects = false) {
     const bool anchor=hud_anchor<0?g_adaptive_hud_anchor:hud_anchor!=0;
     const int center_width=hud_center_width<0?g_adaptive_hud_center_width:hud_center_width;
     std::fill_n(out, out_width, Pixel{});
@@ -931,6 +931,8 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
 #ifdef NDS_SINGLE_SCREEN
             if (out_width>256 && single_view::mode==single_view::Mode::Top &&
                 single_view::hud_sprite(engine,a0,a1,a2)) continue;
+            if (single_view::mode==single_view::Mode::Bottom &&
+                single_view::hide_object(engine,a0,a1,a2)) continue;
 #endif
             const int priority=(a2>>10)&3;
             const int shape=(a0>>14)&3,size=(a1>>14)&3, sp=shape|(size<<2);
@@ -943,6 +945,9 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
             int row=(line_y-sy)&0xFF;
             if (row>=bh) continue;
             int sx=static_cast<int16_t>(a1<<7)>>7;
+            // World layers straddle both sides of the 256-pixel hardware
+            // viewport. Unwrap 9-bit X around its centre instead of zero.
+            if (world_objects && sx < -128) sx+=512;
             int output_sx = sx;
             if (out_width > 256) {
                 const int extra = (out_width - 256) / 2;
@@ -2482,6 +2487,7 @@ void nds_gpu2d_stop(){
 }
 #ifdef NDS_SINGLE_SCREEN
 namespace single_view {
+uint32_t color15(uint16_t value) { return rgb32_lut()[value&32767]; }
 void sprite(Surface& dst,int engine,uint16_t a0,uint16_t a1,uint16_t a2) {
     uint8_t objects[1024]{};
     for (int i=1;i<128;++i) objects[i*8+1]=2;
@@ -2503,7 +2509,8 @@ void read_objects(Layers& layers) {
         const auto* vram=nds_vram_renderer_view(engine);
         for (bool hud:{false,true}) {
             auto& surface=hud ? layers.hud[engine] : layers.objects[engine];
-            surface.reset(256,192);
+            const int width=!hud && mode==Mode::World ? 512 : 256;
+            surface.reset(width,192);
             // Retain the affine matrices in the spare halfword of each record.
             uint8_t filtered[1024];
             std::memcpy(filtered,oam,sizeof(filtered));
@@ -2511,12 +2518,14 @@ void read_objects(Layers& layers) {
                 const auto a=view16(oam,i),b=view16(oam,i+2),c=view16(oam,i+4);
                 if (hud_sprite(engine,a,b,c)!=hud || (mode==Mode::World && replace_object(a,b,c)))
                     filtered[i+1]=2;
+                if (!hud) layers.object_tiles[engine][i/8]=
+                    (filtered[i+1]&3)==2 ? 0xffff : c&1023;
             }
-            Pixel row[256];
+            Pixel row[512];
             for (int y=0;y<192;++y) {
-                render_obj_line(g_unit[engine],engine,y,row,256,filtered,palette,*vram);
-                for (int x=0;x<256;++x)
-                    if (row[x].valid) surface.pixels[y*256+x]=to_rgb32(row[x].color);
+                render_obj_line(g_unit[engine],engine,y,row,width,filtered,palette,*vram,nullptr,0,-1,true);
+                for (int x=0;x<width;++x)
+                    if (row[x].valid) surface.pixels[y*width+x]=to_rgb32(row[x].color);
             }
         }
     }
@@ -2694,6 +2703,7 @@ bool gpu2d_savestate_import(const NdsGpu2dSaveState& in,
     nds_survivor_host_invalidate();
 #endif
 #ifdef NDS_SINGLE_SCREEN
+    ++single_view::restore_serial;
     auto& image=single_view::restored;
     constexpr size_t lcd=4*256*192;
     image={};

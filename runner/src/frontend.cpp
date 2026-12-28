@@ -1319,10 +1319,16 @@ bool runtime_menu_controller_input(SDL_GameControllerButton button,
                                    RecompRuntimeUiInput* input) {
     if (!input) return false;
     switch (button) {
+#if defined(NDS_RUNTIME_MENU_SELECT)
+        case SDL_CONTROLLER_BUTTON_BACK:
+#else
         case SDL_CONTROLLER_BUTTON_START:
+#endif
             *input = RECOMP_RUNTIME_UI_INPUT_TOGGLE;
             return true;
+#if !defined(NDS_RUNTIME_MENU_SELECT)
         case SDL_CONTROLLER_BUTTON_BACK:
+#endif
         case SDL_CONTROLLER_BUTTON_B:
             *input = RECOMP_RUNTIME_UI_INPUT_BACK;
             return true;
@@ -1876,8 +1882,11 @@ bool create_presentation(const NdsFrontendOptions& options,
     }
 #endif
     presentation.windows[0] = create_window(
-        presentation.separate ? "ndsrecomp - Top Screen"
-                               : "ndsrecomp firmware preview",
+#ifdef NDS_RUNTIME_TITLE
+        presentation.separate ? NDS_RUNTIME_TITLE " - Top Screen" : NDS_RUNTIME_TITLE,
+#else
+        presentation.separate ? "ndsrecomp - Top Screen" : "ndsrecomp firmware preview",
+#endif
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         initial_width * (presentation.pip ? first_height/kScreenHeight : kWindowScale),
         first_height,
@@ -2813,7 +2822,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     nds_set_touch(0, 0, false);
     bool running = true;
     RuntimeMenuState runtime_menu_state{&options, &running, false};
-    static const RecompRuntimeUiItem runtime_menu_items[] = {
+    static const RecompRuntimeUiItem all_menu_items[] = {
 #if !defined(NDS_PLATFORM_EXTENSION)
         {kRuntimeMouseSensitivityKey, "Input", "Mouse sensitivity",
          "Prime Controls relative aim speed.",
@@ -2832,16 +2841,22 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          "Close the runner.",
          RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
     };
+    std::vector<RecompRuntimeUiItem> runtime_menu_items;
+    for (const auto& item:all_menu_items) {
+        if (!options.relative_mouse_touch && !std::strcmp(item.key,kRuntimeMouseSensitivityKey)) continue;
+        if (options.screen_layout!=NdsScreenLayout::Stacked &&
+            (!std::strcmp(item.key,kRuntimeScreenGapKey) || !std::strcmp(item.key,kRuntimeScreenGapSizeKey))) continue;
+        runtime_menu_items.push_back(item);
+    }
     RecompRuntimeUiConfig runtime_menu_config{};
-#if defined(NDS_PLATFORM_EXTENSION)
-    runtime_menu_config.title = "Settings";
+#ifdef NDS_RUNTIME_TITLE
+    runtime_menu_config.title = NDS_RUNTIME_TITLE;
 #else
-    runtime_menu_config.title = "Metroid Prime Hunters";
+    runtime_menu_config.title = "ndsrecomp";
 #endif
     runtime_menu_config.subtitle = "Runtime Settings";
-    runtime_menu_config.items = runtime_menu_items;
-    runtime_menu_config.item_count =
-        sizeof(runtime_menu_items) / sizeof(runtime_menu_items[0]);
+    runtime_menu_config.items = runtime_menu_items.data();
+    runtime_menu_config.item_count = runtime_menu_items.size();
     runtime_menu_config.callbacks.context = &runtime_menu_state;
     runtime_menu_config.callbacks.get_value = runtime_menu_get_value;
     runtime_menu_config.callbacks.set_value = runtime_menu_set_value;
@@ -4953,7 +4968,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 ? "ndsrecomp - " + savestate_notice
                 : presentation.separate
                 ? "ndsrecomp - Top Screen - " + fps_text
+#ifdef NDS_RUNTIME_TITLE
+                : NDS_RUNTIME_TITLE;
+#else
                 : "ndsrecomp firmware preview - " + fps_text;
+#endif
             SDL_SetWindowTitle(presentation.windows[0],
                                top_title.c_str());
             if (presentation.separate) {

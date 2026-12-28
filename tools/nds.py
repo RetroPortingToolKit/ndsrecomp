@@ -75,6 +75,11 @@ def build_once(args):
                    f'-DNDS_AUDIT_MANIFEST_SHA256={audit_manifest}',
                    f'-DNDS_CORE_IPO={"ON" if ipo else "OFF"}', f'-DNDS_PGO_MODE={mode}',
                    f'-DNDS_CORE_IPO_JOBS={args.lto_jobs or args.jobs}', '-DNDS_PGO_REQUIRE_PROFILE=ON']
+    runtime_flags.append(f'-DNDS_RUNTIME_TITLE={data["game"]["name"]}')
+    menu_button=data.get('launcher',{}).get('runtime_menu_button','start')
+    if menu_button not in ('start','select'):
+        raise ValueError('runtime_menu_button must be start or select')
+    runtime_flags.append(f'-DNDS_RUNTIME_MENU_SELECT={int(menu_button=="select")}')
     view=data.get('build',{}).get('single_screen')
     runtime_flags.append('-DNDS_SINGLE_SCREEN_SOURCE=' + (str(title.relative(manifest.parent,view)) if view else ''))
     if data['game'].get('version'):

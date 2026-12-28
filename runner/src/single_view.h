@@ -37,7 +37,10 @@ struct Surface {
     void copy(const uint32_t* src,int stride,NdsScreenRect rect,int dx,int dy,int divisor=1);
 };
 inline Surface restored;
+inline std::atomic<unsigned> restore_serial{};
+uint32_t color15(uint16_t value);
 struct Layers {
+    uint16_t object_tiles[2][128]{};
     Surface objects[2],hud[2],geometry;
     const uint32_t* lcd[2]{};
     int visible{},width{};
@@ -48,6 +51,8 @@ Ram ram();
 NdsScreenPlacement layout(NdsScreenPlacement normal,int w,int h);
 void read_objects(Layers&);
 void sprite(Surface&,int engine,uint16_t a0,uint16_t a1,uint16_t a2);
+int repeat_columns(uint32_t texture,uint32_t palette);
+bool hide_object(int engine,uint16_t attr0,uint16_t attr1,uint16_t attr2);
 bool replace_object(uint16_t attr0,uint16_t attr1,uint16_t attr2);
 void scenery(Surface&,int bg,int x,int y);
 uint32_t tile8(uint16_t tile,unsigned base,int bg,int x,int y);
