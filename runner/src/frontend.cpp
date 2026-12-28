@@ -3728,12 +3728,14 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 #ifdef NDS_SINGLE_SCREEN
         if (single_view::enabled && presentation.gl_top) {
             int w{},h{};
-            SDL_GetWindowSize(presentation.windows[0],&w,&h);
+            window_pixel_size(presentation,0,&w,&h);
             single_view::mode=single_view::scene(single_view::ram());
             touch_placement=single_view::layout(nds_screen_placement(options.screen_layout,
                 presentation.screen_widths[0],presentation.screen_widths[1],
                 presentation.pip_corner,presentation.pip_main),w,h);
-            presentation.canvases[0].width=touch_placement.width;
+            // Both LCD routes use the same window. Debug touch injection
+            // inverts the bottom canvas while SDL uses the first canvas.
+            for (auto& canvas:presentation.canvases) canvas.width=touch_placement.width;
             bottom_touch_rect=nds_bottom_touch_rect(touch_placement,presentation.screen_widths[1]);
             stacked_bottom_touch={bottom_touch_rect.x,bottom_touch_rect.y,bottom_touch_rect.w,bottom_touch_rect.h};
         }
