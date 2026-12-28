@@ -145,6 +145,10 @@ bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuin
     nds_survivor_present::PipBlendState blend(opacity!=255);
     glUniform1ui(0,screen);glUniform1ui(1,width);glUniform1ui(2,gpu);glUniform1ui(3,black&&white);glUniform1ui(4,aa);glUniform1ui(5,source?source->width:0);glUniform1ui(6,!lowres&&source?source->scale:0);glUniform1ui(7,native);glUniform1ui(8,f.lines<192?f.lines:0);
     glUniform1f(9,float(opacity)/255.0f);
+#ifdef NDS_SINGLE_SCREEN
+    const auto tile=single_view::backdrop();
+    glUniform2f(10,(!native && screen==1) ? tile.period : 0.f,float(tile.polygon));
+#endif
     glDrawArrays(GL_TRIANGLES,0,3);return glGetError()==GL_NO_ERROR;
 }
 const uint32_t* readFrame(const Frame* f,int screen,bool adaptive,uint16_t* width,Source* overrideSource=nullptr,bool force=false){

@@ -1935,6 +1935,12 @@ void latch_line(int y, LineJob& job) {
             (g_adaptive_center_max_polygons&&nds_gpu3d_render_polygon_count()<=g_adaptive_center_max_polygons&&
              !nds_gpu3d_projection_has_perspective());
         for(int bg=1;bg<4;++bg)if((u.dispcnt&(0x100u<<bg))&&bg_kind(u,bg)!=BgKind::Text)center=true;
+#ifdef NDS_SINGLE_SCREEN
+        // A horizontally scrolled 3D scene can use the whole projected
+        // buffer. Only the title's tiled-backdrop mode opts into this.
+        if (needs && width>256 && !(u.dispcnt&0xe00u) && single_view::backdrop().period>0)
+            center=false;
+#endif
         row[Bldcnt]=u.bldcnt;row[MasterBright]=u.master_bright;
         row[Eva]=u.eva;row[Evb]=u.evb;row[Evy]=u.evy;row[Priority3D]=u.bgcnt[0]&3u;
         row[RenderX]=nds_gpu3d_render_xpos();row[Screen]=job.screen[0];row[LayerWidth]=width;
@@ -2518,6 +2524,7 @@ void read_objects(Layers& layers) {
                 const auto a=view16(oam,i),b=view16(oam,i+2),c=view16(oam,i+4);
                 if (hud_sprite(engine,a,b,c)!=hud || (mode==Mode::World && replace_object(a,b,c)))
                     filtered[i+1]=2;
+                if (!hud) layers.object_positions[engine][i/8]=(uint32_t(a&255)<<16)|(b&511);
                 if (!hud) layers.object_tiles[engine][i/8]=
                     (filtered[i+1]&3)==2 ? 0xffff : c&1023;
             }

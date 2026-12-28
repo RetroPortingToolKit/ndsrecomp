@@ -4554,10 +4554,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         if (single_view::enabled && presentation.gl_top) {
             static bool synthetic=false;
             const bool pointer=mouse_down || touch_release_pending || presented_virtual_stylus;
-            const auto keys=uint16_t(keyboard_pressed|controller_pressed|stick_pressed);
+            const auto keys=uint16_t(keyboard_pressed|controller_pressed);
             const float ax=controller ? SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTX)/32767.f : 0;
             const float ay=controller ? SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTY)/32767.f : 0;
-            const auto t=single_view::controls(single_view::ram(),{keys,ax,ay,pointer});
+            const auto t=single_view::controls(single_view::ram(),{keys,ax,ay,pointer,stick_pressed});
             if (!pointer && (t.down || synthetic))
                 nds_set_touch(std::clamp(t.x,0,255),std::clamp(t.y,0,191),t.down);
             synthetic=t.down && !pointer;

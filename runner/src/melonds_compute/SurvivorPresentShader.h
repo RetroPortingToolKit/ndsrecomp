@@ -31,6 +31,7 @@ layout(location=6) uniform uint source3DScale;
 layout(location=7) uniform uint nativeView;
 layout(location=8) uniform uint rowLimit;
 layout(location=9) uniform float presentationOpacity=1.0;
+layout(location=10) uniform vec2 backdropTile=vec2(0.0);
 in vec2 uv;out vec4 outColor;
 const uint Bldcnt=0u,MasterBright=1u,Eva=2u,Evb=3u,Evy=4u,Priority3D=5u;
 const uint RenderX=6u,Screen=7u,LayerWidth=8u,Flags=9u,Backdrop=11u;
@@ -103,7 +104,29 @@ Layer sample3D(vec2 point,ivec2 cell){
         }else{int sx=sourceX(cell.x);if(sx<0||sx>=int(source3DWidth))return v;ivec2 p=ivec2(sx,cell.y);if(any(greaterThanEqual(p,textureSize(tex3dNative,0))))return v;uvec4 c=texelFetch(tex3dNative,p,0);v.color=c.rgb&uvec3(63u);v.alpha5=c.a&31u;}}
     v.target=1u;v.priority=r(Priority3D);v.order=1u;v.valid=v.alpha5!=0u;return v;
 }
-vec3 sampleLcd(vec2 point,ivec2 cell){Layer top=frameTop,below=frameBelow;pushLayer(sample3D(point,cell),top,below);return outputRgb8(master(compose(top,below,effects)));}
+vec3 sampleLcd(vec2 point,ivec2 cell){
+    Layer top=frameTop,below=frameBelow;
+    Layer world=sample3D(point,cell);
+    // A clipped background tile can leave its part of a row empty.
+    // Only borrow from a matching background polygon on this frame, before
+    // compositing the 2D layers. Never repeat the HUD or an earlier frame.
+    float rel=point.x-float(width)*0.5;
+    if(backdropTile.x>0.0 && !hidden3d && abs(rel)>=128.0 &&
+       (!world.valid || all(equal(world.color,uvec3(0u))))) {
+        float shift=round(rel/backdropTile.x)*backdropTile.x;
+        vec2 q=point-vec2(shift,0.0);
+        int x=sourceX(int(q.x));
+        if(x>=0 && x<int(source3DWidth) && x<textureSize(tex3dNative,0).x){
+            uvec4 pix=texelFetch(tex3dNative,ivec2(x,cell.y),0);
+            uint id=(pix.r>>6u)|((pix.g>>6u)<<2u)|((pix.b>>6u)<<4u);
+            if(id==uint(backdropTile.y) && (pix.a&31u)!=0u) {
+                Layer tile=sample3D(q,ivec2(q));
+                if(tile.valid) world=tile;
+            }
+        }
+    }
+    pushLayer(world,top,below);return outputRgb8(master(compose(top,below,effects)));
+}
 void main(){
     // Derivatives precede divergent HUD/window/route branches.
     vec2 size=vec2(float(width),192.0),dx=dFdx(uv)*size,dy=dFdy(uv)*size;
