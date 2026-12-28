@@ -95,6 +95,35 @@ void nds_gpu2d_finish_frame();
 // StartScanline order.
 void nds_gpu2d_vblank();
 const uint32_t* nds_gpu2d_framebuffer(int screen);
+// Optional host-only layer & OAM sprite tap for 2D runtime visual remix plugins.
+// Zero cost when disabled (default).
+struct NdsGpu2dRemixSprite {
+    uint16_t tile_id;
+    uint8_t palette_id;
+    uint8_t priority;
+    int16_t x;
+    int16_t y;
+    uint8_t w;
+    uint8_t h;
+    bool hflip;
+    bool vflip;
+    uint64_t hash64;
+    uint32_t pixels[64 * 64];
+};
+struct NdsGpu2dRemixTap {
+    bool valid;
+    uint8_t engine;
+    uint32_t dispcnt;
+    uint16_t bgcnt[4];
+    int16_t hofs[4];
+    int16_t vofs[4];
+    uint32_t layers[5][256 * 192];  // BG0..BG3 + OBJ (ARGB8888, 0 = transparent)
+    uint32_t sprite_count;
+    NdsGpu2dRemixSprite sprites[128];
+};
+void nds_gpu2d_set_remix_tap_enabled(bool enabled);
+bool nds_gpu2d_remix_tap_enabled();
+const NdsGpu2dRemixTap* nds_gpu2d_remix_tap(int screen);
 // Host-only adaptive presentation surface. Returns the native framebuffer
 // with width=256 when no enhanced surface is active for this physical LCD.
 const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width);

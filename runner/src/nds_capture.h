@@ -85,29 +85,33 @@ public:
             failed_ = true;
         }
     }
-    // ARGB8888 top (tw x 192) and bottom (bw x 192) screens -> canvas -> PNG.
-    void frame(long number, const uint32_t* top, int tw, const uint32_t* bottom, int bw) {
+    // ARGB8888 top (tw x th) and bottom (bw x bh) screens -> canvas -> PNG.
+    void frame(long number, const uint32_t* top, int tw, const uint32_t* bottom, int bw,
+               int th = 192, int bh = 192) {
         if (failed_ || opt.out_dir.empty() || !in_range(number) ||
             (number - std::max(1l, opt.from)) % opt.every != 0) return;
         const int W = opt.width, H = opt.height;
         canvas_.assign(size_t(W) * H, 0xFF141414u);
+        const int logical_tw = (th > 192 && th % 192 == 0) ? tw / (th / 192) : tw;
+        const int logical_bw = (bh > 192 && bh % 192 == 0) ? bw / (bh / 192) : bw;
         if (opt.layout == "top-large") {
             // Top screen fills the canvas height; the touch screen sits inset at the bottom-right.
-            const NdsWindowCanvas canvas{tw, 192, NdsCanvasFit::Adaptive};
-            const auto t = nds_canvas_rect_to_device(nds_canvas_layout(canvas, W, H), canvas, {0, 0, tw, 192});
-            blit(top, tw, t.x, t.y, t.w, t.h);
-            const int bw_px = W / 4, bh_px = bw_px * 192 / std::max(bw, 1);
-            blit(bottom, bw, W - bw_px - W / 64, H - bh_px - H / 36, bw_px, bh_px);
+            const NdsWindowCanvas canvas{logical_tw, 192, NdsCanvasFit::Adaptive};
+            const auto t = nds_canvas_rect_to_device(nds_canvas_layout(canvas, W, H), canvas, {0, 0, logical_tw, 192});
+            blit(top, tw, th, t.x, t.y, t.w, t.h);
+            const int bw_px = W / 4, bh_px = bw_px * 192 / std::max(logical_bw, 1);
+            blit(bottom, bw, bh, W - bw_px - W / 64, H - bh_px - H / 36, bw_px, bh_px);
         } else {
             // The window's stacked arrangement, fitted to the capture canvas.
-            const auto placement = nds_screen_placement(NdsScreenLayout::Stacked, tw, bw);
+            const auto placement = nds_screen_placement(NdsScreenLayout::Stacked, logical_tw, logical_bw);
             const NdsWindowCanvas canvas{placement.width, placement.height, NdsCanvasFit::Adaptive};
             const auto layout = nds_canvas_layout(canvas, W, H);
             const uint32_t* sources[2]{top, bottom};
             const int widths[2]{tw, bw};
+            const int heights[2]{th, bh};
             for (int screen = 0; screen < 2; ++screen) {
                 const auto r = nds_canvas_rect_to_device(layout, canvas, placement.screens[screen]);
-                blit(sources[screen], widths[screen], r.x, r.y, r.w, r.h);
+                blit(sources[screen], widths[screen], heights[screen], r.x, r.y, r.w, r.h);
             }
         }
         char name[64];
@@ -176,13 +180,13 @@ private:
         }
         std::stable_sort(steps_.begin(), steps_.end(), [](auto& a, auto& b) { return a.first < b.first; });
     }
-    // Bilinear blit of a w x 192 ARGB screen into the canvas rectangle.
-    void blit(const uint32_t* src, int sw, int dx, int dy, int dw, int dh) {
-        if (dw <= 0 || dh <= 0 || !src) return;
+    // Bilinear blit of a sw x sh ARGB screen into the canvas rectangle.
+    void blit(const uint32_t* src, int sw, int sh, int dx, int dy, int dw, int dh) {
+        if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || !src) return;
         for (int y = 0; y < dh; ++y) {
             const int cy = dy + y; if (cy < 0 || cy >= opt.height) continue;
-            const double fy = (y + 0.5) * 192.0 / dh - 0.5;
-            const int y0 = std::clamp(int(std::floor(fy)), 0, 191), y1 = std::min(y0 + 1, 191);
+            const double fy = (y + 0.5) * double(sh) / dh - 0.5;
+            const int y0 = std::clamp(int(std::floor(fy)), 0, sh - 1), y1 = std::min(y0 + 1, sh - 1);
             const double wy = std::clamp(fy - y0, 0.0, 1.0);
             for (int x = 0; x < dw; ++x) {
                 const int cx = dx + x; if (cx < 0 || cx >= opt.width) continue;

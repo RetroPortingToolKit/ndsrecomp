@@ -83,8 +83,11 @@ std::string live_overlay_bundled_tcc_command(
     const auto tcc = toolchain / "tcc" / "tcc";
     const auto runner = exe_dir / "nds_runner";
 #else
+    (void)toolchain;
+    (void)exe_dir;
     return {};
 #endif
+#if defined(_WIN32) || defined(__linux__)
     const auto script = toolchain / "compile_live_shards.py";
     const auto include = toolchain / "include";
     ec.clear();
@@ -104,4 +107,5 @@ std::string live_overlay_bundled_tcc_command(
         " --runner-exe " + shell_quote(runner) +
         " --compiler tcc --tcc " + shell_quote(tcc) +
         " --include-roots --min-hits 8";
+#endif
 }

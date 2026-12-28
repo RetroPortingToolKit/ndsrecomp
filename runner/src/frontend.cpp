@@ -38,6 +38,7 @@
 #include "headroom.h"
 #include "path_audit.h"
 #include "gpu2d.h"
+#include "nds_remix.h"
 #include "gpu3d.h"
 #include "melonds_compute/TextureUpscale.h"
 #include "io.h"
@@ -1396,6 +1397,8 @@ struct FrontendPresentation {
     // canvas fits the drawable. Drawing and pointer mapping share it.
     NdsWindowCanvas canvases[2];
     int sample_scale = 1;
+    int texture_widths[2] = {0, 0};
+    int texture_heights[2] = {0, 0};
     uint8_t antialiasing = 0;
 };
 
@@ -2015,6 +2018,8 @@ bool create_presentation(const NdsFrontendOptions& options,
             presentation.renderers[screen], SDL_PIXELFORMAT_ARGB8888,
             SDL_TEXTUREACCESS_STREAMING,
             presentation.screen_widths[screen], kScreenHeight);
+        presentation.texture_widths[screen] = presentation.screen_widths[screen];
+        presentation.texture_heights[screen] = kScreenHeight;
         if (!presentation.textures[screen]) {
             std::fprintf(stderr, "[sdl] texture failed: %s\n",
                          SDL_GetError());
@@ -2200,7 +2205,8 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
                                   ,const NdsComputePresentationFrame* owned = nullptr
 #endif
-                                  ) {
+                                  ,int top_height = kScreenHeight,
+                                  int bottom_height = kScreenHeight) {
     PresentationTicks ticks{};
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
@@ -2402,14 +2408,39 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #endif
         return ticks;
     }
-    if(presentation.pip && presentation.pip_main==NdsPipMainScreen::Bottom)
-        bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,kScreenHeight);
-    else top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, kScreenHeight);
+    if (top_height == kScreenHeight && bottom_height == kScreenHeight) {
+        if(presentation.pip && presentation.pip_main==NdsPipMainScreen::Bottom)
+            bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,kScreenHeight);
+        else top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, kScreenHeight);
+    }
+    auto ensure_texture = [&](int screen, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        if (presentation.textures[screen] &&
+            presentation.texture_widths[screen] == w &&
+            presentation.texture_heights[screen] == h) {
+            return;
+        }
+        if (presentation.textures[screen]) SDL_DestroyTexture(presentation.textures[screen]);
+        presentation.textures[screen] = SDL_CreateTexture(
+            presentation.renderers[screen], SDL_PIXELFORMAT_ARGB8888,
+            SDL_TEXTUREACCESS_STREAMING, w, h);
+        presentation.texture_widths[screen] = w;
+        presentation.texture_heights[screen] = h;
+        if (presentation.textures[screen]) {
+            set_texture_scale_nearest(presentation.textures[screen]);
+        }
+    };
+    ensure_texture(0, top_width, top_height);
+    ensure_texture(1, bottom_width, bottom_height);
     uint64_t start = SDL_GetPerformanceCounter();
-    SDL_UpdateTexture(presentation.textures[0], nullptr, top_pixels,
-                      top_width * sizeof(uint32_t));
-    SDL_UpdateTexture(presentation.textures[1], nullptr, bottom_pixels,
-                      bottom_width * sizeof(uint32_t));
+    if (presentation.textures[0]) {
+        SDL_UpdateTexture(presentation.textures[0], nullptr, top_pixels,
+                          top_width * sizeof(uint32_t));
+    }
+    if (presentation.textures[1]) {
+        SDL_UpdateTexture(presentation.textures[1], nullptr, bottom_pixels,
+                          bottom_width * sizeof(uint32_t));
+    }
     ticks.upload += SDL_GetPerformanceCounter() - start;
     if (!presentation.separate) {
         SDL_Renderer* renderer = presentation.renderers[0];
@@ -2516,6 +2547,8 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         SDL_Quit();
         return 1;
     }
+    nds_remix_init(options.title_id.empty() ? "ndsrecomp" : options.title_id.c_str(),
+                   options.title_id.empty() ? "ndsrecomp" : options.title_id.c_str(), false);
     const int bottom_logical_width = presentation.separate
         ? presentation.screen_widths[1]
         : presentation.canvas_width;
@@ -4772,9 +4805,31 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             // extra present.
             SDL_PumpEvents();
         }
+        const uint32_t* present_top_pixels = top_pixels;
+        int present_top_width = top_width;
+        int present_top_height = kScreenHeight;
+        const uint32_t* present_bottom_pixels = bottom_pixels;
+        int present_bottom_width = bottom_width;
+        int present_bottom_height = kScreenHeight;
+        if (nds_remix_is_active()) {
+            nds_remix_on_screen(0, top_pixels, top_width, kScreenHeight);
+            nds_remix_on_screen(1, bottom_pixels, bottom_width, kScreenHeight);
+            const uint32_t* hd_px = nullptr;
+            int hd_w = 0, hd_h = 0;
+            if (nds_remix_get_hd_screen(0, &hd_px, &hd_w, &hd_h)) {
+                present_top_pixels = hd_px;
+                present_top_width = hd_w;
+                present_top_height = hd_h;
+            }
+            if (nds_remix_get_hd_screen(1, &hd_px, &hd_w, &hd_h)) {
+                present_bottom_pixels = hd_px;
+                present_bottom_width = hd_w;
+                present_bottom_height = hd_h;
+            }
+        }
         const PresentationTicks presentation_ticks = present_screens(
-            presentation, top_pixels, top_width,
-            bottom_pixels, bottom_width,
+            presentation, present_top_pixels, present_top_width,
+            present_bottom_pixels, present_bottom_width,
             runtime_ui,
             mph_prime_virtual_stylus || generic_virtual_stylus,
             mph_virtual_x, mph_virtual_y,
@@ -4782,6 +4837,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
             ,cpu_handoff ? &presented->gl : nullptr
 #endif
+            ,present_top_height, present_bottom_height
             );
         const uint64_t presentation_end=SDL_GetPerformanceCounter();
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -4834,8 +4890,9 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             break;
         }
         if (g_capture.opt.enabled)
-            g_capture.frame(g_capture_frame, top_pixels, top_width,
-                            bottom_pixels, bottom_width);
+            g_capture.frame(g_capture_frame, present_top_pixels, present_top_width,
+                            present_bottom_pixels, present_bottom_width,
+                            present_top_height, present_bottom_height);
         phase_upload_ticks += presentation_ticks.upload;
         phase_draw_ticks += presentation_ticks.draw;
         phase_swap_ticks += presentation_ticks.swap;
@@ -5047,6 +5104,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         recomp_runtime_ui_destroy(runtime_ui);
         runtime_ui = nullptr;
     }
+    nds_remix_shutdown();
     destroy_presentation(presentation);
     SDL_Quit();
     std::fprintf(stderr, "[sdl] closed after %llu presented frames\n",

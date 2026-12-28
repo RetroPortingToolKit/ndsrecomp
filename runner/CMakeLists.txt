@@ -814,6 +814,7 @@ add_executable(nds_runner
     src/spu.cpp
     src/vram.cpp
     src/gpu2d.cpp
+    src/nds_remix.cpp
     src/gpu3d.cpp
     src/title_patches.cpp
     src/tier3.cpp

@@ -181,6 +181,19 @@ int g_adaptive_hud_center_width = 64;
 // column is sampled (-1 = the live scroll). See NdsGpu2dHudGap.
 NdsGpu2dHudGap g_adaptive_hud_gap{};
 int g_front = 0;
+std::atomic<bool> g_remix_tap_enabled{false};
+std::unique_ptr<NdsGpu2dRemixTap> g_remix_taps[2][2];
+
+void ensure_remix_taps_allocated() {
+    for (int b = 0; b < 2; ++b) {
+        for (int s = 0; s < 2; ++s) {
+            if (!g_remix_taps[b][s]) {
+                g_remix_taps[b][s] = std::make_unique<NdsGpu2dRemixTap>();
+                std::memset(g_remix_taps[b][s].get(), 0, sizeof(NdsGpu2dRemixTap));
+            }
+        }
+    }
+}
 bool g_survivors_enabled = false;
 std::array<nds_survivors::Frame,2> g_survivors;
 std::array<bool,2> g_survivor_collecting{};
@@ -1218,10 +1231,184 @@ uint8_t bg_active_mask(const Unit& u, bool bg0_3d) {
 // This is the general-path twin of the dst-direct fast paths in
 // render_engine_line, which carry the same layer/priority/blend rules but
 // skip the 3D layer and the 6-bit intermediate.
+void capture_remix_oam_sprites(NdsGpu2dRemixTap& tap, const Unit& u, int engine,
+                               const uint8_t* oam, const uint8_t* palette,
+                               const NdsVramRendererView& vram) {
+    tap.sprite_count = 0;
+    if (!(u.dispcnt & 0x1000u) || !oam || !palette) return;
+    static constexpr uint8_t widths[16]  = {8,16,8,8,16,32,8,8,32,32,16,8,64,64,32,8};
+    static constexpr uint8_t heights[16] = {8,8,16,8,16,8,32,8,32,16,32,8,64,32,64,8};
+    const uint32_t pal_base = 0x200u;
+    const bool obj_1d = (u.dispcnt & 0x10u) != 0u;
+    const uint32_t tile_shift = (u.dispcnt >> 20) & 3u;
+    const bool use_extpal = (u.dispcnt & 0x80000000u) != 0u;
+    const uint32_t* const lut = rgb32_lut();
+
+    for (int n = 0; n < 128 && tap.sprite_count < 128u; ++n) {
+        const uint16_t a0 = view16(oam, static_cast<uint32_t>(n) * 8u);
+        const uint16_t a1 = view16(oam, static_cast<uint32_t>(n) * 8u + 2u);
+        const uint16_t a2 = view16(oam, static_cast<uint32_t>(n) * 8u + 4u);
+        const bool affine = (a0 & 0x0100u) != 0u;
+        const bool disable_or_double = (a0 & 0x0200u) != 0u;
+        if (!affine && disable_or_double) continue;
+        const int mode = (a0 >> 10) & 3;
+        if (mode == 2 || mode == 3) continue;
+        const int shape = (a0 >> 14) & 3;
+        const int size = (a1 >> 14) & 3;
+        if (shape >= 3) continue;
+        const int sp = shape | (size << 2);
+        const uint8_t w = widths[sp];
+        const uint8_t h = heights[sp];
+        int sy = static_cast<int>(a0 & 0xFFu);
+        if (sy >= 192) sy -= 256;
+        int sx = static_cast<int16_t>(a1 << 7) >> 7;
+        const int eff_w = (affine && disable_or_double) ? w * 2 : w;
+        const int eff_h = (affine && disable_or_double) ? h * 2 : h;
+        if (sx + eff_w <= 0 || sx >= 256 || sy + eff_h <= 0 || sy >= 192) continue;
+
+        const bool color256 = (a0 & 0x2000u) != 0u;
+        const uint16_t tile = static_cast<uint16_t>(a2 & 0x3FFu);
+        const uint8_t pal_bank = static_cast<uint8_t>((a2 >> 12) & 0xFu);
+        const uint8_t prio = static_cast<uint8_t>((a2 >> 10) & 3u);
+        const bool hflip = !affine && ((a1 & 0x1000u) != 0u);
+        const bool vflip = !affine && ((a1 & 0x2000u) != 0u);
+        const uint32_t extpal_base = static_cast<uint32_t>(pal_bank) << 9;
+        const uint32_t pal16 = pal_base + (static_cast<uint32_t>(pal_bank) << 5);
+
+        NdsGpu2dRemixSprite& out = tap.sprites[tap.sprite_count];
+        uint64_t hash = 14695981039346656037ULL;
+        hash ^= static_cast<uint64_t>(tile);
+        hash *= 1099511628211ULL;
+        hash ^= static_cast<uint64_t>(pal_bank);
+        hash *= 1099511628211ULL;
+        hash ^= static_cast<uint64_t>(w);
+        hash *= 1099511628211ULL;
+        hash ^= static_cast<uint64_t>(h);
+        hash *= 1099511628211ULL;
+
+        int opaque = 0;
+        for (int py = 0; py < static_cast<int>(h); ++py) {
+            const int dst_y = vflip ? (static_cast<int>(h) - 1 - py) : py;
+            uint32_t tile_index = tile;
+            if (obj_1d) {
+                tile_index <<= tile_shift;
+                tile_index += static_cast<uint32_t>(py >> 3) * static_cast<uint32_t>(w >> 3) *
+                              (color256 ? 2u : 1u);
+            } else {
+                tile_index += static_cast<uint32_t>(py >> 3) * 0x20u;
+            }
+            for (int px = 0; px < static_cast<int>(w); ++px) {
+                const int dst_x = hflip ? (static_cast<int>(w) - 1 - px) : px;
+                uint8_t idx = 0;
+                uint32_t argb = 0;
+                if (color256) {
+                    const uint32_t addr = (tile_index << 5) + ((py & 7) << 3) + ((px >> 3) << 6) + (px & 7);
+                    const uint64_t rowbits = obj_view64(vram, engine, addr & ~7u);
+                    idx = static_cast<uint8_t>(rowbits >> ((px & 7) * 8));
+                    if (idx) {
+                        uint16_t c = use_extpal
+                            ? static_cast<uint16_t>(nds_vram_read_obj_extpal(engine, extpal_base + (idx << 1), 2))
+                            : view16(palette, pal_base + (idx << 1));
+                        argb = lut[c & 0x7FFFu];
+                        ++opaque;
+                    }
+                } else {
+                    const uint32_t addr = (tile_index << 5) + ((py & 7) << 2) + ((px >> 3) << 5);
+                    const uint32_t rowbits = obj_view32(vram, engine, addr);
+                    idx = static_cast<uint8_t>((rowbits >> ((px & 7) * 4)) & 0xFu);
+                    if (idx) {
+                        const uint16_t c = view16(palette, pal16 + (idx << 1));
+                        argb = lut[c & 0x7FFFu];
+                        ++opaque;
+                    }
+                }
+                out.pixels[static_cast<size_t>(dst_y) * w + static_cast<size_t>(dst_x)] = argb;
+                hash ^= static_cast<uint64_t>(idx + 1u);
+                hash *= 1099511628211ULL;
+            }
+        }
+        if (opaque == 0) continue;
+        out.tile_id = tile;
+        out.palette_id = color256 ? 0u : pal_bank;
+        out.priority = prio;
+        out.x = static_cast<int16_t>(sx + (eff_w - w) / 2);
+        out.y = static_cast<int16_t>(sy + (eff_h - h) / 2);
+        out.w = w;
+        out.h = h;
+        out.hflip = hflip;
+        out.vflip = vflip;
+        out.hash64 = hash;
+        ++tap.sprite_count;
+    }
+}
+
+void record_remix_scanline(NdsGpu2dRemixTap* tap, int engine, int y, const Unit& u,
+                           const uint8_t* oam, const uint8_t* palette,
+                           const NdsVramRendererView& vram,
+                           const std::array<Pixel, 256>& obj,
+                           const std::array<BgLine, 4>& bg_lines,
+                           const int* bg_indices, size_t bg_count,
+                           const uint32_t* line3d, bool bg0_3d) {
+    if (!tap || y < 0 || y >= 192) return;
+    const size_t row_off = static_cast<size_t>(y) * 256u;
+    for (int l = 0; l < 5; ++l) {
+        std::memset(tap->layers[l] + row_off, 0, 256u * sizeof(uint32_t));
+    }
+    const uint32_t* const lut = rgb32_lut();
+    for (size_t i = 0; i < bg_count; ++i) {
+        const int bg = bg_indices[i];
+        if (bg < 0 || bg >= 4) continue;
+        uint32_t* dst = tap->layers[bg] + row_off;
+        for (int x = 0; x < 256; ++x) {
+            const uint16_t c = bg_lines[i].color[x];
+            if (c & 0x8000u) dst[x] = lut[c & 0x7FFFu];
+        }
+    }
+    if (bg0_3d && line3d) {
+        uint32_t* dst = tap->layers[0] + row_off;
+        for (int x = 0; x < 256; ++x) {
+            const uint32_t c3 = line3d[x];
+            if ((c3 >> 24) & 0x1Fu) dst[x] = to_rgb32(c3 & 0x003F3F3Fu);
+        }
+    }
+    uint32_t* obj_dst = tap->layers[4] + row_off;
+    for (int x = 0; x < 256; ++x) {
+        if (!obj[x].valid) continue;
+        // Only expose OBJ pixels that win priority against opaque BG pixels at (x, y)
+        // so background-priority OBJ panels never paint over foreground BG text/HUD.
+        uint8_t front_bg_prio = 4;
+        for (size_t i = 0; i < bg_count; ++i) {
+            if ((bg_lines[i].color[x] & 0x8000u) && bg_lines[i].prio < front_bg_prio) {
+                front_bg_prio = bg_lines[i].prio;
+            }
+        }
+        if (bg0_3d && line3d && ((line3d[x] >> 24) & 0x1Fu)) {
+            const uint8_t p3d = static_cast<uint8_t>(u.bgcnt[0] & 3u);
+            if (p3d < front_bg_prio) front_bg_prio = p3d;
+        }
+        if (obj[x].priority <= front_bg_prio) {
+            obj_dst[x] = to_rgb32(obj[x].color);
+        }
+    }
+    if (y == 0 || y == 96) {
+        tap->engine = static_cast<uint8_t>(engine);
+        tap->dispcnt = u.dispcnt;
+        for (int bg = 0; bg < 4; ++bg) {
+            tap->bgcnt[bg] = u.bgcnt[bg];
+            tap->hofs[bg] = static_cast<int16_t>(u.bgx[bg] & 0x01FFu);
+            tap->vofs[bg] = static_cast<int16_t>(u.bgy[bg] & 0x01FFu);
+        }
+    }
+    if (y == 191) {
+        capture_remix_oam_sprites(*tap, u, engine, oam, palette, vram);
+        tap->valid = true;
+    }
+}
+
 void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                    const uint8_t* oam, const NdsVramRendererView& vram,
                    const uint32_t* line3d, bool bg0_3d, uint32_t* out,
-                   LineScratch& sc) {
+                   LineScratch& sc, NdsGpu2dRemixTap* remix_tap = nullptr) {
     std::array<Pixel,256>& obj = sc.obj;
     std::array<uint8_t,256>& obj_window = sc.obj_window;
     const auto obj_start = profiling() ? std::chrono::steady_clock::now()
@@ -1277,6 +1464,10 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         }
         if (obj[x].valid && (window_mask & 0x10u)) push(obj[x]);
         out[x] = compose(u, top, below, (window_mask & 0x20u) != 0u);
+    }
+    if (remix_tap) {
+        record_remix_scanline(remix_tap, engine, y, u, oam, palette, vram,
+                              obj, bg_lines, active_bgs, bg_count, line3d, bg0_3d);
     }
 }
 
@@ -1533,6 +1724,10 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         render_survivor_line(job,sc);return;
     }
 
+    NdsGpu2dRemixTap* const remix_tap =
+        g_remix_tap_enabled.load(std::memory_order_relaxed)
+            ? g_remix_taps[job.buffer][job.screen[engine]].get()
+            : nullptr;
     if (line_general_path(u, engine, bg0_3d, cap)) {
         // General path: mirror melonDS DrawScanline ordering — composite
         // (when the display or capture consumes it), display-mode mux,
@@ -1543,7 +1738,7 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
             mode == 1u || (cap && !(u.capture & 0x01000000u));
         if (need_comp)
             compose_line6(engine, y, u, palette, oam, vram, line3d,
-                          bg0_3d, comp6.data(), sc);
+                          bg0_3d, comp6.data(), sc, remix_tap);
         const uint32_t mbmode = u.master_bright >> 14;
         const uint32_t mb = std::min<uint32_t>(16, u.master_bright & 0x1Fu);
         auto bright = [&](uint32_t c6) {
@@ -1626,6 +1821,10 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         for (size_t i = 0; i < bg_count; ++i)
             decode_bg_line(u, engine, order[i], y, palette, vram,
                            bg_lines[i]);
+        if (remix_tap) {
+            record_remix_scanline(remix_tap, engine, y, u, oam, palette, vram,
+                                  obj, bg_lines, order, bg_count, nullptr, false);
+        }
     }
     const uint32_t mbmode=u.master_bright>>14;
     const uint32_t mb=std::min<uint32_t>(16,u.master_bright&0x1Fu);
@@ -2932,6 +3131,18 @@ const uint32_t* nds_gpu2d_framebuffer(int screen){
         if(const auto* image=nds_survivor_host_observe(screen,false,nullptr))return image;
 #endif
     return g_fb[g_front][screen & 1].data();
+}
+void nds_gpu2d_set_remix_tap_enabled(bool enabled) {
+    if (enabled) ensure_remix_taps_allocated();
+    g_remix_tap_enabled.store(enabled, std::memory_order_release);
+}
+bool nds_gpu2d_remix_tap_enabled() {
+    return g_remix_tap_enabled.load(std::memory_order_acquire);
+}
+const NdsGpu2dRemixTap* nds_gpu2d_remix_tap(int screen) {
+    if (!g_remix_tap_enabled.load(std::memory_order_acquire)) return nullptr;
+    drain_pool(NDS_GPU2D_FENCE_PRESENT);
+    return g_remix_taps[g_front][screen & 1].get();
 }
 void nds_gpu2d_set_adaptive_skybox_fill(bool enabled) {
     g_adaptive_skybox_fill = enabled;
