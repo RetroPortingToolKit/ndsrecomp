@@ -58,6 +58,7 @@ Backdrop backdrop();
 int repeat_columns(uint32_t texture,uint32_t palette);
 bool hide_object(int engine,uint16_t attr0,uint16_t attr1,uint16_t attr2);
 bool replace_object(uint16_t attr0,uint16_t attr1,uint16_t attr2);
+int background_y(int engine,int bg);
 void scenery(Surface&,int bg,int x,int y);
 uint32_t tile8(uint16_t tile,unsigned base,int bg,int x,int y);
 

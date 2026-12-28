@@ -2538,12 +2538,17 @@ void read_objects(Layers& layers) {
     }
 }
 
+int background_y(int engine,int bg) {
+    const auto& u=g_unit[engine];
+    return u.bgy[bg]&((u.bgcnt[bg]&0x8000) ? 511 : 255);
+}
+
 void scenery(Surface& dst,int bg,int left,int top) {
     const auto* palette=nds_vram_renderer_palette(0);
     const auto* vram=nds_vram_renderer_view(0);
     // Keep a finite parallax plane inside its authored vertical extent.
     const int extent=(g_unit[0].bgcnt[bg]&0x8000) ? 512 : 256;
-    const int scroll=g_unit[0].bgy[bg]&(extent-1);
+    const int scroll=background_y(0,bg);
     top=std::clamp(scroll+top,0,std::max(0,extent-dst.h))-scroll;
     for (int y=0;y<dst.h;++y) {
         auto line=prepare_text_line(g_unit[0],0,bg,y+top,palette,vram);
