@@ -28,7 +28,9 @@ const uint32_t* nds_survivor_host_read(const nds_survivors::Frame*,int screen,bo
 std::string nds_survivor_host_json();
 bool nds_survivor_host_present_top(SDL_Window*,const nds_survivors::Frame*,const uint32_t* black,const uint32_t* white,unsigned antialiasing,NdsComputePresentTicks*);
 #ifdef NDS_SINGLE_SCREEN
-bool nds_survivor_host_present_single(SDL_Window*,const nds_survivors::Frame*,int width,unsigned aa);
+#include <functional>
+using NdsSingleOverlay=std::function<void(uint32_t*,int,int)>;
+bool nds_survivor_host_present_single(SDL_Window*,const nds_survivors::Frame*,int width,unsigned aa,const NdsSingleOverlay& overlay);
 #endif
 bool nds_survivor_host_present_layout(SDL_Window*,const nds_survivors::Frame*,const NdsScreenPlacement&,
     const uint32_t* const black[2],const uint32_t* const white[2],unsigned antialiasing,NdsComputePresentTicks*);

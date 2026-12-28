@@ -2206,12 +2206,18 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
 #ifdef NDS_SINGLE_SCREEN
-    if (single_view::enabled && presentation.gl_top &&
-        !(runtime_ui && recomp_runtime_ui_is_open(runtime_ui))) {
+    if (single_view::enabled && presentation.gl_top) {
+        NdsSingleOverlay overlay;
+        if (runtime_ui && recomp_runtime_ui_is_open(runtime_ui)) {
+            overlay=[runtime_ui](uint32_t* pixels,int width,int height) {
+                const auto* shown=runtime_menu_overlay(runtime_ui,pixels,width,height);
+                if (shown!=pixels) std::copy_n(shown,size_t(width)*height,pixels);
+            };
+        }
         single_view::mode=single_view::scene(single_view::ram());
         if (single_view::mode!=single_view::Mode::Dual &&
             nds_survivor_host_present_single(presentation.windows[0],survivors,
-                presentation.screen_widths[0],presentation.antialiasing)) {
+                presentation.screen_widths[0],presentation.antialiasing,overlay)) {
             ticks.ok=true;
             return ticks;
         }

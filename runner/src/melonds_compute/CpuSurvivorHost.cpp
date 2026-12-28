@@ -264,7 +264,7 @@ void blitSurface(const Surface& image,const NdsPresentationLayout& fit,int h) {
 }
 }
 
-bool nds_survivor_host_present_single(SDL_Window* window,const Frame* f,int width,unsigned aa) {
+bool nds_survivor_host_present_single(SDL_Window* window,const Frame* f,int width,unsigned aa,const NdsSingleOverlay& overlay) {
     using namespace single_view;
     if (!active || !window || !nds_compute_host_make_current()) return false;
     State state;
@@ -299,12 +299,18 @@ bool nds_survivor_host_present_single(SDL_Window* window,const Frame* f,int widt
     glViewport(0,0,w,h);
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT);
-    if (mode==Mode::World) blitSurface(surface,area,h);
-    else if (f) {
+    if (mode==Mode::World) {
+        if (overlay) overlay(surface.pixels.data(),surface.w,surface.h);
+        blitSurface(surface,area,h);
+    } else if (f) {
         const auto r=nds_canvas_rect_to_device(area,canvas,placement.screens[screen]);
         static std::vector<uint32_t> white;
         white=surface.pixels;
         for (auto& p:white) if (!p) p=0xffffffff;
+        if (overlay) {
+            overlay(white.data(),surface.w,surface.h);
+            overlay(surface.pixels.data(),surface.w,surface.h);
+        }
         // Zero alpha encodes a fully transparent overlay. The presenter
         // samples RGB over black and white to recover coverage.
         if (!draw(*f,screen,false,false,src,0,r.w,r.h,false,surface.pixels.data(),
@@ -321,6 +327,7 @@ bool nds_survivor_host_present_single(SDL_Window* window,const Frame* f,int widt
             if (sx>=0 && sx<stride) paused.put(x,y,base[y*stride+sx]);
             paused.put(x,y,surface.pixels[y*width+x+(width-paused.w)/2]);
         }
+        if (overlay) overlay(paused.pixels.data(),paused.w,paused.h);
         blitSurface(paused,area,h);
     }
     nds_compute_host_note_presented_width(placement.width);
