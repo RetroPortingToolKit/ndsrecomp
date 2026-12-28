@@ -2524,7 +2524,7 @@ void read_objects(Layers& layers) {
                 const auto a=view16(oam,i),b=view16(oam,i+2),c=view16(oam,i+4);
                 if (hud_sprite(engine,a,b,c)!=hud || (mode==Mode::World && replace_object(a,b,c)))
                     filtered[i+1]=2;
-                if (!hud) layers.object_positions[engine][i/8]=(uint32_t(a&255)<<16)|(b&511);
+                if (!hud) layers.object_positions[engine][i/8]=(uint32_t(a&511)<<16)|(b&511);
                 if (!hud) layers.object_tiles[engine][i/8]=
                     (filtered[i+1]&3)==2 ? 0xffff : c&1023;
             }

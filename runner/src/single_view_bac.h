@@ -62,6 +62,15 @@ public:
         const auto start=m.get(table+8*id),end=m.get(table+8*id+4);
         return end<=size && start<end && m.get(base+start)==0x0a434142 ? base+start : 0;
     }
+    static bool partSize(unsigned a,unsigned b,int& w,int& h) {
+        if ((a>>14)==3 || (a&0x2000)) return false;
+        constexpr int widths[]={8,16,8,16,32,8,32,32,16,64,64,32};
+        constexpr int heights[]={8,8,16,16,8,32,32,16,32,64,32,64};
+        const int shape=(b>>14)*3+(a>>14);
+        w=widths[shape];
+        h=heights[shape];
+        return true;
+    }
     void draw(Surface& dst,int x,int y,unsigned id,unsigned anim,unsigned flip,
               uint32_t current=0) const {
         const auto bac=file(id);
@@ -95,14 +104,12 @@ public:
         const auto palette=colors+m.get(paletteCmd+4)+4;
         if (!inside(palette,32)) return;
         const int px=m.get<int16_t>(cell+12),py=m.get<int16_t>(cell+14);
-        constexpr int widths[]={8,16,8,16,32,8,32,32,16,64,64,32};
-        constexpr int heights[]={8,8,16,16,8,32,32,16,32,64,32,64};
         Tiles tiles{m,{}};
         for (int i=pieces-1;i>=0;--i) {
             const auto part=cell+16+i*8;
             const auto a=m.get<uint16_t>(part),b=m.get<uint16_t>(part+2);
-            if ((a>>14)==3 || (a&0x2000)) continue;
-            const int shape=(b>>14)*3+(a>>14),w=widths[shape],h=heights[shape];
+            int w,h;
+            if (!partSize(a,b,w,h)) continue;
             int ox=(b&511)-px,oy=(a&255)-py;
             if (flip&1) ox=-ox-w;
             if (flip&2) oy=-oy-h;

@@ -40,6 +40,7 @@ inline Surface restored;
 inline std::atomic<unsigned> restore_serial{};
 uint32_t color15(uint16_t value);
 struct Layers {
+    // OAM X in bits 0..8, Y in 16..23 and the affine flag in bit 24.
     uint32_t object_positions[2][128]{};
     uint16_t object_tiles[2][128]{};
     Surface objects[2],hud[2],geometry;
