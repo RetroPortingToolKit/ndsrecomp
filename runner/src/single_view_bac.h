@@ -8,6 +8,7 @@
 namespace single_view {
 class BacBank {
     Ram m;
+    unsigned tileUnit;
     uint32_t table{},base{},size{},count{};
     struct Tiles {
         Ram m;
@@ -23,16 +24,16 @@ class BacBank {
             if (i<data.size()) data[i]=v;
             else valid=false;
         }
-        bool load(uint32_t p,uint32_t end,unsigned bytes) {
+        bool load(uint32_t p,uint32_t end,unsigned bytes,unsigned offset) {
             if (p>end || end-p<4 || bytes>data.size()) return false;
             const auto h=m.get(p);
-            if ((h>>8)!=bytes) return false;
+            const auto length=h>>8;
             if (!(h&255)) {
-                if (bytes>end-p-4) return false;
-                std::memcpy(data.data(),m.bytes+p-0x02000000+4,bytes);
+                if (length>end-p-4 || offset>length || bytes>length-offset) return false;
+                std::memcpy(data.data(),m.bytes+(p-0x02000000u+4+offset),bytes);
                 return true;
             }
-            if ((h&255)!=0x10) return false;
+            if ((h&255)!=0x10 || offset || length!=bytes) return false;
             nds_lz::State state{};
             state.input=p+4;
             state.available=end-state.input;
@@ -43,7 +44,7 @@ class BacBank {
         }
     };
 public:
-    BacBank(Ram mem,uint32_t archive):m(mem) {
+    BacBank(Ram mem,uint32_t archive,unsigned objUnit):m(mem),tileUnit(objUnit) {
         if (m.get(archive)!=0x4352414e || m.get(archive+16)!=0x46415442) return;
         const auto total=m.get(archive+8);
         if (!m.contains(archive,total) || total<32) return;
@@ -109,7 +110,9 @@ public:
             if (ox>=dst.w || oy>=dst.h || ox<=-w || oy<=-h) continue;
             const int block=std::min(i,(len-4)/8-1);
             const auto offset=m.get(cmd+12+block*8);
-            if (offset>=end-images || !tiles.load(images+offset,end,w*h/2)) continue;
+            // Indexed cells share one sheet. The tile number uses the engine's OBJ stride.
+            const unsigned tile=m.get<uint16_t>(cell+2)&1 ? m.get<uint16_t>(part+4)&1023 : 0;
+            if (offset>=end-images || !tiles.load(images+offset,end,w*h/2,tile*tileUnit)) continue;
             const auto flips=flip^(b>>12);
             for (int v=0;v<h;++v) for (int u=0;u<w;++u) {
                 const int off=((v/8)*(w/8)+u/8)*32+(v%8)*4+(u%8)/2;
