@@ -869,6 +869,13 @@ target_compile_definitions(nds_runner PRIVATE
     NDS_DIAGNOSTIC_RINGS=$<BOOL:${NDS_DIAGNOSTIC_RINGS}>
     NDS_REVIEW_INTERFACE=$<BOOL:${NDS_REVIEW_INTERFACE}>
     NDS_STANDARD_REVIEW=$<BOOL:${NDS_STANDARD_REVIEW}>)
+set(NDS_SINGLE_SCREEN_SOURCE "" CACHE FILEPATH "Optional title viewport hooks")
+if(NDS_SINGLE_SCREEN_SOURCE)
+    target_sources(nds_runner PRIVATE src/single_view.cpp "${NDS_SINGLE_SCREEN_SOURCE}")
+    set_property(SOURCE src/main.cpp src/frontend.cpp src/gpu2d.cpp src/native_3d.cpp
+        src/melonds_compute/CpuSurvivorHost.cpp APPEND PROPERTY COMPILE_DEFINITIONS NDS_SINGLE_SCREEN=1)
+    set_property(SOURCE "${NDS_SINGLE_SCREEN_SOURCE}" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
 if(NDS_STANDARD_REVIEW)
     target_sources(nds_runner PRIVATE src/standard_review.cpp)
     target_link_libraries(nds_runner PRIVATE recomp-diagnostics-core::review)

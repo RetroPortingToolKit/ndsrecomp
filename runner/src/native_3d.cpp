@@ -1,6 +1,9 @@
 #include "display_limits.h"
 // SPDX-License-Identifier: MIT
 #include "native_3d.h"
+#ifdef NDS_SINGLE_SCREEN
+#include "single_view.h"
+#endif
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -416,6 +419,11 @@ void Service::SubmitVertex() {
     Vertex v{};
     v.clip = Transform(std::array<int32_t, 4>{s.vertex[0], s.vertex[1], s.vertex[2], kOne}, ClipMatrix());
     Widen(v.clip);
+#ifdef NDS_SINGLE_SCREEN
+    // Keep a half-display of overscan on both vertical edges before clipping.
+    // This affects submitted geometry only, never guest visibility tests.
+    if (single_view::mode==single_view::Mode::World) v.clip[1]/=2;
+#endif
     v.color = s.color; v.identity = s.next_identity++;
     v.viewport = s.viewport;
     v.perspective = s.projection[3] || s.projection[7] || s.projection[11];

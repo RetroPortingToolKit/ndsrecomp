@@ -6,6 +6,9 @@
 // halt. Reports where each core got — the execution-driven signal for the
 // next pieces (SPI/firmware boot for ARM7, IPC handshake between them).
 
+#ifdef NDS_SINGLE_SCREEN
+#include "single_view.h"
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -659,6 +662,13 @@ int main(int argc, char** argv) {
             cli_fullscreen = argv[++i];
         } else if (a == "--adaptive-widescreen" && i + 1 < argc) {
             cli_adaptive_screens = argv[++i];
+#ifdef NDS_SINGLE_SCREEN
+        } else if (a == "--single-screen" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            if (mode != "fit" && mode != "fixed") return 2;
+            single_view::requested = true;
+            single_view::fit = mode == "fit";
+#endif
         } else if (a == "--widescreen-width" && i + 1 < argc) {
             cli_widescreen_width = argv[++i];
         } else if (a == "--supersampling" && i + 1 < argc) {

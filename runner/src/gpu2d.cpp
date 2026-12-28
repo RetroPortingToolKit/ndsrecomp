@@ -1,3 +1,6 @@
+#ifdef NDS_SINGLE_SCREEN
+#include "single_view.h"
+#endif
 #include "display_limits.h"
 #include "gpu2d.h"
 #include "host_profile.h"
@@ -925,6 +928,10 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
     const uint32_t pal_base=0x200u;
     for (int n=127;n>=0;--n) {
             const uint16_t a0=view16(oam,oam_base+n*8), a1=view16(oam,oam_base+n*8+2), a2=view16(oam,oam_base+n*8+4);
+#ifdef NDS_SINGLE_SCREEN
+            if (out_width>256 && single_view::mode==single_view::Mode::Top &&
+                single_view::hud_sprite(engine,a0,a1,a2)) continue;
+#endif
             const int priority=(a2>>10)&3;
             const int shape=(a0>>14)&3,size=(a1>>14)&3, sp=shape|(size<<2);
             int w=widths[sp],h=heights[sp];
@@ -2473,6 +2480,73 @@ void nds_gpu2d_stop(){
         for (auto& frame : buffers)
             frame.fill(0u);
 }
+#ifdef NDS_SINGLE_SCREEN
+namespace single_view {
+void sprite(Surface& dst,int engine,uint16_t a0,uint16_t a1,uint16_t a2) {
+    uint8_t objects[1024]{};
+    for (int i=1;i<128;++i) objects[i*8+1]=2;
+    const uint16_t attrs[]={a0,a1,a2};
+    std::memcpy(objects,attrs,sizeof(attrs));
+    Pixel row[256];
+    for (int y=0;y<dst.h;++y) {
+        render_obj_line(g_unit[engine],engine,y,row,256,objects,nds_vram_renderer_palette(engine),
+                        *nds_vram_renderer_view(engine));
+        for (int x=0;x<std::min(256,dst.w);++x)
+            if (row[x].valid) dst.put(x,y,to_rgb32(row[x].color));
+    }
+}
+
+void read_objects(Layers& layers) {
+    for (int engine=0;engine<2;++engine) {
+        const auto* oam=nds_vram_renderer_oam(engine);
+        const auto* palette=nds_vram_renderer_palette(engine);
+        const auto* vram=nds_vram_renderer_view(engine);
+        for (bool hud:{false,true}) {
+            auto& surface=hud ? layers.hud[engine] : layers.objects[engine];
+            surface.reset(256,192);
+            // Retain the affine matrices in the spare halfword of each record.
+            uint8_t filtered[1024];
+            std::memcpy(filtered,oam,sizeof(filtered));
+            for (int i=0;i<1024;i+=8) {
+                const auto a=view16(oam,i),b=view16(oam,i+2),c=view16(oam,i+4);
+                if (hud_sprite(engine,a,b,c)!=hud || (mode==Mode::World && replace_object(a,b,c)))
+                    filtered[i+1]=2;
+            }
+            Pixel row[256];
+            for (int y=0;y<192;++y) {
+                render_obj_line(g_unit[engine],engine,y,row,256,filtered,palette,*vram);
+                for (int x=0;x<256;++x)
+                    if (row[x].valid) surface.pixels[y*256+x]=to_rgb32(row[x].color);
+            }
+        }
+    }
+}
+
+void scenery(Surface& dst,int bg,int left,int top) {
+    const auto* palette=nds_vram_renderer_palette(0);
+    const auto* vram=nds_vram_renderer_view(0);
+    // Keep a finite parallax plane inside its authored vertical extent.
+    const int extent=(g_unit[0].bgcnt[bg]&0x8000) ? 512 : 256;
+    const int scroll=g_unit[0].bgy[bg]&(extent-1);
+    top=std::clamp(scroll+top,0,std::max(0,extent-dst.h))-scroll;
+    for (int y=0;y<dst.h;++y) {
+        auto line=prepare_text_line(g_unit[0],0,bg,y+top,palette,vram);
+        for (int x=0;x<dst.w;++x) {
+            const Pixel p=text_pixel(line,x+left);
+            dst.pixels[y*dst.w+x]=rgb32_lut()[(p.valid ? p.color : view16(palette,0))&32767];
+        }
+    }
+}
+
+uint32_t tile8(uint16_t tile,unsigned base,int bg,int x,int y) {
+    if (tile&1024) x^=7;
+    if (tile&2048) y^=7;
+    const auto index=bg_view8(*nds_vram_renderer_view(0),0,base+64*(tile&1023)+8*(y&7)+(x&7));
+    if (!index) return 0;
+    return rgb32_lut()[nds_vram_read_bg_extpal(0,(bg<<13)+((tile>>12)<<9)+index*2,2)&32767];
+}
+}
+#endif
 uint32_t nds_gpu2d_read(uint32_t addr,uint32_t width){const int e=(addr&0x1000u)?1:0;return reg_read(g_unit[e],addr&0xFFFu,width);}
 namespace {
 std::array<NdsGpu2dRegChange, NDS_GPU2D_REG_CHANGE_RING> g_reg_changes{};
@@ -2587,7 +2661,16 @@ bool gpu2d_savestate_validate(const NdsGpu2dSaveState& in,
         if (error) *error = message;
         return false;
     };
-    if (in.framebuffers.size() != 4u * 256u * 192u)
+    const auto count=in.framebuffers.size();
+#ifdef NDS_SINGLE_SCREEN
+    constexpr size_t lcd=4*256*192;
+    const auto h=count>lcd ? in.framebuffers[lcd] : 0;
+    const bool extended=(h==192 || h==384) && (count-lcd-1)%h==0 &&
+        (count-lcd-1)/h>=256 && (count-lcd-1)/h<=kNdsMaxAdaptiveWidth;
+#else
+    constexpr bool extended=false;
+#endif
+    if (!extended && count != 4u * 256u * 192u)
         return fail("savestate GPU2D framebuffer size mismatch");
     if (in.front > 1u || in.frame_capture_active > 1u ||
         in.present_capture_active > 1u)
@@ -2609,6 +2692,16 @@ bool gpu2d_savestate_import(const NdsGpu2dSaveState& in,
     invalidate_survivors();
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     nds_survivor_host_invalidate();
+#endif
+#ifdef NDS_SINGLE_SCREEN
+    auto& image=single_view::restored;
+    constexpr size_t lcd=4*256*192;
+    image={};
+    if (in.framebuffers.size()>lcd) {
+        const auto h=in.framebuffers[lcd];
+        image.reset(int((in.framebuffers.size()-lcd-1)/h),int(h));
+        std::copy(in.framebuffers.begin()+lcd+1,in.framebuffers.end(),image.pixels.begin());
+    }
 #endif
     g_unit[0] = import_unit(in.unit[0]);
     g_unit[1] = import_unit(in.unit[1]);

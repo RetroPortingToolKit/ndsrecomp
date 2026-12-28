@@ -1,3 +1,6 @@
+#ifdef NDS_SINGLE_SCREEN
+#include "single_view.h"
+#endif
 #include "frontend.h"
 #include "shared_input_event.h"
 #include <recomp_audio_native_queue.hpp>
@@ -1814,6 +1817,11 @@ bool create_presentation(const NdsFrontendOptions& options,
     presentation.separate =
         options.screen_layout == NdsScreenLayout::Separate;
     presentation.pip = options.screen_layout == NdsScreenLayout::PictureInPicture;
+#ifdef NDS_SINGLE_SCREEN
+    single_view::enabled = presentation.pip && single_view::requested &&
+        single_view::supports(options.savestate_rom_sha1);
+    single_view::mode = single_view::Mode::Dual;
+#endif
     presentation.pip_corner = options.pip_corner;
     presentation.pip_main = nds_pip_swap_allowed(options) ? options.pip_main_screen : NdsPipMainScreen::Top;
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -1860,12 +1868,15 @@ bool create_presentation(const NdsFrontendOptions& options,
         (g_capture.opt.enabled ? static_cast<uint64_t>(SDL_WINDOW_HIDDEN) : 0u) |
         (presentation.gl_top
              ? static_cast<uint64_t>(SDL_WINDOW_OPENGL) : 0u);
+    int initial_width=presentation.separate ? presentation.screen_widths[0] : presentation.canvas_width;
+#ifdef NDS_SINGLE_SCREEN
+    if (single_view::enabled && single_view::fit) initial_width=342;
+#endif
     presentation.windows[0] = create_window(
         presentation.separate ? "ndsrecomp - Top Screen"
                                : "ndsrecomp firmware preview",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        (presentation.separate ? presentation.screen_widths[0]
-                               : presentation.canvas_width) * kWindowScale,
+        initial_width * kWindowScale,
         first_height,
         top_window_flags);
     if (!presentation.windows[0]) {
@@ -1889,7 +1900,8 @@ bool create_presentation(const NdsFrontendOptions& options,
         SDL_GetDisplayUsableBounds(display, &usable);
 #endif
         initial_size = nds_initial_window_size(
-            presentation.screen_widths[0], presentation.screen_widths[1],
+            presentation.pip ? initial_width : presentation.screen_widths[0],
+            presentation.pip ? initial_width : presentation.screen_widths[1],
             presentation.separate || presentation.pip, options.window_scale, coordinate_scale,
             usable.w, usable.h, presentation.gap);
         SDL_SetWindowSize(presentation.windows[0],
@@ -2181,6 +2193,18 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
+#ifdef NDS_SINGLE_SCREEN
+    if (single_view::enabled && presentation.gl_top &&
+        !(runtime_ui && recomp_runtime_ui_is_open(runtime_ui))) {
+        single_view::mode=single_view::scene(single_view::ram());
+        if (single_view::mode!=single_view::Mode::Dual &&
+            nds_survivor_host_present_single(presentation.windows[0],survivors,
+                presentation.screen_widths[0],presentation.antialiasing)) {
+            ticks.ok=true;
+            return ticks;
+        }
+    }
+#endif
     if(presentation.pip && presentation.gl_top && !survivors) {
         // Before the first GPU publication, and immediately after a paused
         // state load, the canonical saved CPU images are the current frame.
@@ -3698,6 +3722,19 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             }
         }
         SDL_Event event{};
+#ifdef NDS_SINGLE_SCREEN
+        if (single_view::enabled && presentation.gl_top) {
+            int w{},h{};
+            SDL_GetWindowSize(presentation.windows[0],&w,&h);
+            single_view::mode=single_view::scene(single_view::ram());
+            touch_placement=single_view::layout(nds_screen_placement(options.screen_layout,
+                presentation.screen_widths[0],presentation.screen_widths[1],
+                presentation.pip_corner,presentation.pip_main),w,h);
+            presentation.canvases[0].width=touch_placement.width;
+            bottom_touch_rect=nds_bottom_touch_rect(touch_placement,presentation.screen_widths[1]);
+            stacked_bottom_touch={bottom_touch_rect.x,bottom_touch_rect.y,bottom_touch_rect.w,bottom_touch_rect.h};
+        }
+#endif
         while (SDL_PollEvent(&event)) {
 #if defined(NDS_HAVE_COMPUTE_RENDERER) && defined(NDS_HAVE_SDL3)
             // SDL's D3D9 watcher marks resize pending; the next renderer call
@@ -4485,6 +4522,19 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         if(nds_survivor_host_enabled()) {
             nds_gpu2d_set_survivor_widths(
                 presentation.screen_widths[0],presentation.screen_widths[1]);
+        }
+#endif
+#ifdef NDS_SINGLE_SCREEN
+        if (single_view::enabled && presentation.gl_top) {
+            static bool synthetic=false;
+            const bool pointer=mouse_down || touch_release_pending || presented_virtual_stylus;
+            const auto keys=uint16_t(keyboard_pressed|controller_pressed|stick_pressed);
+            const float ax=controller ? SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTX)/32767.f : 0;
+            const float ay=controller ? SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTY)/32767.f : 0;
+            const auto t=single_view::controls(single_view::ram(),{keys,ax,ay,pointer});
+            if (!pointer && (t.down || synthetic))
+                nds_set_touch(std::clamp(t.x,0,255),std::clamp(t.y,0,191),t.down);
+            synthetic=t.down && !pointer;
         }
 #endif
         const uint64_t phase0 = SDL_GetPerformanceCounter();
