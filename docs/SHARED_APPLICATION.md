@@ -57,6 +57,11 @@ off, retaining only a private development connection for prepared scenes and
 pause/resume. The release profile compiles this review connection out too.
 It cannot be packaged as a release. Presentation choices are limited by each
 title's declared `display.adaptive_width` capability.
+Set `launcher.frame_interpolation = "stacked"` to offer optional frame
+blending on displays of at least 100 Hz. The stacked presenter blends the two
+finished images between game frames when audio has enough buffered samples.
+Separate windows and picture-in-picture retain the saved choice and launch
+without blending. This setting does not change the simulation rate.
 Release also disables host, emulation, dispatch and PC sampling, plus card,
 DMA and network trace writes. Environment variables cannot re-enable them.
 Development builds keep those diagnostic surfaces available. The existing

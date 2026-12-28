@@ -971,6 +971,9 @@ int mod_feature_get(void* context, int index,
         copy_text(output->author, "ndsrecomp");
         copy_text(
             output->description,
+            std::strcmp(NDS_TITLE_ADAPTIVE, "both") == 0 ?
+            "Fits both screens to their windows. Supported 3D scenes show more at the sides. "
+            "2D scenes and menus can keep their original width." :
             "Expands the upper gameplay screen and anchors its HUD while "
             "keeping the lower touchscreen native and clickable.");
         copy_text(output->group, "Display enhancements");
@@ -1006,11 +1009,17 @@ int mod_feature_get(void* context, int index,
         copy_text(output->id, "frame-interpolation");
         copy_text(output->package_id, NDS_TITLE_MOD_PREFIX "-frame-interpolation");
         copy_text(output->package_version, "0.1.0");
-        copy_text(output->package_name, "Frame Interpolation");
-        copy_text(output->name, "Frame Interpolation (experimental)");
+        copy_text(output->package_name, NDS_TITLE_STACKED_BLEND ?
+                  "Frame Blending" : "Frame Interpolation");
+        copy_text(output->name, NDS_TITLE_STACKED_BLEND ?
+                  "Frame Blending (stacked)" : "Frame Interpolation (experimental)");
         copy_text(output->author, "ndsrecomp");
         copy_text(
             output->description,
+            NDS_TITLE_STACKED_BLEND ?
+            "Choose Stacked in Display settings on a 100 Hz or faster screen. "
+            "Blends adjacent frames without changing game speed. Fast motion may leave trails. "
+            "Separate windows and picture-in-picture keep the original frame rate." :
             "Presentation-only smoothing for 120 Hz and faster displays. "
             "Blends between finished DS frames on the way to the screen; "
             "game logic, timing, and multiplayer are unaffected. May ghost "
@@ -1020,7 +1029,8 @@ int mod_feature_get(void* context, int index,
             "enable it.");
         copy_text(output->group, "Display enhancements");
         copy_text(output->status,
-                  state->frame_interpolation ? "Enabled" : "Disabled");
+                  !state->frame_interpolation ? "Disabled" :
+                  NDS_TITLE_STACKED_BLEND && state->display_layout != 0 ? "Requires Stacked" : "Enabled");
         output->enabled = state->frame_interpolation ? 1 : 0;
     } else if (index == 3) {
         copy_text(output->id, "diagnostics");
@@ -1137,8 +1147,7 @@ int mod_feature_option_get(void* context, const char* package_id,
         copy_text(output->id, "widescreen-mode");
         copy_text(output->label, "Mode");
         copy_text(output->description,
-                  "Dynamic follows the window. Fixed ratios keep the upper "
-                  "screen at a specific aspect ratio.");
+                  "Fit to screen follows the window. Fixed ratios keep a specific aspect ratio.");
         copy_text(output->group, "Aspect ratio");
         copy_text(output->value, widescreen_choice(*state).value);
         copy_text(output->default_value, "adaptive");
@@ -2074,6 +2083,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
 #endif
 
     const RunnerLaunchProfile profile = runner_launch_profile(mods);
+    const bool blend = mods.frame_interpolation && (!NDS_TITLE_STACKED_BLEND || display_layout == 0);
     std::string review_port;
     if(const char* review=std::getenv("NDS_OWNER_REVIEW");review && !std::strcmp(review,"1")) {
         if(const char* requested=std::getenv("NDS_OWNER_REVIEW_PORT");requested && *requested) {
@@ -2168,7 +2178,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         // the untouched 60 Hz frame train, not whatever a stale game.toml
         // or environment variable happens to say.
         L" --frame-interpolation " +
-        (mods.frame_interpolation ? L"blend" : L"off") +
+        (blend ? L"blend" : L"off") +
         L" --supersampling " + std::to_wstring(supersampling) +
         L" --antialiasing " + std::to_wstring((std::max)(antialiasing,
             mods.hd_rendering ? mods.hd_antialiasing : 0)) +
@@ -2295,7 +2305,7 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
                std::to_string(!kNativeGlPreview && mods.hd_rendering
                                   ? mods.texture_upscale : 1));
     append_arg(args, "--frame-interpolation",
-               mods.frame_interpolation ? "blend" : "off");
+               blend ? "blend" : "off");
     append_arg(args, "--supersampling", std::to_string(supersampling));
     append_arg(args, "--antialiasing", std::to_string((std::max)(antialiasing,
         mods.hd_rendering ? mods.hd_antialiasing : 0)));
