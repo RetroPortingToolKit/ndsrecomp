@@ -1,3 +1,6 @@
+#ifdef NDS_SINGLE_SCREEN
+#include "../single_view.h"
+#endif
 #include "../display_limits.h"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "CpuSurvivorHost.h"
@@ -142,6 +145,10 @@ bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuin
     nds_survivor_present::PipBlendState blend(opacity!=255);
     glUniform1ui(0,screen);glUniform1ui(1,width);glUniform1ui(2,gpu);glUniform1ui(3,black&&white);glUniform1ui(4,aa);glUniform1ui(5,source?source->width:0);glUniform1ui(6,!lowres&&source?source->scale:0);glUniform1ui(7,native);glUniform1ui(8,f.lines<192?f.lines:0);
     glUniform1f(9,float(opacity)/255.0f);
+#ifdef NDS_SINGLE_SCREEN
+    const auto tile=single_view::backdrop();
+    glUniform2f(10,(!native && screen==1) ? tile.period : 0.f,float(tile.polygon));
+#endif
     glDrawArrays(GL_TRIANGLES,0,3);return glGetError()==GL_NO_ERROR;
 }
 const uint32_t* readFrame(const Frame* f,int screen,bool adaptive,uint16_t* width,Source* overrideSource=nullptr,bool force=false){
@@ -197,6 +204,145 @@ const uint32_t* nds_survivor_host_read(const Frame* f,int screen,bool adaptive,u
 const uint32_t* nds_survivor_host_observe(int screen,bool adaptive,uint16_t* width){
     if(nds_cpu_render_on_worker()){const uint32_t* p{};nds_cpu_render_main([&]{p=nds_survivor_host_observe(screen,adaptive,width);});return p;}return readFrame(nds_gpu2d_survivor_current(),screen,adaptive,width);
 }
+#ifdef NDS_SINGLE_SCREEN
+namespace {
+using namespace single_view;
+void geometry(const Source& src,Surface& image) {
+    // Two display heights are projected onto the host geometry buffer.
+    // At 2x the extra rows are real samples, including both former LCD edges.
+    const bool hd=src.scale && src.hi;
+    const int scale=hd ? int(src.scale) : 1;
+    const int stride=hd ? src.hiWidth : src.width;
+    const int rows=hd ? src.hiHeight : src.height;
+    static std::vector<uint32_t> data;
+    data.resize(size_t(stride)*rows);
+    bind(7,hd ? src.hi : src.native);
+    glGetTexImage(GL_TEXTURE_2D,0,hd ? GL_RGBA : GL_RGBA_INTEGER,GL_UNSIGNED_BYTE,data.data());
+    image.reset(std::min(src.width,int(kNdsMaxAdaptiveWidth)),384);
+    for (int y=0;y<image.h;++y) for (int x=0;x<image.w;++x) {
+        const int sx=x*scale+scale/2,sy=y*scale/2;
+        if (sx>=stride || sy>=rows) continue;
+        auto p=data[sy*stride+sx];
+        if (!(p>>24)) continue;
+        if (hd) image.put(x,y,p|0xff000000u);
+        else {
+            const auto c=p&0x003f3f3f;
+            const auto rgb=(c<<2)|((c>>4)&0x030303);
+            image.put(x,y,0xff000000u|((rgb&255)<<16)|(rgb&0xff00)|(rgb>>16));
+        }
+    }
+}
+
+// Keep the GPU image needed to recompose a paused, restored frame.
+// The regular LCD pair remains available for conventional layouts.
+void saveView(const Frame* f,std::vector<uint32_t>& out) {
+    if (!enabled || mode==Mode::Dual) return;
+    Surface image;
+    if (!f) image=restored;
+    else if (mode==Mode::World) {
+        if (auto* src=findSource(*f)) {
+            State state;
+            geometry(*src,image);
+        }
+    } else {
+        uint16_t width{};
+        if (auto* p=readFrame(f,mode==Mode::Bottom,true,&width)) {
+            image.reset(width,192);
+            std::copy_n(p,image.pixels.size(),image.pixels.data());
+        }
+    }
+    if (image.w>=256 && image.w<=int(kNdsMaxAdaptiveWidth) && (image.h==192 || image.h==384)) {
+        out.push_back(image.h);
+        out.insert(out.end(),image.pixels.begin(),image.pixels.end());
+    }
+}
+
+void blitSurface(const Surface& image,const NdsPresentationLayout& fit,int h) {
+    bind(7,readTexture);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.w,image.h,0,GL_BGRA,GL_UNSIGNED_BYTE,image.pixels.data());
+    parameters();
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,readFbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,readTexture,0);
+    glBlitFramebuffer(0,0,image.w,image.h,fit.x,h-fit.y,fit.x+fit.width,h-fit.y-fit.height,
+                      GL_COLOR_BUFFER_BIT,GL_NEAREST);
+}
+}
+
+bool nds_survivor_host_present_single(SDL_Window* window,const Frame* f,int width,unsigned aa,const NdsSingleOverlay& overlay) {
+    using namespace single_view;
+    if (!active || !window || !nds_compute_host_make_current()) return false;
+    State state;
+    int w{},h{};
+#if defined(NDS_HAVE_SDL3)
+    SDL_GetWindowSizeInPixels(window,&w,&h);
+#else
+    SDL_GL_GetDrawableSize(window,&w,&h);
+#endif
+    const int screen=mode==Mode::Bottom;
+    if (f) width=f->widths[screen];
+    const auto placement=layout(nds_screen_placement(NdsScreenLayout::PictureInPicture,width,width),w,h);
+    const NdsWindowCanvas canvas{placement.width,192,NdsCanvasFit::Adaptive};
+    const auto area=nds_canvas_layout(canvas,w,h);
+    if (area.width<=0 || area.height<=0) return false;
+    static Layers layers;
+    static Surface surface;
+    layers.width=width;
+    layers.visible=placement.width;
+    for (int i=0;i<2;++i)
+        layers.lcd[i]=f ? f->native_base[i] : nds_gpu2d_framebuffer(i);
+    if (mode!=Mode::Bottom) read_objects(layers);
+    auto* src=f ? findSource(*f) : nullptr;
+    if (mode==Mode::World) {
+        if (src) geometry(*src,layers.geometry);
+        else layers.geometry=restored;
+    }
+    compose(ram(),layers,surface);
+    if (!surface.w || !surface.h) return false;
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0,0,w,h);
+    glClearColor(0,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (mode==Mode::World) {
+        if (overlay) overlay(surface.pixels.data(),surface.w,surface.h);
+        blitSurface(surface,area,h);
+    } else if (f) {
+        const auto r=nds_canvas_rect_to_device(area,canvas,placement.screens[screen]);
+        static std::vector<uint32_t> white;
+        white=surface.pixels;
+        for (auto& p:white) if (!p) p=0xffffffff;
+        if (overlay) {
+            overlay(white.data(),surface.w,surface.h);
+            overlay(surface.pixels.data(),surface.w,surface.h);
+        }
+        // Zero alpha encodes a fully transparent overlay. The presenter
+        // samples RGB over black and white to recover coverage.
+        if (!draw(*f,screen,false,false,src,0,r.w,r.h,false,surface.pixels.data(),
+                  white.data(),aa,r.x,h-r.y-r.h)) return false;
+    } else {
+        const bool wide=restored.w>=256;
+        const int stride=wide ? restored.w : 256;
+        auto* base=wide ? restored.pixels.data() : layers.lcd[screen];
+        if (!base) return false;
+        Surface paused;
+        paused.reset(placement.width,192);
+        for (int y=0;y<192;++y) for (int x=0;x<paused.w;++x) {
+            int sx=x+(stride-paused.w)/2;
+            if (sx>=0 && sx<stride) paused.put(x,y,base[y*stride+sx]);
+            paused.put(x,y,surface.pixels[y*width+x+(width-paused.w)/2]);
+        }
+        if (overlay) overlay(paused.pixels.data(),paused.w,paused.h);
+        blitSurface(paused,area,h);
+    }
+    nds_compute_host_note_presented_width(placement.width);
+#if defined(NDS_HAVE_SDL3)
+    return SDL_GL_SwapWindow(window);
+#else
+    SDL_GL_SwapWindow(window);
+    return true;
+#endif
+}
+#endif
 bool nds_survivor_host_snapshot(NdsGpu2dSaveState* out){
     if(!active)return true;
     if(!out||out->framebuffers.size()!=4u*256u*192u)return false;
@@ -205,7 +351,12 @@ bool nds_survivor_host_snapshot(NdsGpu2dSaveState* out){
     for(unsigned i=0;i<3;++i){const Frame* f=list[i];if(!f||!f->lines)continue;Source* s=nullptr;
         if(i==2&&!f->capture){if(!captureSource(scratch,*f))return false;s=&scratch;uploadedId=0;for(auto& screens:caches)for(auto& cache:screens)cache.id=0;}
         for(int screen=0;screen<2;++screen){if(!f->needs_gpu[screen]||f->capture)continue;const uint32_t* p=readFrame(f,screen,false,nullptr,s,i==2);if(!p)return false;std::copy_n(p,size_t(f->lines)*256,out->framebuffers.data()+((f->buffer&1u)*2u+screen)*256u*192u);}
-    }for(auto& screens:caches)for(auto& cache:screens)cache.id=0;return true;
+    }
+#ifdef NDS_SINGLE_SCREEN
+    saveView(list[0],out->framebuffers);
+#endif
+    for(auto& screens:caches)for(auto& cache:screens)cache.id=0;
+    return true;
 }
 bool nds_survivor_host_present_top(SDL_Window* window,const Frame* f,const uint32_t* black,const uint32_t* white,unsigned aa,NdsComputePresentTicks* ticks){
     if(!active||!window||!f||!nds_compute_host_make_current())return false;

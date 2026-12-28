@@ -86,6 +86,7 @@ struct ModState {
     // only, and it can ghost fast motion, so the untouched 60 Hz frame train
     // stays the reference. The runner makes it inert on its own on <100 Hz
     // displays and on the direct OpenGL compute presenter.
+    bool single_screen = false;
     bool frame_interpolation = false;
     int window_scale = 3;
     NdsButtonBindings keyboard_bindings = kNdsDefaultKeys;
@@ -275,7 +276,7 @@ const std::vector<WidescreenChoice> kWidescreenChoices=[] {
     {"fixed-32-9", "32:9", 684},
     };
     choices.erase(std::remove_if(choices.begin(),choices.end(),[](const auto& choice) {
-        return choice.width>NDS_TITLE_WIDESCREEN_MAX_WIDTH;
+        return !NDS_TITLE_SINGLE_SCREEN && choice.width>NDS_TITLE_WIDESCREEN_MAX_WIDTH;
     }),choices.end());
     return choices;
 }();
@@ -654,6 +655,8 @@ void load_mod_state(ModState& state) {
             if (end && *end == 0 &&
                 (parsed == 1 || parsed == 2 || parsed == 4))
                 state.texture_upscale = static_cast<int>(parsed);
+        } else if (key == "single_screen") {
+            state.single_screen = NDS_TITLE_SINGLE_SCREEN && value == "true";
         } else if (key == "frame_interpolation") {
             // Validated both ways: a hand-edited mods.ini with anything
             // other than true/false keeps the default rather than being
@@ -839,6 +842,7 @@ bool save_mod_state(ModState& state) {
              << "internal_resolution=" << state.internal_resolution << '\n'
              << "texture_upscale=" << state.texture_upscale << '\n'
              << "hd_antialiasing=" << state.hd_antialiasing << '\n'
+             << (NDS_TITLE_SINGLE_SCREEN ? (state.single_screen ? "single_screen=true\n" : "single_screen=false\n") : "")
              << "frame_interpolation="
              << (state.frame_interpolation ? "true" : "false") << '\n'
              << "window_scale=" << state.window_scale << '\n'
@@ -916,6 +920,7 @@ const std::vector<int>& visible_features() {
         if (NDS_TITLE_PRIME_CONTROLS) out.push_back(1);
         if (NDS_TITLE_HD_RENDERING) out.push_back(2);
         out.push_back(3); // Recording is provided for every title.
+        if (NDS_TITLE_SINGLE_SCREEN) out.push_back(6);
         if (NDS_TITLE_FRAME_INTERPOLATION) out.push_back(4);
         if (NDS_TITLE_ONLINE_CHOICE) out.push_back(5);
         return out;
@@ -1005,6 +1010,17 @@ int mod_feature_get(void* context, int index,
                   state->hd_rendering ? "Enabled" : "Disabled");
         output->enabled = state->hd_rendering ? 1 : 0;
         output->option_count = kNativeGlPreview ? 2 : 3;
+    } else if (index == 6) {
+        copy_text(output->id, "single-screen");
+        copy_text(output->package_id, NDS_TITLE_MOD_PREFIX "-single-screen");
+        copy_text(output->package_version, "0.1.0");
+        copy_text(output->package_name, "Single Screen");
+        copy_text(output->name, "Single Screen");
+        copy_text(output->author, "ndsrecomp");
+        copy_text(output->description, NDS_TITLE_SINGLE_SCREEN_DESCRIPTION);
+        copy_text(output->group, "Display enhancements");
+        copy_text(output->status, state->single_screen ? "Enabled" : "Disabled");
+        output->enabled = state->single_screen;
     } else if (index == 4) {
         copy_text(output->id, "frame-interpolation");
         copy_text(output->package_id, NDS_TITLE_MOD_PREFIX "-frame-interpolation");
@@ -1112,6 +1128,11 @@ int mod_feature_enable(void* context, const char* package_id,
     if (std::strcmp(package_id, NDS_TITLE_MOD_PREFIX "-hd-rendering") == 0 &&
         std::strcmp(feature_id, "hd-rendering") == 0) {
         state->hd_rendering = enabled != 0;
+        return 1;
+    }
+    if (NDS_TITLE_SINGLE_SCREEN && std::strcmp(package_id, NDS_TITLE_MOD_PREFIX "-single-screen") == 0 &&
+        std::strcmp(feature_id, "single-screen") == 0) {
+        state->single_screen = enabled != 0;
         return 1;
     }
     if (std::strcmp(package_id, NDS_TITLE_MOD_PREFIX "-frame-interpolation") == 0 &&
@@ -2083,7 +2104,8 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
 #endif
 
     const RunnerLaunchProfile profile = runner_launch_profile(mods);
-    const bool blend = mods.frame_interpolation && (!NDS_TITLE_STACKED_BLEND || display_layout == 0);
+    const bool fit_single = mods.single_screen && mods.adaptive_widescreen && !runner_widescreen_width_arg(mods);
+    const bool blend = !mods.single_screen && mods.frame_interpolation && (!NDS_TITLE_STACKED_BLEND || display_layout == 0);
     std::string review_port;
     if(const char* review=std::getenv("NDS_OWNER_REVIEW");review && !std::strcmp(review,"1")) {
         if(const char* requested=std::getenv("NDS_OWNER_REVIEW_PORT");requested && *requested) {
@@ -2163,7 +2185,8 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
         quote(runner.wstring()) + L" " + quote(bios.wstring()) +
         (NDS_TITLE_FIRMWARE ? L" --interactive --firmware-path " : L" --interactive --rom ") + quote(rom_wide) +
         L" --config " + quote(config.wstring()) +
-        L" --screen-layout " + widen(runner_screen_layout_arg(display_layout)) +
+        L" --screen-layout " + widen(mods.single_screen ? "pip" : runner_screen_layout_arg(display_layout)) +
+        (mods.single_screen ? (fit_single ? L" --single-screen fit --widescreen-width 684" : L" --single-screen fixed") : L"") +
         L" --fullscreen " + widen(runner_fullscreen_arg(fullscreen)) +
         L" --adaptive-widescreen " +
         (adaptive && NDS_TITLE_WIDESCREEN ? NDS_TITLE_WADAPTIVE : L"none") +
@@ -2291,7 +2314,9 @@ bool launch_runner(const std::filesystem::path& game_dir, const char* rom,
     }
     append_arg(args, "--config", config.string());
     append_arg(args, "--screen-layout",
-               runner_screen_layout_arg(display_layout));
+               mods.single_screen ? "pip" : runner_screen_layout_arg(display_layout));
+    if (mods.single_screen) append_arg(args, "--single-screen", fit_single ? "fit" : "fixed");
+    if (fit_single) append_arg(args, "--widescreen-width", "684");
     append_arg(args, "--pip-corner", title_pip_corner_arg(display_layout));
     append_arg(args, "--pip-main-screen", nds_launcher_pip_main_arg(display_layout,kPipCapabilities));
     append_arg(args, "--fullscreen", runner_fullscreen_arg(fullscreen));

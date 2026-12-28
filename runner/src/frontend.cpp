@@ -1,3 +1,6 @@
+#ifdef NDS_SINGLE_SCREEN
+#include "single_view.h"
+#endif
 #include "frontend.h"
 #include "shared_input_event.h"
 #include <recomp_audio_native_queue.hpp>
@@ -1316,10 +1319,16 @@ bool runtime_menu_controller_input(SDL_GameControllerButton button,
                                    RecompRuntimeUiInput* input) {
     if (!input) return false;
     switch (button) {
+#if defined(NDS_RUNTIME_MENU_SELECT)
+        case SDL_CONTROLLER_BUTTON_BACK:
+#else
         case SDL_CONTROLLER_BUTTON_START:
+#endif
             *input = RECOMP_RUNTIME_UI_INPUT_TOGGLE;
             return true;
+#if !defined(NDS_RUNTIME_MENU_SELECT)
         case SDL_CONTROLLER_BUTTON_BACK:
+#endif
         case SDL_CONTROLLER_BUTTON_B:
             *input = RECOMP_RUNTIME_UI_INPUT_BACK;
             return true;
@@ -1814,6 +1823,11 @@ bool create_presentation(const NdsFrontendOptions& options,
     presentation.separate =
         options.screen_layout == NdsScreenLayout::Separate;
     presentation.pip = options.screen_layout == NdsScreenLayout::PictureInPicture;
+#ifdef NDS_SINGLE_SCREEN
+    single_view::enabled = presentation.pip && single_view::requested &&
+        single_view::supports(options.savestate_rom_sha1);
+    single_view::mode = single_view::Mode::Dual;
+#endif
     presentation.pip_corner = options.pip_corner;
     presentation.pip_main = nds_pip_swap_allowed(options) ? options.pip_main_screen : NdsPipMainScreen::Top;
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -1852,7 +1866,7 @@ bool create_presentation(const NdsFrontendOptions& options,
         presentation.canvas_width = presentation.screen_widths[presentation.pip_main == NdsPipMainScreen::Bottom ? 1 : 0];
     presentation.canvas_height = presentation.pip || presentation.separate ? kScreenHeight : kScreenHeight*2 + options.gap_lines();
     presentation.gap = options.gap_lines();
-    const int first_height = presentation.separate || presentation.pip
+    int first_height = presentation.separate || presentation.pip
         ? kScreenHeight * kWindowScale
         : presentation.canvas_height * kWindowScale;
     const uint64_t top_window_flags =
@@ -1860,12 +1874,21 @@ bool create_presentation(const NdsFrontendOptions& options,
         (g_capture.opt.enabled ? static_cast<uint64_t>(SDL_WINDOW_HIDDEN) : 0u) |
         (presentation.gl_top
              ? static_cast<uint64_t>(SDL_WINDOW_OPENGL) : 0u);
+    int initial_width=presentation.separate ? presentation.screen_widths[0] : presentation.canvas_width;
+#ifdef NDS_SINGLE_SCREEN
+    if (single_view::enabled && single_view::fit) {
+        initial_width=342;
+        first_height=kScreenHeight*3;
+    }
+#endif
     presentation.windows[0] = create_window(
-        presentation.separate ? "ndsrecomp - Top Screen"
-                               : "ndsrecomp firmware preview",
+#ifdef NDS_RUNTIME_TITLE
+        presentation.separate ? NDS_RUNTIME_TITLE " - Top Screen" : NDS_RUNTIME_TITLE,
+#else
+        presentation.separate ? "ndsrecomp - Top Screen" : "ndsrecomp firmware preview",
+#endif
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        (presentation.separate ? presentation.screen_widths[0]
-                               : presentation.canvas_width) * kWindowScale,
+        initial_width * (presentation.pip ? first_height/kScreenHeight : kWindowScale),
         first_height,
         top_window_flags);
     if (!presentation.windows[0]) {
@@ -1889,7 +1912,8 @@ bool create_presentation(const NdsFrontendOptions& options,
         SDL_GetDisplayUsableBounds(display, &usable);
 #endif
         initial_size = nds_initial_window_size(
-            presentation.screen_widths[0], presentation.screen_widths[1],
+            presentation.pip ? initial_width : presentation.screen_widths[0],
+            presentation.pip ? initial_width : presentation.screen_widths[1],
             presentation.separate || presentation.pip, options.window_scale, coordinate_scale,
             usable.w, usable.h, presentation.gap);
         SDL_SetWindowSize(presentation.windows[0],
@@ -2181,6 +2205,24 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
+#ifdef NDS_SINGLE_SCREEN
+    if (single_view::enabled && presentation.gl_top) {
+        NdsSingleOverlay overlay;
+        if (runtime_ui && recomp_runtime_ui_is_open(runtime_ui)) {
+            overlay=[runtime_ui](uint32_t* pixels,int width,int height) {
+                const auto* shown=runtime_menu_overlay(runtime_ui,pixels,width,height);
+                if (shown!=pixels) std::copy_n(shown,size_t(width)*height,pixels);
+            };
+        }
+        single_view::mode=single_view::scene(single_view::ram());
+        if (single_view::mode!=single_view::Mode::Dual &&
+            nds_survivor_host_present_single(presentation.windows[0],survivors,
+                presentation.screen_widths[0],presentation.antialiasing,overlay)) {
+            ticks.ok=true;
+            return ticks;
+        }
+    }
+#endif
     if(presentation.pip && presentation.gl_top && !survivors) {
         // Before the first GPU publication, and immediately after a paused
         // state load, the canonical saved CPU images are the current frame.
@@ -2786,7 +2828,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     nds_set_touch(0, 0, false);
     bool running = true;
     RuntimeMenuState runtime_menu_state{&options, &running, false};
-    static const RecompRuntimeUiItem runtime_menu_items[] = {
+    static const RecompRuntimeUiItem all_menu_items[] = {
 #if !defined(NDS_PLATFORM_EXTENSION)
         {kRuntimeMouseSensitivityKey, "Input", "Mouse sensitivity",
          "Prime Controls relative aim speed.",
@@ -2805,16 +2847,22 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
          "Close the runner.",
          RECOMP_RUNTIME_UI_ACTION, 0, 0, 0, nullptr, 0, nullptr},
     };
+    std::vector<RecompRuntimeUiItem> runtime_menu_items;
+    for (const auto& item:all_menu_items) {
+        if (!options.relative_mouse_touch && !std::strcmp(item.key,kRuntimeMouseSensitivityKey)) continue;
+        if (options.screen_layout!=NdsScreenLayout::Stacked &&
+            (!std::strcmp(item.key,kRuntimeScreenGapKey) || !std::strcmp(item.key,kRuntimeScreenGapSizeKey))) continue;
+        runtime_menu_items.push_back(item);
+    }
     RecompRuntimeUiConfig runtime_menu_config{};
-#if defined(NDS_PLATFORM_EXTENSION)
-    runtime_menu_config.title = "Settings";
+#ifdef NDS_RUNTIME_TITLE
+    runtime_menu_config.title = NDS_RUNTIME_TITLE;
 #else
-    runtime_menu_config.title = "Metroid Prime Hunters";
+    runtime_menu_config.title = "ndsrecomp";
 #endif
     runtime_menu_config.subtitle = "Runtime Settings";
-    runtime_menu_config.items = runtime_menu_items;
-    runtime_menu_config.item_count =
-        sizeof(runtime_menu_items) / sizeof(runtime_menu_items[0]);
+    runtime_menu_config.items = runtime_menu_items.data();
+    runtime_menu_config.item_count = runtime_menu_items.size();
     runtime_menu_config.callbacks.context = &runtime_menu_state;
     runtime_menu_config.callbacks.get_value = runtime_menu_get_value;
     runtime_menu_config.callbacks.set_value = runtime_menu_set_value;
@@ -3698,6 +3746,21 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             }
         }
         SDL_Event event{};
+#ifdef NDS_SINGLE_SCREEN
+        if (single_view::enabled && presentation.gl_top) {
+            int w{},h{};
+            window_pixel_size(presentation,0,&w,&h);
+            single_view::mode=single_view::scene(single_view::ram());
+            touch_placement=single_view::layout(nds_screen_placement(options.screen_layout,
+                presentation.screen_widths[0],presentation.screen_widths[1],
+                presentation.pip_corner,presentation.pip_main),w,h);
+            // Both LCD routes use the same window. Debug touch injection
+            // inverts the bottom canvas while SDL uses the first canvas.
+            for (auto& canvas:presentation.canvases) canvas.width=touch_placement.width;
+            bottom_touch_rect=nds_bottom_touch_rect(touch_placement,presentation.screen_widths[1]);
+            stacked_bottom_touch={bottom_touch_rect.x,bottom_touch_rect.y,bottom_touch_rect.w,bottom_touch_rect.h};
+        }
+#endif
         while (SDL_PollEvent(&event)) {
 #if defined(NDS_HAVE_COMPUTE_RENDERER) && defined(NDS_HAVE_SDL3)
             // SDL's D3D9 watcher marks resize pending; the next renderer call
@@ -4487,6 +4550,19 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 presentation.screen_widths[0],presentation.screen_widths[1]);
         }
 #endif
+#ifdef NDS_SINGLE_SCREEN
+        if (single_view::enabled && presentation.gl_top) {
+            static bool synthetic=false;
+            const bool pointer=mouse_down || touch_release_pending || presented_virtual_stylus;
+            const auto keys=uint16_t(keyboard_pressed|controller_pressed);
+            const float ax=controller ? SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTX)/32767.f : 0;
+            const float ay=controller ? SDL_GameControllerGetAxis(controller,SDL_CONTROLLER_AXIS_LEFTY)/32767.f : 0;
+            const auto t=single_view::controls(single_view::ram(),{keys,ax,ay,pointer,stick_pressed});
+            if (!pointer && (t.down || synthetic))
+                nds_set_touch(std::clamp(t.x,0,255),std::clamp(t.y,0,191),t.down);
+            synthetic=t.down && !pointer;
+        }
+#endif
         const uint64_t phase0 = SDL_GetPerformanceCounter();
         uint64_t latency_cycles_emu = latency_trace ? nds_frontend_latency::cycles() : 0;
         uint64_t worker_emu_begin=phase0, worker_emu_end=phase0;
@@ -4898,7 +4974,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 ? "ndsrecomp - " + savestate_notice
                 : presentation.separate
                 ? "ndsrecomp - Top Screen - " + fps_text
+#ifdef NDS_RUNTIME_TITLE
+                : NDS_RUNTIME_TITLE;
+#else
                 : "ndsrecomp firmware preview - " + fps_text;
+#endif
             SDL_SetWindowTitle(presentation.windows[0],
                                top_title.c_str());
             if (presentation.separate) {

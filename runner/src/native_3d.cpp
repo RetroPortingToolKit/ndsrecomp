@@ -1,6 +1,9 @@
 #include "display_limits.h"
 // SPDX-License-Identifier: MIT
 #include "native_3d.h"
+#ifdef NDS_SINGLE_SCREEN
+#include "single_view.h"
+#endif
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -358,6 +361,39 @@ bool Service::NarrowsFlat(std::span<const Vertex> vertices) const {
 }
 
 void Service::SubmitPolygon(std::span<const Vertex> submitted) {
+    SubmitProjected(submitted);
+#ifdef NDS_SINGLE_SCREEN
+    if (single_view::mode!=single_view::Mode::Bottom || submitted.size()!=4) return;
+    const int columns=single_view::repeat_columns(state_.texture_parameter,state_.palette);
+    if (columns<=0) return;
+    // Repeat complete rows of a title-declared tiled background in clip
+    // space. Preserve the original UVs and let normal clipping trim the sides.
+    int64_t lo=submitted[0].clip[0],hi=lo,w=submitted[0].clip[3];
+    for (const auto& v:submitted) {
+        if (v.clip[3]!=w || w<=0) return;
+        lo=std::min<int64_t>(lo,v.clip[0]);
+        hi=std::max<int64_t>(hi,v.clip[0]);
+    }
+    const int64_t period=columns*(hi-lo);
+    if (!period) return;
+    for (int sign:{-1,1}) {
+        for (int k=1;k<=2;++k) {
+            const auto shift=sign*k*period;
+            if (hi+shift<=-w || lo+shift>=w || hi+shift>INT32_MAX || lo+shift<INT32_MIN) continue;
+            std::array<Vertex,4> tile;
+            std::copy_n(submitted.begin(),4,tile.begin());
+            for (auto& v:tile) {
+                v.clip[0]=int32_t(v.clip[0]+shift);
+                v.identity=state_.next_identity++;
+                v.output_index=UINT16_MAX;
+            }
+            SubmitProjected(tile);
+        }
+    }
+#endif
+}
+
+void Service::SubmitProjected(std::span<const Vertex> submitted) {
     std::array<Vertex, 4> flat;
     std::span<const Vertex> vertices = submitted;
     if (state_.output_width > 256 && state_.guest_wide_projection && !submitted[0].perspective) {
@@ -416,6 +452,11 @@ void Service::SubmitVertex() {
     Vertex v{};
     v.clip = Transform(std::array<int32_t, 4>{s.vertex[0], s.vertex[1], s.vertex[2], kOne}, ClipMatrix());
     Widen(v.clip);
+#ifdef NDS_SINGLE_SCREEN
+    // Keep a half-display of overscan on both vertical edges before clipping.
+    // This affects submitted geometry only, never guest visibility tests.
+    if (single_view::mode==single_view::Mode::World) v.clip[1]/=2;
+#endif
     v.color = s.color; v.identity = s.next_identity++;
     v.viewport = s.viewport;
     v.perspective = s.projection[3] || s.projection[7] || s.projection[11];

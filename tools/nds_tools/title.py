@@ -50,7 +50,7 @@ def launcher_header(manifest, output, profile='quick'):
     if adaptive not in {'none', 'top', 'bottom', 'both'}:
         raise ValueError('Unsupported adaptive screen declaration')
     renderer=data.get('build',{}).get('renderer','OPENGL')
-    strings = dict(NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
+    strings = dict(SINGLE_SCREEN_DESCRIPTION=ui.get('single_screen_description',''), NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
                    LEGACY_SETTINGS=ui.get('legacy_settings',''), SAVE_PATH=ui.get('save_path',''),
@@ -60,7 +60,7 @@ def launcher_header(manifest, output, profile='quick'):
                    CONTROLS_NAME=ui.get('controls_name','Camera controls'),
                    CONTROLS_AUTHOR=ui.get('controls_author','ndsrecomp'),
                    CONTROLS_SOURCE=ui.get('controls_source',''), CONTROLS_URL=ui.get('controls_url',''))
-    values = dict(FIRMWARE=game.get('kind') == 'firmware',
+    values = dict(SINGLE_SCREEN=bool(data.get('build',{}).get('single_screen')) and profile!='lle', FIRMWARE=game.get('kind') == 'firmware',
                   WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
                   WIDESCREEN_MAX_WIDTH=display.get('adaptive_width',684),
                   HD_RENDERING=ui.get('hd_rendering', False),
