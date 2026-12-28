@@ -2509,6 +2509,8 @@ void sprite(Surface& dst,int engine,uint16_t a0,uint16_t a1,uint16_t a2) {
 }
 
 void read_objects(Layers& layers) {
+    ObjectMask replaced{};
+    if (mode==Mode::World) world_object_mask(ram(),replaced);
     for (int engine=0;engine<2;++engine) {
         const auto* oam=nds_vram_renderer_oam(engine);
         const auto* palette=nds_vram_renderer_palette(engine);
@@ -2522,7 +2524,8 @@ void read_objects(Layers& layers) {
             std::memcpy(filtered,oam,sizeof(filtered));
             for (int i=0;i<1024;i+=8) {
                 const auto a=view16(oam,i),b=view16(oam,i+2),c=view16(oam,i+4);
-                if (hud_sprite(engine,a,b,c)!=hud || (mode==Mode::World && replace_object(a,b,c)))
+                if (hud_sprite(engine,a,b,c)!=hud || (mode==Mode::World &&
+                    (replace_object(a,b,c) || replaced.contains(engine,a,b,c))))
                     filtered[i+1]=2;
                 if (!hud) layers.object_positions[engine][i/8]=(uint32_t(a&511)<<16)|(b&511);
                 if (!hud) layers.object_tiles[engine][i/8]=

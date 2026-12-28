@@ -39,6 +39,17 @@ struct Surface {
 inline Surface restored;
 inline std::atomic<unsigned> restore_serial{};
 uint32_t color15(uint16_t value);
+// Match each replaced OBJ piece by display, tile, shape and size.
+// Different cells can share a tile base across the two displays.
+struct ObjectMask {
+    uint16_t shapes[2][1024]{};
+    void add(int engine,unsigned tile,uint16_t a,uint16_t b) {
+        if (tile<1024) shapes[engine][tile]|=1u<<((a>>14)*4+(b>>14));
+    }
+    bool contains(int engine,uint16_t a,uint16_t b,uint16_t c) const {
+        return shapes[engine][c&1023] & (1u<<((a>>14)*4+(b>>14)));
+    }
+};
 struct Layers {
     // OAM X in bits 0..8, Y in 16..23 and the affine flag in bit 24.
     uint32_t object_positions[2][128]{};
@@ -57,6 +68,7 @@ struct Backdrop { float period; unsigned polygon; };
 Backdrop backdrop();
 int repeat_columns(uint32_t texture,uint32_t palette);
 bool hide_object(int engine,uint16_t attr0,uint16_t attr1,uint16_t attr2);
+void world_object_mask(Ram,ObjectMask&);
 bool replace_object(uint16_t attr0,uint16_t attr1,uint16_t attr2);
 int background_y(int engine,int bg);
 void scenery(Surface&,int bg,int x,int y);

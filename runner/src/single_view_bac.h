@@ -71,6 +71,27 @@ public:
         h=heights[shape];
         return true;
     }
+    // Mark all the hardware pieces of a resident 4bpp cell. A partly
+    // culled cell need not have its first piece present in OAM.
+    void maskCell(ObjectMask& mask,int engine,unsigned tile,unsigned id,uint32_t current) const {
+        const auto bac=file(id);
+        if (!bac || !current || tile>=1024 || !tileUnit) return;
+        const auto end=base+m.get(table+8*id+4);
+        const auto cell=bac+m.get(bac+12)+current;
+        if (cell<bac || cell>end || end-cell<16) return;
+        const auto count=m.get<uint16_t>(cell);
+        if (count>128 || count>(end-cell-16)/8) return;
+        const bool indexed=m.get<uint16_t>(cell+2)&1;
+        for (int i=0;i<count;++i) {
+            const auto part=cell+16+i*8;
+            const auto a=m.get<uint16_t>(part),b=m.get<uint16_t>(part+2);
+            int w,h;
+            if (!partSize(a,b,w,h)) return;
+            const unsigned offset=indexed ? m.get<uint16_t>(part+4)&1023 : 0;
+            mask.add(engine,tile+offset,a,b);
+            if (!indexed) tile+=(w*h/2+tileUnit-1)/tileUnit;
+        }
+    }
     void draw(Surface& dst,int x,int y,unsigned id,unsigned anim,unsigned flip,
               uint32_t current=0) const {
         const auto bac=file(id);
