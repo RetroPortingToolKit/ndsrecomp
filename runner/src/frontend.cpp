@@ -1860,7 +1860,7 @@ bool create_presentation(const NdsFrontendOptions& options,
         presentation.canvas_width = presentation.screen_widths[presentation.pip_main == NdsPipMainScreen::Bottom ? 1 : 0];
     presentation.canvas_height = presentation.pip || presentation.separate ? kScreenHeight : kScreenHeight*2 + options.gap_lines();
     presentation.gap = options.gap_lines();
-    const int first_height = presentation.separate || presentation.pip
+    int first_height = presentation.separate || presentation.pip
         ? kScreenHeight * kWindowScale
         : presentation.canvas_height * kWindowScale;
     const uint64_t top_window_flags =
@@ -1870,13 +1870,16 @@ bool create_presentation(const NdsFrontendOptions& options,
              ? static_cast<uint64_t>(SDL_WINDOW_OPENGL) : 0u);
     int initial_width=presentation.separate ? presentation.screen_widths[0] : presentation.canvas_width;
 #ifdef NDS_SINGLE_SCREEN
-    if (single_view::enabled && single_view::fit) initial_width=342;
+    if (single_view::enabled && single_view::fit) {
+        initial_width=342;
+        first_height=kScreenHeight*3;
+    }
 #endif
     presentation.windows[0] = create_window(
         presentation.separate ? "ndsrecomp - Top Screen"
                                : "ndsrecomp firmware preview",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-        initial_width * kWindowScale,
+        initial_width * (presentation.pip ? first_height/kScreenHeight : kWindowScale),
         first_height,
         top_window_flags);
     if (!presentation.windows[0]) {
