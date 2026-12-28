@@ -64,10 +64,12 @@ def launcher_header(manifest, output, profile='quick'):
                   WIDESCREEN=adaptive != 'none', PRIME_CONTROLS=ui.get('prime_controls', False),
                   WIDESCREEN_MAX_WIDTH=display.get('adaptive_width',684),
                   HD_RENDERING=ui.get('hd_rendering', False),
-                  # Both accelerated presenters own the upper-screen swap;
-                  # neither currently exposes a blendable output texture.
-                  FRAME_INTERPOLATION=ui.get('frame_interpolation', False) and
-                      renderer not in {'COMPUTE','OPENGL'},
+                  # Stacked SDL presentation has both completed frames even
+                  # when the 3D renderer is accelerated. The direct presenters
+                  # still own their swaps. Preserve legacy boolean declarations.
+                  STACKED_BLEND=ui.get('frame_interpolation') == 'stacked',
+                  FRAME_INTERPOLATION=ui.get('frame_interpolation') == 'stacked' or
+                      (ui.get('frame_interpolation') is True and renderer not in {'COMPUTE','OPENGL'}),
                   ONLINE=ui.get('online', False), PIP_SWAP=ui.get('pip_swap', True),
                   ONLINE_CHOICE=ui.get('online_choice', False),
                   ONLINE_DEFAULT=ui.get('online_default', True),
