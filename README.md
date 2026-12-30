@@ -355,9 +355,10 @@ The `arm-recomp-core` and `freebios` submodules carry their own licenses.
 **If you distribute a build:** `nds_runner` and `ndsref` binaries and compiled
 generated banks are GPL-3.0-or-later combined works. Ship
 [`LICENSE-GPL`](LICENSE-GPL) with them and make the corresponding source
-available. The recompiler tool `nds_recompile` also contains GPL code, but the
-rest of its source is under the PolyForm terms; read [`LICENSE`](LICENSE) before
-you pass on a binary of it.
+available. The `nds_recompile` binary is not distributed, and must not be: it
+combines GPL code with source under the PolyForm terms, and the two do not fit
+in one distributed binary. Its source is here; build it and run it yourself. See
+[`LICENSE`](LICENSE).
 
 None of these grants covers third-party code. Ported components and the
 optional oracle retain their own terms and are **not** relicensed; see

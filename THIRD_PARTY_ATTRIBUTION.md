@@ -33,9 +33,7 @@ GPL-3.0 §7 does not permit a noncommercial field-of-use condition to be
 attached to any part of such a work, so the project's own code inside that
 boundary must keep a GPL-compatible license. The shared
 `external/arm-recomp-core` and `third_party/freebios` submodules are separate
-repositories under their own terms, and are MIT for the same reason; the
-`PROVENANCE.md` of `arm-recomp-core` names two functions in it that are under
-the Mozilla Public License 2.0.
+repositories under their own terms, and are MIT for the same reason.
 `external/recomp-presentation-core` (host output geometry, frame pacing and
 PNG encoding) is likewise a separate repository whose aggregate license is MIT;
 its `LICENSE-SCOPE.md` records the MIT grant covering the retained Genesis
@@ -129,7 +127,8 @@ The melonDS passages in them were under GPL-3.0-or-later all along.
 Consequence: a compiled generated bank or live shard contains
 `nds_cycles.h`, and `nds_recompile` contains the first two files. Both are
 combined works with melonDS code. For `nds_recompile` this conflicts with the
-PolyForm terms on the rest of its source; see [`LICENSE`](LICENSE).
+PolyForm terms on the rest of its source, so its binary is not distributed; see
+[`LICENSE`](LICENSE).
 
 ## melonDS vendored GPU3D (runner)
 

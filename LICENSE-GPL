@@ -711,7 +711,8 @@ Because `nds_runner` compiles and links this code, the `nds_runner` executable
 is a combined work distributable only under GPL-3.0-or-later, and any binary
 distribution of it must carry these terms and offer the corresponding source.
 The same applies to `ndsref`, which links melonDS itself, and to compiled
-generated banks and the recompiler tool `nds_recompile`, which contain the DS
-cycle costs. See
+generated banks, which contain the DS cycle costs. The recompiler tool
+`nds_recompile` contains them too, together with source under the PolyForm
+terms, so its binary cannot meet these terms and is not distributed. See
 [`THIRD_PARTY_ATTRIBUTION.md`](THIRD_PARTY_ATTRIBUTION.md) for the full
 provenance record.

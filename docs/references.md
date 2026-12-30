@@ -60,7 +60,7 @@ spec or a permissive source, never to copyleft code.**
 |---|---|---|
 | **ARM Architecture Reference Manual, ARMv5TE (ARM DDI 0100E)** | Spec (free to read) | **Primary.** Per-instruction pseudocode for CLZ, QADD/QSUB/QDADD/QDSUB (`SignedSat`), SMLA/SMLAW/SMLAL/SMUL xy family, LDRD/STRD, BLX, PLD, MCR/MRC/CDP. We implement decode + semantics from this pseudocode. |
 | **vixl** (Linaro) — github.com/Linaro/vixl | BSD-3-Clause (permissive) | Cross-check the **A32/T32 encodings** (assembler + disassembler). Note: vixl's *simulator* is AArch64-only, so it is an encoding reference, not an execution reference. |
-| **mGBA** — github.com/mgba-emu/mgba | MPL-2.0 (file-level copyleft) | ARMv4T execution + timing reference. The multiply wait in the core's `arm_ir.cpp` follows its source; see `PROVENANCE.md` in `arm-recomp-core`. No ARMv5TE / CP15. mGBA itself is not vendored or linked here. |
+| **mGBA** — github.com/mgba-emu/mgba | MPL-2.0 (file-level copyleft) | ARMv4T execution + timing reference. The multiply wait in the core once followed its source and was replaced on 2026-12-30; see `PROVENANCE.md` in `arm-recomp-core`. No ARMv5TE / CP15. mGBA itself is not vendored or linked here. |
 | **QEMU** `target/arm` | GPLv2 | Reference-only (clean-room). Deep ARM coverage; consult for ambiguous corner cases, re-derive from ARM ARM. |
 
 For ARMv5TE we have **not** needed to read any copyleft emulator — the ARM
