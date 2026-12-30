@@ -29,6 +29,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 
 RUNTIME_H = ROOT / "recompiler/armv4t/runtime_arm.h"
+CYCLES_H = ROOT / "recompiler/armv4t/nds_cycles.h"
 RUNTIME_CPP = ROOT / "runner/src/runtime_arm.cpp"
 SHIMS_CPP = ROOT / "runner/src/runtime_abi_shims.cpp"
 IO_CPP = ROOT / "runner/src/io.cpp"
@@ -61,7 +62,8 @@ def fail(msg):
 
 
 def main():
-    header = RUNTIME_H.read_text(encoding="utf-8", errors="replace")
+    header = "".join(path.read_text(encoding="utf-8", errors="replace")
+                     for path in (RUNTIME_H, CYCLES_H))
     runtime = RUNTIME_CPP.read_text(encoding="utf-8", errors="replace")
     shims = SHIMS_CPP.read_text(encoding="utf-8", errors="replace")
     io = IO_CPP.read_text(encoding="utf-8", errors="replace")
@@ -306,8 +308,9 @@ def main():
     # refactor that quietly un-inlines one of these, or forgets one of the
     # published DATA symbols the inline reads, restores the per-access call
     # while every functional test still passes.
-    bus_cpp = (ROOT / "runner/src/bus.cpp").read_text(encoding="utf-8",
-                                                      errors="replace")
+    bus_cpp = "".join(
+        (ROOT / "runner/src" / name).read_text(encoding="utf-8", errors="replace")
+        for name in ("bus.cpp", "nds_bus_cycles.inl"))
     cp15_cpp = (ROOT / "runner/src/cp15.cpp").read_text(encoding="utf-8",
                                                         errors="replace")
     for name in ("runtime_mem_cycles", "runtime_trace_event",

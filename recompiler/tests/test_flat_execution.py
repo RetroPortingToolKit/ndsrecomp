@@ -57,7 +57,8 @@ with (work/'fixture.toml').open('a') as config:
 (work/'kernels.inc').write_text(','.join(str(addr|(mode=='thumb'))+'u' for addr,mode,size in entries))
 subprocess.run([a.recompiler,'--config',str(work/'fixture.toml'),'--bin',str(work/'fixture.bin'),
     '--out',str(work),'--bank','flat_fixture','--validate-live-bytes','--flat-execution'],check=True)
-header=(Path(a.runtime_include)/'runtime_arm.h').read_text()
+header=''.join((Path(a.runtime_include)/name).read_text(encoding='utf-8')
+               for name in ['runtime_arm.h','nds_cycles.h'])
 definitions={}
 for m in re.finditer(r'^extern\s+([^;\n]+);',header,re.M):
     declaration=m[1].strip()

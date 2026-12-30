@@ -1640,35 +1640,7 @@ extern "C" uint32_t arm_shift_ror(uint32_t v, uint32_t n, int sc) {
 extern "C" uint32_t runtime_clz(uint32_t v) {
     return v ? static_cast<uint32_t>(__builtin_clz(v)) : 32u;
 }
-// ARM7TDMI early-termination multiply timing. ARM9 uses its separate static
-// numI combine, so this runtime value is ignored on that path.
-extern "C" uint32_t runtime_mul_cycles(uint32_t v, uint32_t signed_variant,
-                                        uint32_t extra) {
-    if (g_nds_active == NDS_ARM9) return 1u;
-    if (g_cpu.cpsr & CPSR_T_BIT) {
-        // melonDS T_MUL_REG tests the original destination operand by unsigned
-        // significant bytes and documents C as destroyed (modeled as clear).
-        g_cpu.cpsr &= ~CPSR_C_BIT;
-        if (v & 0xFF000000u) return 4u;
-        if (v & 0x00FF0000u) return 3u;
-        if (v & 0x0000FF00u) return 2u;
-        return 1u;
-    }
-
-    uint32_t m;
-    if (signed_variant) {
-        if ((v & 0xFFFFFF00u) == 0u || (v & 0xFFFFFF00u) == 0xFFFFFF00u) m = 1u;
-        else if ((v & 0xFFFF0000u) == 0u || (v & 0xFFFF0000u) == 0xFFFF0000u) m = 2u;
-        else if ((v & 0xFF000000u) == 0u || (v & 0xFF000000u) == 0xFF000000u) m = 3u;
-        else m = 4u;
-    } else {
-        if ((v & 0xFFFFFF00u) == 0u) m = 1u;
-        else if ((v & 0xFFFF0000u) == 0u) m = 2u;
-        else if ((v & 0xFF000000u) == 0u) m = 3u;
-        else m = 4u;
-    }
-    return m + extra;
-}
+#include "nds_multiply_cycles.inl"
 
 // ── Flag updaters (verbatim) ────────────────────────────────────────────
 extern "C" void arm_set_nz(uint32_t r) {

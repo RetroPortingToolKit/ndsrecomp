@@ -31,7 +31,7 @@ def validate_name(name):
         raise ValueError(f"Unsafe archive path: {name}")
     tools={'python.exe','pythonw.exe','tcc.exe','gcc.exe','g++.exe','clang.exe','clang++.exe',
            'cmake.exe','ninja.exe','nds_recompile.exe','compile_live_shards.py',
-           'runtime_arm.h','runtime_arm_types.h'}
+           'runtime_arm.h','nds_cycles.h','runtime_arm_types.h'}
     # The same tools as Linux programs; python3.10 and tcc-runtime included.
     linux_tools={'nds_recompile','cmake','ninja','gcc','g++','clang','clang++'}
     if (path.name.casefold() in tools | linux_tools

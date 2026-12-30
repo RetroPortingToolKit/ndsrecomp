@@ -2,7 +2,7 @@
 //
 // Generated code no longer calls runtime_code_cycles(pc) per instruction; it
 // evaluates the inline nds_code_numc(pc, NDS_ARM9_CODE_K(pc, thumb)) instead
-// (recompiler/armv4t/runtime_arm.h). That is only admissible if the two agree
+// (recompiler/armv4t/nds_cycles.h). That is only admissible if the two agree
 // EXACTLY — for every ARM9 code-timing class, both instruction-set states,
 // every pc parity relative to the 32-byte I-cache line, the ITCM window, and
 // the ARM7 side (where the inline form must fall back to the real call, whose
