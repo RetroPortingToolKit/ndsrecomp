@@ -29,7 +29,8 @@ GPL-3.0-or-later source wholesale as its 3D device model:
   the consequence in terms that generalize directly to Wi-Fi: "`nds_runner` is a
   combined work with melonDS. Any distribution of the runner binary must comply
   with GPL-3.0-or-later. The recompiler, the generated banks, and all
-  `ndsref`-independent tooling remain outside this boundary."
+  `ndsref`-independent tooling remain outside this boundary." (The last sentence
+  was corrected on 2026-12-30; see "melonDS cycle costs" in that file.)
 - The pattern already has a working, in-tree template: project-written shim
   headers (`runner/vendor/melonds/NDS.h`, `GPU.h`, `Platform.h`) supply "the
   minimal interface slice the vendored units consume" (comment at

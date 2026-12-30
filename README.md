@@ -338,8 +338,7 @@ Noncommercial License 1.0.0**; see [`LICENSE`](LICENSE). Commits and releases
 made before that change remain available under the MIT License they were
 published under.
 
-Two exceptions sit inside the project's own source, both driven by the vendored
-melonDS device models:
+Two exceptions sit inside the project's own source, both driven by melonDS code:
 
 - `runner/src/`, `recompiler/armv4t/`, `recompiler/support/`, and `oracle/`
   stay under the **MIT License**; see [`LICENSE-MIT`](LICENSE-MIT). They link
@@ -347,14 +346,18 @@ melonDS device models:
   distributable only under GPL-3.0-or-later, and GPL-3.0 does not permit a
   noncommercial condition on any part of them.
 - `runner/vendor/melonds/`, `runner/src/melonds_compute/`,
-  `runner/src/frontend.cpp`, and `oracle/patches/` are derivative works of
-  melonDS and are under **GPL-3.0-or-later**; see [`LICENSE-GPL`](LICENSE-GPL).
+  `runner/src/frontend.cpp`, `oracle/patches/`, and the five files with the DS
+  cycle costs are derivative works of melonDS and are under
+  **GPL-3.0-or-later**; see [`LICENSE-GPL`](LICENSE-GPL).
 
 The `arm-recomp-core` and `freebios` submodules carry their own licenses.
 
-**If you distribute a build:** `nds_runner` and `ndsref` binaries are
-GPL-3.0-or-later combined works. Ship [`LICENSE-GPL`](LICENSE-GPL) with them
-and make the corresponding source available.
+**If you distribute a build:** `nds_runner` and `ndsref` binaries and compiled
+generated banks are GPL-3.0-or-later combined works. Ship
+[`LICENSE-GPL`](LICENSE-GPL) with them and make the corresponding source
+available. The recompiler tool `nds_recompile` also contains GPL code, but the
+rest of its source is under the PolyForm terms; read [`LICENSE`](LICENSE) before
+you pass on a binary of it.
 
 None of these grants covers third-party code. Ported components and the
 optional oracle retain their own terms and are **not** relicensed; see

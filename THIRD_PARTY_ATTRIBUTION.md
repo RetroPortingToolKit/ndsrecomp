@@ -33,7 +33,9 @@ GPL-3.0 §7 does not permit a noncommercial field-of-use condition to be
 attached to any part of such a work, so the project's own code inside that
 boundary must keep a GPL-compatible license. The shared
 `external/arm-recomp-core` and `third_party/freebios` submodules are separate
-repositories under their own terms, and are MIT for the same reason.
+repositories under their own terms, and are MIT for the same reason; the
+`PROVENANCE.md` of `arm-recomp-core` names two functions in it that are under
+the Mozilla Public License 2.0.
 `external/recomp-presentation-core` (host output geometry, frame pacing and
 PNG encoding) is likewise a separate repository whose aggregate license is MIT;
 its `LICENSE-SCOPE.md` records the MIT grant covering the retained Genesis
@@ -41,7 +43,8 @@ pacing notice.
 
 A third group of files is neither: `runner/vendor/melonds/`,
 `runner/src/melonds_compute/`, `runner/src/frontend.cpp`,
-`runner/tests/gx_command_batch_test.cpp`, `runner/tests/native_gl_test.cpp`, and `oracle/patches/`
+`runner/tests/gx_command_batch_test.cpp`, `runner/tests/native_gl_test.cpp`, `oracle/patches/`, and the
+five files listed under [melonDS cycle costs](#melonds-cycle-costs)
 are derivative works of melonDS and are under **GPL-3.0-or-later**, with the
 license text in [`LICENSE-GPL`](LICENSE-GPL). That includes the
 project-written shim headers and interface slices inside them, which reproduce
@@ -50,10 +53,11 @@ one. The project's own contributions there are copyright © 2026 Matthew
 Stanley and offered under GPL-3.0-or-later.
 
 None of the three grants relicenses the third-party code described below, and
-none makes every build artifact redistributable under its own terms. The recompiler,
-the function finder, the generated banks, and all `ndsref`-independent tooling
-stay outside the GPL boundary and are distributable under the PolyForm terms
-alone.
+none makes every build artifact redistributable under its own terms. The source
+of the function finder, of the recompiler except its DS cycle costs, and of the
+`ndsref`-independent tools stays outside the GPL boundary, under the PolyForm
+terms alone. The recompiler binary and compiled generated banks do not: both
+contain the DS cycle costs.
 
 ## gbarecomp
 
@@ -93,6 +97,39 @@ directory. The tracked `oracle/patches/` files contain patch context against
 melonDS and are intended solely for that GPL-covered build. The tracked oracle
 shim compiles with melonDS into a separate executable; any distribution of
 that combined executable must comply with the GPL.
+
+## melonDS cycle costs
+
+What instructions, memory accesses and code fetches cost follows melonDS. The
+comments and commit messages of this repository say so and cite its source.
+
+- Upstream: https://github.com/melonDS-emu/melonDS, copyright 2016-2026 melonDS
+  team, GPL-3.0-or-later. Compared at commit
+  `068ef39083b4983819ee4ee25c748ff4be59f049`.
+- Local scope:
+  - `recompiler/src/nds_cost_policy.cpp`: the cost expressions that the
+    recompiler prints into generated code
+  - `recompiler/support/nds_instruction_cycles.h`: which instructions have data
+    accesses and internal cycles, and how many of the latter
+  - `recompiler/armv4t/nds_cycles.h`: the costs that generated code computes
+    inline
+  - `runner/src/nds_bus_cycles.inl`: region costs, code-fetch costs, pipeline
+    refills and the ARM7 combination of code and data accesses
+  - `runner/src/nds_multiply_cycles.inl`: internal cycles of ARM7 multiplies
+- Taken: the values, the classes of instructions that pay for them
+  (`AddCycles_C`, `_CI`, `_CD`, `_CDI`), the rules that combine them, and names
+  such as `numC`, `numD` and `numI`. The code around them is the project's own.
+
+Correction, 2026-12-30: until then these passages were in
+`runner/src/bus.cpp`, `runner/src/runtime_arm.cpp`, `runner/src/tier3.cpp`,
+`recompiler/armv4t/runtime_arm.h` and the `arm-recomp-core` submodule without a
+notice, and all of these were listed as MIT. Earlier revisions still show that.
+The melonDS passages in them were under GPL-3.0-or-later all along.
+
+Consequence: a compiled generated bank or live shard contains
+`nds_cycles.h`, and `nds_recompile` contains the first two files. Both are
+combined works with melonDS code. For `nds_recompile` this conflicts with the
+PolyForm terms on the rest of its source; see [`LICENSE`](LICENSE).
 
 ## melonDS vendored GPU3D (runner)
 
@@ -163,11 +200,11 @@ remains a device model, not HLE).
   GPL-3.0-or-later; they do not replace or alter the faithful soft renderer.
 - Consequence: `nds_runner` is a combined work with melonDS. Any
   distribution of the runner binary must comply with GPL-3.0-or-later.
-  The recompiler, the generated banks, and all `ndsref`-independent tooling
-  remain outside this boundary and do not compile or link melonDS code.
+  The recompiler and the generated banks do not compile or link the vendored
+  files, but they contain [melonDS cycle costs](#melonds-cycle-costs).
 
-The native implementation uses melonDS as a behavioral and timing reference.
-An audit before the first public release found no exact normalized six-line
+The rest of the native implementation uses melonDS as a behavioral and timing
+reference. An audit before the first public release found no exact normalized six-line
 code block shared between the tracked native recompiler/runtime sources and
 the pinned melonDS source tree. That mechanical check cannot prove independent
 authorship; provenance comments and the repository history remain the primary
@@ -189,7 +226,7 @@ scheme and gameplay touch-helper behavior from makinori's melonPrimeDS fork.
 This repository already distributes the runner as a GPL-3.0-or-later combined
 work because it vendors melonDS device-model code. The control-layer port stays
 inside that same runner/launcher boundary; the recompiler and generated banks
-remain outside it.
+contain none of it.
 
 ## melonDS vendored Wifi device model + net glue (runner)
 

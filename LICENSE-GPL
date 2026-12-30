@@ -695,6 +695,11 @@ the other two licenses applies to it:
   terms are compatible with these.
 - `runner/src/frontend.cpp` — the Metroid Prime Hunters `Prime Controls`
   layer, ported from makinori's melonPrimeDS fork.
+- `recompiler/src/nds_cost_policy.cpp`,
+  `recompiler/support/nds_instruction_cycles.h`,
+  `recompiler/armv4t/nds_cycles.h`, `runner/src/nds_bus_cycles.inl` and
+  `runner/src/nds_multiply_cycles.inl` — the DS cycle costs, which follow
+  melonDS's. Copyright 2016-2026 melonDS team.
 - `oracle/patches/` — patch context against melonDS, intended solely for that
   GPL-covered build.
 
@@ -705,6 +710,8 @@ upstream code remains copyright its own authors.
 Because `nds_runner` compiles and links this code, the `nds_runner` executable
 is a combined work distributable only under GPL-3.0-or-later, and any binary
 distribution of it must carry these terms and offer the corresponding source.
-The same applies to `ndsref`, which links melonDS itself. See
+The same applies to `ndsref`, which links melonDS itself, and to compiled
+generated banks and the recompiler tool `nds_recompile`, which contain the DS
+cycle costs. See
 [`THIRD_PARTY_ATTRIBUTION.md`](THIRD_PARTY_ATTRIBUTION.md) for the full
 provenance record.
