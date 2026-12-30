@@ -20,6 +20,7 @@ target_include_directories(nds-recomp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
 target_link_libraries(nds-recomp PRIVATE SDL3::SDL3)
 include("${NDS_ENGINE_ROOT}/cmake/NdsMods.cmake")
 ndsrecomp_link_mods(nds-recomp)
+include("${NDS_ENGINE_ROOT}/cmake/NdsVisualRemix.cmake")
 set(SNESRECOMP_SDL_BACKEND SDL3 CACHE STRING "Shared UI SDL backend" FORCE)
 set(RECOMP_UI_ENABLE_MODS ON CACHE BOOL "" FORCE)
 include("${NDS_RECOMP_UI_ROOT}/recomp_ui.cmake")

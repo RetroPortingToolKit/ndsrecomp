@@ -84,6 +84,13 @@ def build_once(args):
     runtime_flags.append('-DNDS_SINGLE_SCREEN_SOURCE=' + (str(title.relative(manifest.parent,view)) if view else ''))
     if data['game'].get('version'):
         runtime_flags.append(f'-DNDS_TITLE_VERSION={data["game"]["version"]}')
+    # Optional and off by default (docs/VISUAL_REMIX.md). This only builds the
+    # adapter in; a remix still needs a package the player enables.
+    remix_flags=['-DNDS_ENABLE_VISUAL_REMIX=ON'] if args.visual_remix else []
+    runtime_flags += remix_flags
+    if args.remix_core_dir:
+        if not args.visual_remix:raise ValueError('--remix-core-dir requires --visual-remix')
+        runtime_flags.append(f'-DRECOMP_REMIX_CORE_DIR={args.remix_core_dir.resolve()}')
     # CPU execution is the engine default. Only the deliberate LLE build opts
     # out; image-specific whole services are separate declared capabilities.
     native=args.profile!='lle'
@@ -117,6 +124,7 @@ def build_once(args):
     run([cmake,'--build',runner,'--target','nds_runner','--parallel',str(args.jobs)])
     app=out/'app'; boxart=data.get('launcher',{}).get('boxart')
     app_flags=[f'-DNDS_TITLE_BOXART={title.relative(manifest.parent,boxart)}'] if boxart else []
+    app_flags += remix_flags
     run([cmake,'-S',ENGINE/'launcher'/'app','-B',app,*flags,f'-DNDS_TITLE_MANIFEST={manifest}',*app_flags])
     run([cmake,'--build',app,'--target','nds-recomp','--parallel',str(args.jobs)])
     identity={'profile':args.profile,'ipo':ipo,'pgo':mode,'title_sha1':data['game']['sha1'],
@@ -143,6 +151,9 @@ def main():
                    help='LTO for engine targets; defaults on in optimized profiles')
     p.add_argument('--lto-jobs',type=int,help='LTO partitions; allow about 3 GiB each and retain host memory headroom')
     p.add_argument('--cache-dir',type=Path,help='Shared engine cache for every title (or NDS_CACHE_DIR)')
+    p.add_argument('--visual-remix',action='store_true',
+                   help='Build the optional Visual Remix adapter (off by default; see docs/VISUAL_REMIX.md)')
+    p.add_argument('--remix-core-dir',type=Path,help='Remix core source tree to link in place of the public stub; it must be GPL-compatible for a distributed build')
     p.add_argument('--jobs',type=int,default=4)
     p.add_argument('--plan-file',type=Path)
     p.add_argument('--bank')

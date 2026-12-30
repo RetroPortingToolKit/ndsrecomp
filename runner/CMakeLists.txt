@@ -2034,6 +2034,9 @@ ndsrecomp_link_tomlpp(frontend_config_test)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_compile_owner_test.py")
   endif()
 
+# Optional, off by default. See docs/VISUAL_REMIX.md.
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsVisualRemix.cmake")
+
 add_executable(shared_input_event_test tests/shared_input_event_test.cpp)
 target_include_directories(shared_input_event_test PRIVATE src)
 target_link_libraries(shared_input_event_test PRIVATE recomp-input::core)

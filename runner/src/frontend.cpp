@@ -48,6 +48,9 @@
 #include "savestate_slots.h"
 #include "spu.h"
 #include "title_patches.h"
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "nds_remix.h"
+#endif
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
 #include "melonds_compute/ComputeHost.h"
 #include "melonds_compute/CpuSurvivorHost.h"
@@ -1397,6 +1400,11 @@ struct FrontendPresentation {
     NdsWindowCanvas canvases[2];
     int sample_scale = 1;
     uint8_t antialiasing = 0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // Size of each stream texture while it holds a remixed picture; zero while
+    // it has its ordinary size (screen_widths x 192).
+    int remix_texture_size[2][2]{};
+#endif
 };
 
 #if NDS_STANDARD_REVIEW
@@ -1504,6 +1512,9 @@ void destroy_presentation(FrontendPresentation& presentation) {
         if (texture) SDL_DestroyTexture(texture);
         texture = nullptr;
     }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    for (auto& size : presentation.remix_texture_size) size[0] = size[1] = 0;
+#endif
     if (presentation.separate && presentation.renderers[1])
         SDL_DestroyRenderer(presentation.renderers[1]);
     if (presentation.renderers[0])
@@ -2085,6 +2096,58 @@ void render_screen(FrontendPresentation& presentation, const CanvasView& view,
     }
 }
 
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Give one screen's stream texture the size of the picture about to be
+// uploaded. A remix may return a larger picture than the LCD it was given.
+bool remix_size_texture(FrontendPresentation& presentation, int screen,
+                        int width, int height) {
+    int* size = presentation.remix_texture_size[screen];
+    const bool ordinary = width == presentation.screen_widths[screen] &&
+                          height == kScreenHeight;
+    const int have_w = size[0] ? size[0] : presentation.screen_widths[screen];
+    const int have_h = size[1] ? size[1] : kScreenHeight;
+    if (have_w == width && have_h == height) return true;
+    SDL_Texture* next = SDL_CreateTexture(
+        presentation.renderers[screen], SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING, width, height);
+    if (!next || !set_texture_scale_nearest(next)) {
+        if (next) SDL_DestroyTexture(next);
+        return false;
+    }
+    if (presentation.textures[screen]) SDL_DestroyTexture(presentation.textures[screen]);
+    presentation.textures[screen] = next;
+    size[0] = ordinary ? 0 : width;
+    size[1] = ordinary ? 0 : height;
+    return true;
+}
+
+// Present-time hook for an enabled remix package, on the software path only.
+// The adapter (nds_remix.cpp) does the work; this only fits the stream
+// textures to what it returned. False if a stream texture cannot be made.
+bool remix_screens(FrontendPresentation& presentation,
+                   const uint32_t*& top_pixels, int& top_width,
+                   const uint32_t*& bottom_pixels, int& bottom_width,
+                   int heights[2]) {
+    const nds_remix::Picture source[2]{{top_pixels, top_width, kScreenHeight},
+                                       {bottom_pixels, bottom_width, kScreenHeight}};
+    nds_remix::Picture shown[2];
+    nds_remix::process_screens(source, shown);
+    for (int screen = 0; screen < 2; ++screen) {
+        if (remix_size_texture(presentation, screen, shown[screen].width, shown[screen].height))
+            continue;
+        shown[screen] = source[screen];  // no texture of that size: ordinary picture
+        if (!remix_size_texture(presentation, screen, shown[screen].width, shown[screen].height)) {
+            std::fprintf(stderr, "[sdl] texture failed: %s\n", SDL_GetError());
+            return false;
+        }
+    }
+    top_pixels = shown[0].pixels; top_width = shown[0].width;
+    bottom_pixels = shown[1].pixels; bottom_width = shown[1].width;
+    heights[0] = shown[0].height; heights[1] = shown[1].height;
+    return true;
+}
+#endif
+
 struct PresentationTicks {
     uint64_t upload = 0;
     uint64_t draw = 0;
@@ -2202,6 +2265,10 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #endif
                                   ) {
     PresentationTicks ticks{};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // A presenter that draws a screen on the GPU has no finished CPU picture.
+    if (presentation.gl_top && nds_remix::active()) nds_remix::note_gpu_presenter();
+#endif
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
@@ -2402,9 +2469,20 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #endif
         return ticks;
     }
+    int picture_heights[2]{kScreenHeight, kScreenHeight};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // One null check when no remix package is enabled. The finished game
+    // picture is remixed before the runtime menu is drawn over it.
+    if (nds_remix::active() &&
+        !remix_screens(presentation, top_pixels, top_width, bottom_pixels,
+                       bottom_width, picture_heights)) {
+        ticks.ok = false;
+        return ticks;
+    }
+#endif
     if(presentation.pip && presentation.pip_main==NdsPipMainScreen::Bottom)
-        bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,kScreenHeight);
-    else top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, kScreenHeight);
+        bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,picture_heights[1]);
+    else top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, picture_heights[0]);
     uint64_t start = SDL_GetPerformanceCounter();
     SDL_UpdateTexture(presentation.textures[0], nullptr, top_pixels,
                       top_width * sizeof(uint32_t));
@@ -5047,6 +5125,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         recomp_runtime_ui_destroy(runtime_ui);
         runtime_ui = nullptr;
     }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // The remix goes away while the window and its renderer still exist.
+    nds_remix::shutdown();
+#endif
     destroy_presentation(presentation);
     SDL_Quit();
     std::fprintf(stderr, "[sdl] closed after %llu presented frames\n",
