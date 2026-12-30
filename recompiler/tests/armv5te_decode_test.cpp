@@ -17,6 +17,7 @@
 #include "arm_decode.h"
 #include "arm_codegen.h"
 #include "arm_ir.h"
+#include "nds_cost_policy.h"
 #include "thumb_decode.h"
 
 using namespace armv4t;
@@ -42,6 +43,7 @@ void check(uint32_t word, IrOp expected, const char* label) {
         ok = false;
     }
     CodegenCtx ctx;
+    ctx.cost = &nds_cost_policy();
     bool not_impl = false;
     std::string c = ArmCodegen::emit_instr(i, ctx, &not_impl);
     if (not_impl) {
@@ -85,6 +87,7 @@ void check_fields() {
         ++g_failures;
     } else {
         CodegenCtx ctx;
+        ctx.cost = &nds_cost_policy();
         bool not_impl = false;
         std::string c = ArmCodegen::emit_instr(tblx, ctx, &not_impl);
         if (not_impl ||
@@ -99,6 +102,7 @@ void check_fields() {
     // the ARM9 BIOS WaitByLoop/VBlank regression (0xFFFF07CE -> 0xFFFF07CC).
     Instr loop = ThumbDecoder::decode(0xDCFDu, 0x1000u);  // BGT 0x0FFE
     CodegenCtx loop_ctx;
+    loop_ctx.cost = &nds_cost_policy();
     loop_ctx.current_function_addr = 0x0F00u;
     loop_ctx.current_function_end_addr = 0x1100u;
     bool loop_ni = false;
@@ -117,6 +121,7 @@ void check_fields() {
     // 0x2FA2 cost 5 cycles instead of melonDS's 3.
     Instr tmovpc = ThumbDecoder::decode(0x46F7u, 0x1000u);  // MOV pc,lr
     CodegenCtx tmovpc_ctx;
+    tmovpc_ctx.cost = &nds_cost_policy();
     bool tmovpc_ni = false;
     std::string tmovpc_c = ArmCodegen::emit_instr(tmovpc, tmovpc_ctx,
                                                   &tmovpc_ni);
@@ -130,6 +135,7 @@ void check_fields() {
     // source/data cost and therefore needs the target refill appended.
     Instr ldrpc = ArmDecoder::decode(0xE510F004u, 0x1000u);  // LDR pc,[r0,#-4]
     CodegenCtx ldrpc_ctx;
+    ldrpc_ctx.cost = &nds_cost_policy();
     bool ldrpc_ni = false;
     std::string ldrpc_c = ArmCodegen::emit_instr(ldrpc, ldrpc_ctx, &ldrpc_ni);
     if (ldrpc_ni ||
@@ -182,6 +188,7 @@ void emit_to_file(const char* path) {
         "#include \"runtime_arm.h\"\n"
         "void armv5te_emit_check(void) {\n");
     CodegenCtx ctx;
+    ctx.cost = &nds_cost_policy();
     // Each instruction must decode at a DISTINCT pc: the codegen's local
     // names are suffixed by pc, so reusing one pc would collide in a
     // single C scope (mirrors how real banks place each instr at its

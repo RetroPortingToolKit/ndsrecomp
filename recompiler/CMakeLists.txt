@@ -23,7 +23,10 @@ target_include_directories(nds_armv4t PUBLIC ${NDS_ARM_RECOMP_INCLUDE_DIRS})
 # Decode + codegen coverage for the ARMv5TE extensions (not exercised by
 # the BIOS audits). Build with `cmake --build <dir> --target armv5te_decode_test`
 # and run the binary; exit code 0 = pass.
-add_executable(armv5te_decode_test tests/armv5te_decode_test.cpp)
+add_executable(armv5te_decode_test
+    tests/armv5te_decode_test.cpp
+    src/nds_cost_policy.cpp)
+target_include_directories(armv5te_decode_test PRIVATE src support)
 target_link_libraries(armv5te_decode_test PRIVATE nds_armv4t)
 
 add_executable(interpreter_cycle_test
@@ -48,6 +51,7 @@ add_test(NAME hle_manifest_test COMMAND hle_manifest_test)
 add_executable(nds_recompile
     src/main.cpp
     src/flat_codegen.cpp
+    src/nds_cost_policy.cpp
     finder/config.cpp
     finder/function_finder.cpp
     finder/reloc_scan.cpp

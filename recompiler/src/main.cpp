@@ -27,6 +27,7 @@
 
 #include "codegen_identity.h"
 #include "flat_codegen.h"
+#include "nds_cost_policy.h"
 #include "config.h"
 #include "function_finder.h"
 #include "reloc_scan.h"
@@ -686,6 +687,7 @@ void emit_function_body(std::FILE* f, const Function& fn,
                         unsigned* inline_leaf_sites) {
     const uint32_t step = (fn.mode == CpuMode::Thumb) ? 2u : 4u;
     armv4t::CodegenCtx ctx;
+    ctx.cost = &nds_cost_policy();
     ctx.names_by_key = &func_names_by_key;
     ctx.current_function_addr = fn.addr;
     ctx.current_function_end_addr = fn.end_addr;
@@ -1781,6 +1783,7 @@ int main(int argc, char** argv) {
     std::map<uint32_t, uint64_t> undef_thumb;    // raw hw -> count (Thumb)
     uint64_t decoded = 0;
     armv4t::CodegenCtx ctx;
+    ctx.cost = &nds_cost_policy();
 
     for (const auto& fn : finder.functions()) {
         bool thumb = (fn.mode == CpuMode::Thumb);
