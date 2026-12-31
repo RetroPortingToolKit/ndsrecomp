@@ -4,6 +4,7 @@
 // the screen would have been. Used only while a remix is active. Every call
 // needs the presenter's GL context and leaves the GL state as it found it.
 #pragma once
+#include "../nds_remix.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,12 +28,16 @@ bool upload_words(uint32_t* texture, const uint32_t* words, int width, int heigh
 std::string layer_shader(const char* fragment);
 
 // Bind an offscreen screen of this size: color at output 0, words at output 1.
-// `end` reads both back, top row first, as ARGB8888 and as layer words.
+// `request` starts to copy both to memory and returns at once. `finish` waits
+// for them: top row first, as ARGB8888 and as layer words. They stay readable
+// until the next `request` for the same LCD.
 bool begin_screen(int width, int height);
-bool end_screen(std::vector<uint32_t>& pixels, std::vector<uint32_t>& words);
+bool request_screen(int screen);
+bool finish_screen(int screen, const uint32_t*& pixels, const uint32_t*& words);
 
-// Pictures standing in for the two screens until they are cleared.
-bool set_picture(int screen, const uint32_t* argb, int width, int height);
+// Pictures standing in for the two screens until they are cleared. One that
+// was the last one set for its screen is not uploaded again.
+bool set_picture(int screen, const nds_remix::Picture& picture);
 bool has_picture(int screen);
 void clear_pictures();
 struct Placement {

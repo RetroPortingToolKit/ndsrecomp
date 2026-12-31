@@ -5,7 +5,7 @@
 #include <string>
 namespace nds_survivor_present {
 static_assert(nds_survivors::RowWords==12 && nds_survivors::Flags==9 &&
-              nds_survivors::Backdrop==11 && nds_survivors::CompactObj==16);
+              nds_survivors::Backdrop==11 && nds_survivors::CompactObj==16 && nds_survivors::WindowBox==32);
 inline constexpr const char* kNoFlipVertex=R"GLSL(
 #version 430 core
 out vec2 uv;
@@ -142,7 +142,8 @@ vec3 sampleLcd(vec2 point,ivec2 cell){
     }
 #ifdef NDS_REMIX_LAYERS
     Layer slot=world;slot.priority=r(Priority3D);slot.order=1u;
-    layerWord=hidden3d||ahead(top,slot)?LayerOverlay:world.valid?depth3d:LayerBehind;
+    bool box=effects&&(r(Flags)&32u)!=0u;  // nds_survivors::WindowBox
+    layerWord=box||hidden3d||ahead(top,slot)?LayerOverlay:world.valid?depth3d:LayerBehind;
 #endif
     pushLayer(world,top,below);return outputRgb8(master(compose(top,below,effects)));
 }

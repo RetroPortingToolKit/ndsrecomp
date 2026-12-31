@@ -6,7 +6,10 @@
 
 #include "recomp_remix_api.h"
 #include "remix_test_support.h"
+#include "remix_workers.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -452,6 +455,128 @@ void test_scene() {
     CHECK(stderr_text().empty());
 }
 
+// A remix.json in the sandbox; the recording core never reads it.
+std::string package(const char* name, const std::string& json) {
+    const auto root = sandbox() / name;
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "remix.json", std::ios::binary) << json;
+    return root.string();
+}
+
+void test_draws_still() {
+    using nds_remix::draws_still;
+    CHECK(draws_still(R"({"schema_version": 1, "name": "a \"b\": c", "game_id": "ABCD",
+        "overrides": [{"target_path": "world/atmosphere", "hd_scale": 2, "bloom_strength": 0.5}]})"));
+    // Documented to move, whatever the value is.
+    for (const char* key : {"mist_opacity", "mist_color", "weather", "particles_enabled",
+                            "cloud_shadow_speed", "haze_opacity", "archetype", "projection"})
+        CHECK(!draws_still(std::string("{\"schema_version\": 1, \"overrides\": [{\"") + key + "\" : 0}]}"));
+    // Anything this list does not know, and anything it cannot read.
+    CHECK(!draws_still(R"({"schema_version": 1, "sparkle": 1})"));
+    CHECK(!draws_still(R"({"schema_version": 1, "m\u0069st_opacity": 1})"));
+    CHECK(!draws_still(R"({"schema_version": 1, "name": "open)"));
+    CHECK(!draws_still("") && !draws_still("{}"));
+}
+
+// An unchanged picture is not sent again, but only when nothing in the package
+// can move, and any change of picture, layers or scale is sent.
+void test_reuse() {
+    using namespace nds_remix;
+    const std::string still = package("still", R"({"schema_version": 1, "overrides": [{"exposure": 1.1}]})");
+    const std::string moving = package("moving", R"({"schema_version": 1, "overrides": [{"mist_opacity": 0.2}]})");
+    auto top = test_picture(kW, kH, 71);
+    const auto bottom = test_picture(kW, kH, 72);
+    std::vector<std::uint32_t> words(top.size(), 5000u);
+    DepthScale scale{true, true, 1.0f, -512.0f, 256.0f, 100256.0f};
+    Picture source[2]{{top.data(), kW, kH, words.data(), scale}, {bottom.data(), kW, kH}}, shown[2];
+
+    CHECK(activate_package("ABCD", "Test Game", moving.c_str(), nullptr, 0) == RRMX_STATUS_OK);
+    g_spy.frames.clear();
+    process_screens(source, shown);
+    const std::uint64_t first = shown[0].serial;
+    process_screens(source, shown);
+    CHECK(g_spy.frames.size() == 4);
+    CHECK(first && shown[0].serial && shown[0].serial != first);
+
+    CHECK(activate_package("ABCD", "Test Game", still.c_str(), nullptr, 0) == RRMX_STATUS_OK);
+    g_spy.frames.clear();
+    process_screens(source, shown);
+    CHECK(g_spy.frames.size() == 2);
+    const Picture kept[2]{shown[0], shown[1]};
+    CHECK(kept[0].serial != first);  // never the number of an earlier package
+    const std::vector<std::uint32_t> pixels(shown[0].pixels, shown[0].pixels + top.size());
+    process_screens(source, shown);
+    CHECK(g_spy.frames.size() == 2);
+    for (int screen = 0; screen < 2; ++screen)
+        CHECK(shown[screen].pixels == kept[screen].pixels && shown[screen].serial == kept[screen].serial &&
+              shown[screen].width == kW && shown[screen].height == kH);
+    CHECK(std::equal(pixels.begin(), pixels.end(), shown[0].pixels));
+    // One pixel, one word, the scale and the presence of layers all count.
+    std::size_t expected = 2;
+    const auto sent = [&] {
+        process_screens(source, shown);
+        const bool one = g_spy.frames.size() == ++expected && g_spy.frames.back().context % 2 == 1;
+        process_screens(source, shown);
+        return one && g_spy.frames.size() == expected;
+    };
+    top.back() ^= 1u;
+    CHECK(sent());
+    words[777] = kLayerOverlay;
+    CHECK(sent());
+    source[0].scale.far_w += 1.0f;
+    CHECK(sent());
+    source[0].layers = nullptr;
+    CHECK(sent());
+    // A declined frame leaves nothing to reuse.
+    g_spy.decline = true;
+    top[0] ^= 1u;
+    process_screens(source, shown);
+    CHECK(shown[0].pixels == top.data() && shown[0].serial == 0);
+    g_spy.decline = false;
+    process_screens(source, shown);
+    CHECK(g_spy.frames.size() == expected + 2 && shown[0].pixels != top.data());
+    CHECK(activate_package("ABCD", "Test Game", "/packages/test", nullptr, 0) == RRMX_STATUS_OK);
+}
+
+// The screen the GPU still works on is asked for last, and only once.
+void test_late_screen() {
+    using namespace nds_remix;
+    const auto top = test_picture(kW, kH, 81), bottom = test_picture(kW, kH, 82);
+    for (int late = 0; late < 2; ++late) {
+        g_spy.frames.clear();
+        Picture source[2]{{top.data(), kW, kH}, {bottom.data(), kW, kH}}, shown[2];
+        const std::uint32_t* const pixels = source[late].pixels;
+        source[late].pixels = nullptr;
+        std::size_t before = 9;
+        CHECK(process_screens(source, shown, late, [&](Picture& picture) {
+            before = g_spy.frames.size();
+            picture.pixels = pixels;
+            return true;
+        }));
+        CHECK(before == 1 && g_spy.frames.size() == 2);
+        CHECK(shown[0].serial && shown[1].serial);
+        CHECK(!process_screens(source, shown, late, [](Picture&) { return false; }));
+        CHECK(g_spy.frames.size() == 3);
+    }
+}
+
+void test_workers() {
+    nds_remix::Workers workers;
+    for (std::size_t count : {std::size_t(0), std::size_t(1), std::size_t(7), std::size_t(100001)})
+        for (int round = 0; round < 200; ++round) {
+            std::vector<std::uint8_t> seen(count);
+            workers.run(count, 2, [&](std::size_t begin, std::size_t end) {
+                for (std::size_t i = begin; i < end; ++i) ++seen[i];
+            });
+            CHECK(std::size_t(std::count(seen.begin(), seen.end(), 1)) == count);
+        }
+    workers.stop();
+    workers.stop();
+    std::atomic<std::size_t> sum{0};
+    workers.run(1000, 1, [&](std::size_t begin, std::size_t end) { sum += end - begin; });
+    CHECK(sum == 1000);
+}
+
 void test_reactivation_and_version() {
     const int destroyed = g_spy.destroyed;
     CHECK(nds_remix::activate_package("ABCD", nullptr, "/packages/other", nullptr, 0) == RRMX_STATUS_OK);
@@ -590,10 +715,14 @@ int main() {
     test_other_sizes_and_scaling();
     test_depth_scale();
     test_scene();
+    test_draws_still();
+    test_workers();
     test_reactivation_and_version();
     test_device_loss();
     test_screen_pair();
     test_declined_frame();
+    test_reuse();
+    test_late_screen();
     test_half_failure();
     test_shutdown();
     return finish("visual_remix_capture_test");

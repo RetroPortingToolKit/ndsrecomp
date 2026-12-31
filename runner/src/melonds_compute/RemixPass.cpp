@@ -6,7 +6,6 @@
 
 #include <cstdio>
 #include <cstring>
-#include <thread>
 
 namespace nds_remix_pass {
 namespace {
@@ -56,6 +55,14 @@ struct Texture {
 Texture g_color, g_words, g_pictures[2], g_overlays[2];
 GLuint g_native_depth = 0, g_upload = 0;
 bool g_shown[2]{};
+uint64_t g_serial[2]{};
+// Color and words of a finished screen on their way to memory.
+struct Readback {
+    GLuint buffers[2]{};
+    size_t bytes = 0;
+    bool mapped = false;
+};
+Readback g_readbacks[2];
 GLuint g_screen_fbo = 0, g_copy_fbo = 0, g_vao = 0;
 GLuint g_depth_texture_program = 0, g_depth_buffer_program = 0, g_picture_program = 0;
 
@@ -259,6 +266,18 @@ std::string layer_shader(const char* fragment) {
     return text;
 }
 
+namespace {
+void release(Readback& r) {
+    if (!r.mapped) return;
+    for (GLuint buffer : r.buffers) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    r.mapped = false;
+}
+}  // namespace
+
 bool begin_screen(int width, int height) {
     if (width <= 0 || height <= 0) return false;
     if (!g_screen_fbo) glGenFramebuffers(1, &g_screen_fbo);
@@ -279,17 +298,51 @@ bool begin_screen(int width, int height) {
     return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
-bool end_screen(std::vector<uint32_t>& pixels, std::vector<uint32_t>& words) {
+bool request_screen(int screen) {
     SavedState saved;
+    Readback& r = g_readbacks[screen & 1];
+    release(r);
     const int width = g_color.width, height = g_color.height;
-    pixels.resize(size_t(width) * size_t(height));
-    words.resize(pixels.size());
+    const size_t bytes = size_t(width) * size_t(height) * 4u;
+    if (!r.buffers[0]) glGenBuffers(2, r.buffers);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, g_screen_fbo);
-    glReadBuffer(GL_COLOR_ATTACHMENT0);
-    glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, pixels.data());
-    glReadBuffer(GL_COLOR_ATTACHMENT1);
-    glReadPixels(0, 0, width, height, GL_RED_INTEGER, GL_UNSIGNED_INT, words.data());
-    return glGetError() == GL_NO_ERROR;
+    for (int i = 0; i < 2; ++i) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, r.buffers[i]);
+        if (r.bytes != bytes)
+            glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(bytes), nullptr, GL_STREAM_READ);
+        glReadBuffer(GL_COLOR_ATTACHMENT0 + i);
+        if (i == 0)
+            glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, nullptr);
+        else
+            glReadPixels(0, 0, width, height, GL_RED_INTEGER, GL_UNSIGNED_INT, nullptr);
+    }
+    glFlush();
+    const bool ok = glGetError() == GL_NO_ERROR;
+    r.bytes = ok ? bytes : 0;
+    return ok;
+}
+
+bool finish_screen(int screen, const uint32_t*& pixels, const uint32_t*& words) {
+    Readback& r = g_readbacks[screen & 1];
+    if (!r.bytes || r.mapped) return false;
+    GLint pack = 0;
+    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
+    const uint32_t* at[2]{};
+    for (int i = 0; i < 2; ++i) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, r.buffers[i]);
+        at[i] = static_cast<const uint32_t*>(glMapBufferRange(
+            GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(r.bytes), GL_MAP_READ_BIT));
+    }
+    r.mapped = at[0] && at[1];
+    for (int i = 0; i < 2 && !r.mapped; ++i)
+        if (at[i]) {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, r.buffers[i]);
+            glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, GLuint(pack));
+    pixels = at[0];
+    words = at[1];
+    return r.mapped;
 }
 
 namespace {
@@ -307,15 +360,9 @@ void upload_picture(const uint32_t* argb, int width, int height) {
             GLsizeiptr(bytes), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT));
         if (to) {
             const auto* const from = reinterpret_cast<const unsigned char*>(argb);
-            constexpr size_t kParts = 4;
-            const size_t part = bytes / kParts;
-            std::thread helpers[kParts - 1];
-            for (size_t i = 1; i < kParts; ++i)
-                helpers[i - 1] = std::thread([=] {
-                    std::memcpy(to + i * part, from + i * part, i + 1 == kParts ? bytes - i * part : part);
-                });
-            std::memcpy(to, from, part);
-            for (auto& helper : helpers) helper.join();
+            nds_remix::parallel(bytes, [&](size_t begin, size_t end) {
+                std::memcpy(to + begin, from + begin, end - begin);
+            });
             if (glUnmapBuffer(GL_PIXEL_UNPACK_BUFFER)) {
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_BGRA,
                                 GL_UNSIGNED_INT_8_8_8_8_REV, nullptr);
@@ -329,12 +376,18 @@ void upload_picture(const uint32_t* argb, int width, int height) {
 }
 }  // namespace
 
-bool set_picture(int screen, const uint32_t* argb, int width, int height) {
-    if (screen < 0 || screen > 1 || !argb || width <= 0 || height <= 0) return false;
+bool set_picture(int screen, const nds_remix::Picture& picture) {
+    if (screen < 0 || screen > 1 || !picture.pixels || picture.width <= 0 || picture.height <= 0)
+        return false;
+    if (picture.serial && picture.serial == g_serial[screen]) {
+        g_shown[screen] = true;
+        return true;
+    }
     SavedState saved;
-    size_texture(g_pictures[screen], width, height, false);
-    upload_picture(argb, width, height);
+    size_texture(g_pictures[screen], picture.width, picture.height, false);
+    upload_picture(picture.pixels, picture.width, picture.height);
     g_shown[screen] = glGetError() == GL_NO_ERROR;
+    g_serial[screen] = g_shown[screen] ? picture.serial : 0;
     return g_shown[screen];
 }
 
@@ -390,6 +443,12 @@ void stop() {
     }
     if (g_native_depth) glDeleteTextures(1, &g_native_depth);
     if (g_upload) glDeleteBuffers(1, &g_upload);
+    for (Readback& r : g_readbacks) {
+        release(r);
+        if (r.buffers[0]) glDeleteBuffers(2, r.buffers);
+        r = {};
+    }
+    g_serial[0] = g_serial[1] = 0;
     g_native_depth = g_upload = 0;
     if (g_vao) glDeleteVertexArrays(1, &g_vao);
     g_vao = 0;

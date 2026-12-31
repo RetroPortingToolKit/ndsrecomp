@@ -2152,6 +2152,40 @@ bool remix_screens(FrontendPresentation& presentation,
     heights[0] = shown[0].height; heights[1] = shown[1].height;
     return true;
 }
+
+// The menu lays itself out by the size of the picture it is drawn on, so a
+// larger remixed picture would shrink it. Draw it at the screen's own size over
+// black and over white, which gives its color and coverage, and put that over
+// the remixed picture.
+const uint32_t* remix_menu_overlay(RecompRuntimeUi* ui, const uint32_t* pixels,
+                                   int width, int height, int screen_width) {
+    if (!ui || !recomp_runtime_ui_is_open(ui) || !pixels || width <= 0 || height <= 0 ||
+        (width == screen_width && height == kScreenHeight))
+        return runtime_menu_overlay(ui, pixels, width, height);
+    static std::vector<uint32_t> ground, black, picture;
+    const size_t count = size_t(screen_width) * kScreenHeight;
+    ground.assign(count, 0xFF000000u);
+    const uint32_t* drawn = runtime_menu_overlay(ui, ground.data(), screen_width, kScreenHeight);
+    black.assign(drawn, drawn + count);
+    ground.assign(count, 0xFFFFFFFFu);
+    const uint32_t* const white =
+        runtime_menu_overlay(ui, ground.data(), screen_width, kScreenHeight);
+    picture.resize(size_t(width) * size_t(height));
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const size_t from = size_t(y * kScreenHeight / height) * screen_width +
+                                size_t(x) * screen_width / width;
+            const size_t at = size_t(y) * width + x;
+            uint32_t result = 0xFF000000u;
+            for (int shift = 0; shift < 24; shift += 8) {
+                const uint32_t b = black[from] >> shift & 255u, w = white[from] >> shift & 255u;
+                const uint32_t through = w > b ? w - b : 0u;
+                result |= std::min(255u, b + (pixels[at] >> shift & 255u) * through / 255u) << shift;
+            }
+            picture[at] = result;
+        }
+    return picture.data();
+}
 #endif
 
 struct PresentationTicks {
@@ -2341,7 +2375,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
                 const int density=std::clamp(std::max(rows[0],rows[1])/192,1,8);
                 static std::vector<uint32_t> canvas;
                 canvas=compose(from,stride,rows,density);
-                return nds_remix::Picture{runtime_menu_overlay(runtime_ui,canvas.data(),p.width*density,p.height*density),
+                return nds_remix::Picture{remix_menu_overlay(runtime_ui,canvas.data(),p.width*density,p.height*density,p.width),
                     p.width*density,p.height*density};
             });
         }
@@ -2545,6 +2579,15 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         ticks.ok = false;
         return ticks;
     }
+#endif
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (nds_remix::active()) {
+        if (presentation.pip && presentation.pip_main == NdsPipMainScreen::Bottom)
+            bottom_pixels = remix_menu_overlay(runtime_ui, bottom_pixels, bottom_width,
+                                               picture_heights[1], presentation.screen_widths[1]);
+        else top_pixels = remix_menu_overlay(runtime_ui, top_pixels, top_width,
+                                             picture_heights[0], presentation.screen_widths[0]);
+    } else
 #endif
     if(presentation.pip && presentation.pip_main==NdsPipMainScreen::Bottom)
         bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,picture_heights[1]);

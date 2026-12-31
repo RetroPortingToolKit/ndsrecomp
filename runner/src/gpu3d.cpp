@@ -1539,6 +1539,9 @@ void nds_gpu3d_vblank() {
 namespace {
 bool g_depth_view = false;
 nds_remix::DepthScale g_depth_scale{};
+// Held for each screen the 3D engine can feed. A game that draws 3D on both
+// screens draws them in turn, and the two scenes are not one that moves.
+std::array<nds_remix::DepthScale, 2> g_depth_scales{};
 std::vector<nds_remix::ClipSpan> g_depth_spans;
 std::vector<uint32_t> g_depth_scrolled;
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -1579,18 +1582,21 @@ void update_depth_scale() {
         g_depth_spans.push_back(span);
     }
     if (g_depth_spans.empty()) { g_depth_scale = {}; return; }
+    auto& held = g_depth_scales[(nds_powercontrol9() & 0x8000u) ? 0 : 1];
     const auto scale = nds_remix::fit_depth_scale(g_depth_spans, w_buffer);
     // Keep the scale steady while the projection stays the same: rounding in
     // the clip coordinates must not make a still picture breathe. A frame
     // whose polygons all face the camera squarely says nothing new either.
-    if (!scale.valid && g_depth_scale.w_buffer == w_buffer) return;
-    g_depth_scale = nds_remix::settle(g_depth_scale, scale);
+    if (scale.valid || held.w_buffer != w_buffer) held = nds_remix::settle(held, scale);
+    g_depth_scale = held;
 }
 }  // namespace
 
 void nds_gpu3d_set_depth_view(bool enabled) {
     g_depth_view = enabled;
-    if (!enabled) g_depth_scale = {};
+    if (enabled) return;
+    g_depth_scale = {};
+    g_depth_scales = {};
 }
 
 const nds_remix::DepthScale& nds_gpu3d_depth_scale() { return g_depth_scale; }

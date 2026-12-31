@@ -53,6 +53,7 @@ layout(location = 0) out vec4 outColor;
 // side of the 3D layer the visible 2D pixel is on.
 layout(binding = 8) uniform usampler2D tex3dDepth;
 layout(location = 1) out uint outLayer;
+layout(location = 15) uniform uint windowBox;  // hd frame: NdsGpu2dHdFrame
 const uint LayerOverlay = 0x1000000u, LayerBehind = 0x2000000u;
 uint layerWord = LayerOverlay;
 #endif
@@ -218,7 +219,8 @@ vec4 composeAt(vec2 sampleUV, ivec2 dst)
         Layer slot = top;
         slot.priority = priority3d;
         slot.order = order3d;
-        if ((topTexel.y & 64u) == 0u && !ahead(top, slot)) {
+        if ((topTexel.y & 64u) == 0u && !ahead(top, slot) &&
+            !(windowBox != 0u && top.effects)) {
             layerWord = LayerBehind;
             if (!off && round(texelFetch(tex3dHi, ivec2(sx, dstHi.y), 0).a * 31.0) != 0.0)
                 layerWord = texelFetch(tex3dDepth, ivec2(sx, dstHi.y), 0).r;
@@ -315,7 +317,9 @@ vec4 composeAt(vec2 sampleUV, ivec2 dst)
     Layer slot = top;
     slot.priority = priority3d;
     slot.order = 1u;
-    if ((object.r & 64u) == 0u && !ahead(top, slot))
+    bool box = rasterMode != 0u && effectsEnabled &&
+        (texelFetch(texRaster, ivec2(0, dst.y), 0).x & 0x80000000u) != 0u;
+    if ((object.r & 64u) == 0u && !ahead(top, slot) && !box)
         layerWord = alpha3d != 0u
             ? texelFetch(tex3dDepth, ivec2(sourceX, dstHi.y), 0).r : LayerBehind;
 #endif

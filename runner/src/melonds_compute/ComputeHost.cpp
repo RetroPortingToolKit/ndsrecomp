@@ -533,6 +533,8 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
             program = g_layer_program;
         glActiveTexture(GL_TEXTURE8);
         glBindTexture(GL_TEXTURE_2D, finished.scale.valid ? g_layer_depth : 0);
+        if (program == g_layer_program)
+            glProgramUniform1ui(program, 15, hd_active && hd.window_box ? 1u : 0u);
     }
 #endif
     glUseProgram(program);
@@ -587,18 +589,19 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
     glBindVertexArray(g_present_vao);
 #if defined(NDS_ENABLE_VISUAL_REMIX)
     if (remix) {
-        static std::vector<uint32_t> pixels, words;
+        const uint32_t *pixels = nullptr, *words = nullptr;
         if (program == g_layer_program) {
             glUniform1ui(14, 1u);
             const bool drawn = nds_remix_pass::begin_screen(width * int(scale), 192 * int(scale));
             if (drawn) glDrawArrays(GL_TRIANGLES, 0, 3);
-            const bool read = drawn && nds_remix_pass::end_screen(pixels, words);
+            const bool read = drawn && nds_remix_pass::request_screen(0) &&
+                nds_remix_pass::finish_screen(0, pixels, words);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             if (!read) return false;
-            finished.pixels = pixels.data();
+            finished.pixels = pixels;
             finished.width = width * int(scale);
             finished.height = 192 * int(scale);
-            if (finished.scale.valid) finished.layers = words.data();
+            if (finished.scale.valid) finished.layers = words;
         }
         const nds_remix::Picture shown = remix(finished);
         // The hook sizes the bottom window's texture; an SDL renderer on OpenGL
@@ -609,7 +612,7 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
         place.y = viewport.y;
         place.width = viewport.width;
         place.height = viewport.height;
-        const bool presented = nds_remix_pass::set_picture(0, shown.pixels, shown.width, shown.height) &&
+        const bool presented = nds_remix_pass::set_picture(0, shown) &&
                                nds_remix_pass::draw_picture(0, place);
         nds_remix_pass::clear_pictures();
         if (!presented) return false;

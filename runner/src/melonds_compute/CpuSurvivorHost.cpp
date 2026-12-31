@@ -197,8 +197,9 @@ namespace {
 GLuint layerProgram{};
 std::vector<uint32_t> remixPixels[2],remixLayers[2];
 
-// One finished screen without overlays, at the internal resolution.
-bool readScreen(const Frame& f,int screen,nds_remix::Picture& out){
+// Draw one finished screen without overlays, at the internal resolution, and
+// start its copy to memory.
+bool requestScreen(const Frame& f,int screen,nds_remix::Picture& out){
     Source* source=findSource(f);if(!source)return false;
     if(!layerProgram){
         const auto text=nds_remix_pass::layer_shader(nds_survivor_present::kFragment);
@@ -211,9 +212,15 @@ bool readScreen(const Frame& f,int screen,nds_remix::Picture& out){
     GLint target{};glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&target);
     bind(8,source->hasDepth?source->depth:0);
     if(!draw(f,screen,false,false,source,GLuint(target),width*scale,192*scale,true,nullptr,nullptr,1,0,0,255,layerProgram)||
-       !nds_remix_pass::end_screen(remixPixels[screen],remixLayers[screen]))return false;
-    out={remixPixels[screen].data(),width*scale,192*scale};
-    if(source->hasDepth){out.layers=remixLayers[screen].data();out.scale=source->depthScale;}
+       !nds_remix_pass::request_screen(screen))return false;
+    out={nullptr,width*scale,192*scale};
+    if(source->hasDepth)out.scale=source->depthScale;
+    return true;
+}
+bool finishScreen(int screen,nds_remix::Picture& picture){
+    const uint32_t* words{};
+    if(!nds_remix_pass::finish_screen(screen,picture.pixels,words))return false;
+    if(picture.scale.valid)picture.layers=words;
     return true;
 }
 }
@@ -222,20 +229,36 @@ void nds_survivor_host_remix(const Frame* f){
     nds_remix_pass::clear_pictures();
     if(!active||!f||!nds_remix::active()||!nds_compute_host_make_current())return;
     nds_remix::Picture source[2],shown[2];
+    int gpuScreen=-1;
     for(int screen=0;screen<2;++screen){
         if(!f->native_base[screen])return;
-        if(f->needs_gpu[screen]&&!f->capture){if(!readScreen(*f,screen,source[screen]))return;continue;}
+        if(f->needs_gpu[screen]&&!f->capture){
+            // The 3D engine feeds one screen, unless the game switches the
+            // screens within a frame.
+            if(gpuScreen>=0&&!finishScreen(gpuScreen,source[gpuScreen]))return;
+            if(!requestScreen(*f,screen,source[screen]))return;
+            gpuScreen=screen;continue;
+        }
         // A 2D screen is finished on the CPU, at native size.
         const int width=std::clamp<int>(f->widths[screen],256,kNdsMaxAdaptiveWidth);
         remixPixels[screen].assign(size_t(width)*192,0xFF000000u);
         for(int y=0;y<192;++y)
             std::copy_n(f->native_base[screen]+y*256,256,remixPixels[screen].data()+y*width+(width-256)/2);
         source[screen]={remixPixels[screen].data(),width,192};
+        // A captured 3D picture, or the 3D layer of a frame that captures.
+        const auto layers=nds_gpu2d_picture_layers(screen,256);
+        if(!layers.words)continue;
+        remixLayers[screen].assign(size_t(width)*192,nds_remix::kLayerOverlay);
+        for(int y=0;y<192;++y)
+            std::copy_n(layers.words+y*256,256,remixLayers[screen].data()+y*width+(width-256)/2);
+        source[screen].layers=remixLayers[screen].data();source[screen].scale=layers.scale;
     }
-    nds_remix::process_screens(source,shown);
+    // The CPU's screen is remixed while the GPU finishes the other one.
+    if(!nds_remix::process_screens(source,shown,gpuScreen,
+        [=](nds_remix::Picture& late){return finishScreen(gpuScreen,late);}))return;
     for(int screen=0;screen<2;++screen)
         if(shown[screen].pixels!=source[screen].pixels&&
-           !nds_remix_pass::set_picture(screen,shown[screen].pixels,shown[screen].width,shown[screen].height)){
+           !nds_remix_pass::set_picture(screen,shown[screen])){
             nds_remix_pass::clear_pictures();return;
         }
 }

@@ -96,7 +96,7 @@ so the adapter remixes each LCD on its own:
 - With a package enabled: at present time each LCD's finished picture is handed
   to its context and the core's picture is shown in its place, at whatever size
   the core returns. The runtime menu, the stylus and notices are drawn over the
-  remixed picture. Screen layout, supersampling and the touch mapping are
+  remixed picture at their usual size. Screen layout, supersampling and the touch mapping are
   unchanged. With frame interpolation on, the blended in-between pictures pass
   through the remix too.
 
@@ -111,12 +111,30 @@ high definition with OpenGL keeps doing so:
   drawn into the same place on the window. This covers separate windows, the
   picture-in-picture view and the single-view presenter.
 - On the SDL path the picture is the one SDL would have uploaded.
-- The readback waits for the GPU, so the picture shown is always the current
-  one and both screens belong to the same frame. That wait is the price of a
-  remix on the OpenGL paths. It grows with the internal resolution, the wide
-  width and the size the package asks for, so a wide screen at a high internal
-  resolution with an upscaling package can miss full speed. A lower internal
-  resolution helps then.
+- The picture shown is always the current one, never the previous frame, and
+  both screens belong to the same frame. The game therefore waits for the GPU
+  and the core before it presents. That is the price of a remix. It grows with
+  the internal resolution, the wide width and the size the package asks for; a
+  lower internal resolution or a package with a smaller `hd_scale` helps when
+  the machine is not fast enough.
+
+### Speed
+
+- When only one screen needs the GPU readback, the other one is remixed while
+  the GPU finishes. The two contexts are never used at the same time: the
+  interface does not say that this is allowed.
+- The copy, depth and mask of a picture are made in one pass, in small blocks
+  shared with a few helper threads (`runner/src/remix_workers.h`). They exist
+  only while a remix is active.
+- A result is shown again without asking the core when the picture, its layers
+  and its distance scale are all identical to the last ones **and** the package
+  only has settings that draw still. A map or menu on one screen then costs a
+  comparison. The adapter reads the setting names in `remix.json` for this
+  (`draws_still()` in `runner/src/nds_remix.cpp`). Only names that the package
+  format documents without motion count. Mist, haze, weather, particles, moving
+  clouds, and any name the list does not know keep the core running on every
+  frame, whatever their value is. The test runs the linked core on such a
+  package and requires the same picture each time.
 
 ### Depth and HUD mask
 
@@ -134,8 +152,16 @@ renderers, never guessed from colors:
   store depth.
 - **2D in front of the 3D layer:** depth 0, and marked in `hud_mask_argb`.
   This is the HUD, text and menus.
+- **A box darkened behind text:** also depth 0 and marked, as far as the window
+  reaches. The registers have to say so without doubt: see the limits below.
 - **2D seen through an empty 3D layer:** depth 1, not marked. This is a
   background image behind the scene.
+- **A captured 3D picture:** games that show 3D on both screens draw one screen
+  per frame and show a capture of the previous one on the other. The depth and
+  mask are kept beside the captured pixels in VRAM banks A to D and used where
+  the capture is shown again, as a bitmap background, as bitmap sprites or
+  directly. They count only while VRAM still holds the captured color, so a
+  pixel the game has written over since is never given old depth.
 - **No 3D in the picture:** depth 0 everywhere and no mask, so a flat screen is
   never treated as something far away.
 
@@ -144,7 +170,8 @@ that is nearer. Many games place the far plane far behind everything they draw
 or have none, which would leave the whole scene at almost 0. A sky dome that
 stands several times farther away than the rest is left out of that distance
 and lands at 1. The distance follows the scene in small steps, so the depth
-does not pump when the camera turns.
+does not pump when the camera turns. Each screen has its own scale, so two
+different scenes on the two screens do not disturb each other.
 
 No sprite, layer or 3D draw list is submitted, and no camera matrices.
 
@@ -155,12 +182,14 @@ No sprite, layer or 3D draw list is submitted, and no camera matrices.
   digests see the unmodified picture.
 - A HUD that a game draws with 3D polygons is part of the 3D layer. It gets the
   depth of those polygons and is not in the mask.
-- A frame that uses display capture is submitted flat on both screens. Games
-  that show 3D on both screens draw one screen per frame and show a captured
-  picture on the other, and no depth belongs to that one.
-- Darkening the 3D layer through a window, often used as the box behind text,
-  is an effect on the 3D pixel and not a layer. The text is masked, the darkened
-  box is not.
+- The depth of a captured picture is kept at the DS resolution, like the
+  captured picture itself. It is not part of a save state: after loading one, a
+  captured picture is flat until the game captures again. A capture that the
+  game copies to another place in VRAM is flat too.
+- Darkening or brightening the 3D layer inside a window is an effect on the 3D pixel and not a
+  layer. It is taken as a text box only when a rectangular window switches the effect on
+  and the area outside all windows has it off. A game that darkens or fades the
+  whole 3D picture is not affected, and that picture stays part of the scene.
 - Where a translucent 2D layer is blended with the 3D layer, the pixel belongs
   to the layer in front.
 - The world view of the single-screen layout is one picture made of both
@@ -195,7 +224,12 @@ No sprite, layer or 3D draw list is submitted, and no camera matrices.
   each receives, depth and mask from the layer words, depth that belongs to the
   picture it came with, flat pictures, the distance scale for both depth
   formats, other picture sizes, a core that returns a larger or translucent
-  picture, device loss, a half-failed activation, and shutdown. It links the adapter with no renderer at all.
+  picture, device loss, a half-failed activation, and shutdown. Also when a
+  result may be reused and when not, the order of the two screens, and the
+  helper threads. It links the adapter with no renderer at all.
+- `visual_remix_layers_test`: the real 2D engines, VRAM and software 3D
+  renderer. 3D on both screens through display capture, overwritten captures,
+  the text box rule, and an unchanged picture and VRAM with recording on.
 - `visual_remix_stub_test`: the default link. Notice path and untouched version
   text.
 - `visual_remix_sample_test`: the public sample core, malformed and mismatched

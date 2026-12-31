@@ -121,6 +121,21 @@ ndsrecomp_link_tomlpp(visual_remix_sample_test)
 ndsrecomp_link_mods(visual_remix_sample_test)
 add_test(NAME visual_remix_sample_test COMMAND visual_remix_sample_test)
 
+# The words the renderers record, from the real 2D engine, video memory and the
+# software 3D renderer.
+if(TARGET video_savestate_test)
+    get_target_property(_remix_video video_savestate_test SOURCES)
+    get_target_property(_remix_video_includes video_savestate_test INCLUDE_DIRECTORIES)
+    list(REMOVE_ITEM _remix_video tests/video_savestate_test.cpp tests/video_savestate_test_stubs.cpp)
+    add_executable(visual_remix_layers_test "${_remix_tests}/remix_layers_test.cpp" ${_remix_video})
+    target_include_directories(visual_remix_layers_test PRIVATE ${_remix_video_includes})
+    target_compile_definitions(visual_remix_layers_test PRIVATE
+        NDS_BUILD_VIDEO_SAVESTATE_TEST=1 NDS_ENABLE_VISUAL_REMIX=1)
+    target_link_libraries(visual_remix_layers_test PRIVATE nds_headroom)
+    add_test(NAME visual_remix_layers_test COMMAND visual_remix_layers_test)
+    set_tests_properties(visual_remix_layers_test PROPERTIES TIMEOUT 60)
+endif()
+
 if(RECOMP_REMIX_CORE_DIR)
     _nds_remix_test(visual_remix_core_test remix_adapter_test.cpp recomp-remix-core::core)
     target_compile_definitions(visual_remix_core_test PRIVATE RRMX_TEST_CORE=2)

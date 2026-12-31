@@ -171,7 +171,50 @@ struct LayerRecord {
     std::vector<uint32_t> wide_depth;             // beside g_wide_3d_frame
     uint16_t wide_width = 0;
     nds_remix::DepthScale scale{};
-    bool capture = false;
+    std::array<nds_remix::DepthScale, 4> captured_scale{}; // per VRAM bank
+};
+// What a row of LayerRecord::rows holds. kRowCaptured + bank: a picture that
+// display capture wrote to that bank.
+constexpr uint8_t kRowLive = 1, kRowCaptured = 2;
+
+// The layer words of the pictures display capture wrote, beside VRAM banks A
+// to D. A word counts only while the bank still holds the captured color, so
+// whatever a game writes over a picture is not mistaken for it. Written where
+// the capture itself lands, on the scheduler thread.
+constexpr uint32_t kNotCaptured = 0xFFFFFFFFu;
+struct CapturedBank {
+    bool any = false;
+    std::vector<uint32_t> words;   // one per 16-bit pixel
+    std::vector<uint16_t> colors;
+    nds_remix::DepthScale scale{};
+};
+std::array<CapturedBank, 4> g_captured;
+
+uint32_t captured_word(const uint8_t* pixel, uint16_t color, int* from) {
+    for (int bank = 0; bank < 4; ++bank) {
+        const CapturedBank& captured = g_captured[bank];
+        if (captured.words.empty() || !pixel) continue;
+        const uint8_t* const base = nds_vram_bank_data(bank);
+        if (pixel < base || pixel >= base + 0x20000) continue;
+        const size_t at = static_cast<size_t>(pixel - base) / 2u;
+        if (captured.words[at] == kNotCaptured || captured.colors[at] != color)
+            return kNotCaptured;
+        *from = bank;
+        return captured.words[at];
+    }
+    return kNotCaptured;
+}
+
+// The captured pixels one engine shows on one line.
+struct CapturedLine {
+    std::array<std::array<uint32_t, 256>, 2> bg{};  // BG2, BG3
+    std::array<uint32_t, 256> obj{};
+    int bank = -1;
+    void clear() {
+        for (auto& line : bg) line.fill(kNotCaptured);
+        obj.fill(kNotCaptured);
+        bank = -1;
+    }
 };
 bool g_layer_view = false;
 std::array<LayerRecord, 2> g_layer_record;
@@ -184,6 +227,13 @@ void forget_layers() {
         record.wide_width = 0;
     }
     g_wide_layers_width[0] = g_wide_layers_width[1] = 0;
+    // Allocated here, where no line is being drawn, and not at the first capture.
+    for (auto& captured : g_captured) {
+        captured = {};
+        if (!g_layer_view) continue;
+        captured.words.assign(0x10000u, kNotCaptured);
+        captured.colors.assign(0x10000u, 0u);
+    }
 }
 
 // `top` is the visible pixel, `shown` whether the window lets the 3D layer
@@ -765,7 +815,9 @@ void decode_affine_line(const Unit& u, int engine, int bg, int y,
 
 void decode_extended_line(const Unit& u, int engine, int bg, int y,
                           const uint8_t* palette,
-                          const NdsVramRendererView& vram, BgLine& out) {
+                          const NdsVramRendererView& vram, BgLine& out,
+                          [[maybe_unused]] uint32_t* captured = nullptr,
+                          [[maybe_unused]] int* captured_bank = nullptr) {
     const uint16_t cnt = u.bgcnt[bg];
     setup_affine_output(u, bg, out);
 
@@ -807,6 +859,13 @@ void decode_extended_line(const Unit& u, int engine, int bg, int y,
                 const uint16_t color = bg_view16(
                     vram, engine, bitmap_base + (pixel << 1u));
                 if (color & 0x8000u) out.color[x] = color;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+                if (captured && (color & 0x8000u)) {
+                    const uint32_t at = bitmap_base + (pixel << 1u);
+                    const uint8_t* const data = vram.bg[(at >> 14u) & (engine ? 7u : 31u)];
+                    if (data) captured[x] = captured_word(data + (at & 0x3FFFu), color, captured_bank);
+                }
+#endif
             } else {
                 const uint8_t index =
                     bg_view8(vram, engine, bitmap_base + pixel);
@@ -877,7 +936,8 @@ void decode_extended_line(const Unit& u, int engine, int bg, int y,
 
 void decode_bg_line(const Unit& u, int engine, int bg, int y,
                     const uint8_t* palette,
-                    const NdsVramRendererView& vram, BgLine& out) {
+                    const NdsVramRendererView& vram, BgLine& out,
+                    uint32_t* captured = nullptr, int* captured_bank = nullptr) {
     switch (bg_kind(u, bg)) {
         case BgKind::Text:
             decode_text_line(u, engine, bg, y, palette, vram, out);
@@ -886,7 +946,8 @@ void decode_bg_line(const Unit& u, int engine, int bg, int y,
             decode_affine_line(u, engine, bg, y, palette, vram, out);
             break;
         case BgKind::Extended:
-            decode_extended_line(u, engine, bg, y, palette, vram, out);
+            decode_extended_line(u, engine, bg, y, palette, vram, out,
+                                 captured, captured_bank);
             break;
         default:
             out.color.fill(0u);
@@ -950,7 +1011,9 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                      const uint8_t* oam, const uint8_t* palette,
                      const NdsVramRendererView& vram,
                      uint8_t* obj_window = nullptr,
-                     int hud_anchor = -1, int hud_center_width = -1, bool world_objects = false) {
+                     int hud_anchor = -1, int hud_center_width = -1, bool world_objects = false,
+                     [[maybe_unused]] uint32_t* captured = nullptr,
+                     [[maybe_unused]] int* captured_bank = nullptr) {
     const bool anchor=hud_anchor<0?g_adaptive_hud_anchor:hud_anchor!=0;
     const int center_width=hud_center_width<0?g_adaptive_hud_center_width:hud_center_width;
     std::fill_n(out, out_width, Pixel{});
@@ -1088,6 +1151,9 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                 const int screen_x=output_sx+dx;
                 if(screen_x<0||screen_x>=out_width)continue;
                 uint16_t color=0; uint8_t index=0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+                uint32_t captured_at=0;
+#endif
                 if(mode==3){
                     const uint32_t bitmap_alpha = (a2 >> 12) & 0xFu;
                     if (!bitmap_alpha) continue;
@@ -1103,6 +1169,9 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                     }
                     color=obj_view16(vram,engine,base);
                     if(!(color&0x8000u))continue;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+                    captured_at=base;
+#endif
                 }else{
                     uint32_t tile_index=tile;
                     if(u.dispcnt&0x10u) {
@@ -1132,6 +1201,15 @@ void render_obj_line(const Unit& u, int engine, int line_y, Pixel* out,
                 Pixel p{rgb6(color), 0x10u, alpha,
                         static_cast<uint8_t>(priority), 0, true};
                 if(mode==3)p.alpha=static_cast<uint8_t>(std::min(16u,((a2>>12)&0xFu)+1u));
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+                // The pixel put_obj is about to let win.
+                if(captured && mode==3 &&
+                   (!out[screen_x].valid || p.priority<=out[screen_x].priority)) {
+                    const uint8_t* const data=vram.obj[(captured_at>>14u)&(engine?7u:15u)];
+                    captured[screen_x]=data
+                        ? captured_word(data+(captured_at&0x3FFFu),color,captured_bank) : kNotCaptured;
+                }
+#endif
                 put_obj(out,out_width,screen_x,p);
             }
     }
@@ -1169,6 +1247,52 @@ uint32_t compose(const Unit& u, const Pixel& top, const Pixel& below,
     return c;
 }
 
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Whether this engine can show a picture that display capture wrote: directly
+// from VRAM, as a direct-color bitmap background or as bitmap sprites.
+bool may_show_captured(const Unit& u, int engine, const NdsVramRendererView& vram) {
+    const auto holds = [](const uint8_t* data) {
+        for (int bank = 0; data && bank < 4; ++bank) {
+            const uint8_t* const base = nds_vram_bank_data(bank);
+            if (g_captured[bank].any && data >= base && data < base + 0x20000)
+                return true;
+        }
+        return false;
+    };
+    const uint32_t mode = (u.dispcnt >> 16) & (engine ? 1u : 3u);
+    if (mode == 2u) return holds(nds_vram_bank_data((u.dispcnt >> 18) & 3u));
+    if (mode != 1u) return false;
+    bool bitmap = false;
+    for (int bg = 2; bg < 4; ++bg)
+        bitmap = bitmap || ((u.dispcnt & (0x100u << bg)) && bg_kind(u, bg) == BgKind::Extended &&
+                            (u.bgcnt[bg] & 0x84u) == 0x84u);
+    if (bitmap && std::any_of(std::begin(vram.bg), std::end(vram.bg), holds)) return true;
+    return (u.dispcnt & 0x1000u) && std::any_of(std::begin(vram.obj), std::end(vram.obj), holds);
+}
+
+// The word of a pixel on a line that shows a captured picture. `target` is the
+// layer bit of the picture found so far on this line.
+uint32_t captured_layer_word(const Pixel& top, int x, const CapturedLine& captured,
+                             const Unit& u, uint8_t active) {
+    uint32_t word = kNotCaptured;
+    if (top.order == 0u && top.target == 0x10u) {
+        if (top.alpha >= 1u && top.alpha <= 16u) word = captured.obj[x];
+    } else if (top.order >= 3u && top.order <= 4u) {
+        word = captured.bg[top.order - 3u][x];
+    }
+    if (word != kNotCaptured) return word;
+    // Behind every captured background, or nothing but the backdrop.
+    bool behind = top.order == 5u;
+    for (int bg = 2; bg < 4 && !behind; ++bg)
+        behind = (active & (1u << bg)) && captured.bg[bg - 2][x] == kNotCaptured &&
+            (u.bgcnt[bg] & 0x84u) == 0x84u && bg_kind(u, bg) == BgKind::Extended &&
+            top.order != bg + 1 &&
+            ((u.bgcnt[bg] & 3u) < top.priority ||
+             ((u.bgcnt[bg] & 3u) == top.priority && bg + 1 < top.order));
+    return behind ? nds_remix::kLayerBehind : nds_remix::kLayerOverlay;
+}
+#endif
+
 // ---- Per-line latch and per-render scratch --------------------------------
 // A line render is a pure function of a latched register snapshot plus the
 // memory views; it never reads g_unit and never mutates guest state. The
@@ -1180,6 +1304,10 @@ struct LineScratch {
     std::array<uint32_t, 256> comp6{};
     std::array<Pixel, 256> obj{};
     std::array<uint8_t, 256> obj_window{};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    CapturedLine captured;
+    std::array<uint32_t, 256> layers{};
+#endif
     std::array<Pixel,nds_survivors::MaxWidth> survivor_obj{};
     std::array<uint8_t,nds_survivors::MaxWidth> survivor_window{};
     // Profiling accumulators, merged into the module counters at a drain so
@@ -1237,6 +1365,11 @@ struct LineJob {
     uint32_t capture_dstaddr = 0;
     uint32_t capture_dstbank = 0;
     uint32_t capture_count = 0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // The layer words of those pixels, while something asks for them.
+    std::array<uint32_t, 256> capture_words{};
+    bool captured[2]{};  // this engine may show an earlier capture
+#endif
 };
 
 // The set of BG layers this engine decodes on this line. Single source of
@@ -1260,13 +1393,23 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                    const uint8_t* oam, const NdsVramRendererView& vram,
                    const uint32_t* line3d, bool bg0_3d, uint32_t* out,
                    LineScratch& sc, [[maybe_unused]] const uint32_t* depth3d,
-                   [[maybe_unused]] uint32_t* layers) {
+                   [[maybe_unused]] uint32_t* layers,
+                   [[maybe_unused]] bool show_captured) {
     std::array<Pixel,256>& obj = sc.obj;
     std::array<uint8_t,256>& obj_window = sc.obj_window;
     const auto obj_start = profiling() ? std::chrono::steady_clock::now()
                                        : std::chrono::steady_clock::time_point{};
+    uint32_t* captured_obj = nullptr;
+    int* captured_bank = nullptr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (show_captured) {
+        sc.captured.clear();
+        captured_obj = sc.captured.obj.data();
+        captured_bank = &sc.captured.bank;
+    }
+#endif
     render_obj_line(u, engine, y, obj.data(), 256, oam, palette, vram,
-                    obj_window.data());
+                    obj_window.data(), -1, -1, false, captured_obj, captured_bank);
     if (profiling()) {
         sc.obj_ns += static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1280,15 +1423,25 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
     const uint8_t active_mask = bg_active_mask(u, bg0_3d);
     for (int bg = 0; bg < 4; ++bg)
         if (active_mask & (1u << bg)) active_bgs[bg_count++] = bg;
-    for (size_t i = 0; i < bg_count; ++i)
+    for (size_t i = 0; i < bg_count; ++i) {
+        uint32_t* captured_bg = nullptr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if (show_captured && active_bgs[i] >= 2)
+            captured_bg = sc.captured.bg[active_bgs[i] - 2].data();
+#endif
         decode_bg_line(u, engine, active_bgs[i], y, palette, vram,
-                       bg_lines[i]);
+                       bg_lines[i], captured_bg, captured_bank);
+    }
     const uint8_t prio3d = static_cast<uint8_t>(u.bgcnt[0] & 3u);
     auto ahead = [](const Pixel& a, const Pixel& b) {
         return a.priority < b.priority ||
                (a.priority == b.priority && a.order < b.order);
     };
     const NdsGpu2dWindowState window_state{u.dispcnt, u.win};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    const bool box = layers && nds_gpu2d_window_box(window_state, u.bldcnt, u.evy,
+                                                    show_captured ? 0x1Cu : 0x01u);
+#endif
     for (int x = 0; x < 256; ++x) {
         const uint8_t window_mask = nds_gpu2d_window_mask(
             window_state, static_cast<uint8_t>(x), static_cast<uint8_t>(y),
@@ -1317,7 +1470,9 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
         if (obj[x].valid && (window_mask & 0x10u)) push(obj[x]);
 #if defined(NDS_ENABLE_VISUAL_REMIX)
         if (layers)
-            layers[x] = layer_word(top, (window_mask & 0x01u) != 0u, prio3d, depth3d[x]);
+            layers[x] = box && (window_mask & 0x20u) ? nds_remix::kLayerOverlay
+                : show_captured ? captured_layer_word(top, x, sc.captured, u, active_mask)
+                : layer_word(top, (window_mask & 0x01u) != 0u, prio3d, depth3d[x]);
 #endif
         out[x] = compose(u, top, below, (window_mask & 0x20u) != 0u);
     }
@@ -1576,7 +1731,12 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         render_survivor_line(job,sc);return;
     }
 
-    if (line_general_path(u, engine, bg0_3d, cap)) {
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    const bool show_captured = job.captured[engine];
+#else
+    constexpr bool show_captured = false;
+#endif
+    if (line_general_path(u, engine, bg0_3d, cap) || show_captured) {
         // General path: mirror melonDS DrawScanline ordering — composite
         // (when the display or capture consumes it), display-mode mux,
         // capture, master brightness on every mode except screen-off.
@@ -1587,16 +1747,49 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         const uint32_t* depth3d = nullptr;
         uint32_t* layers = nullptr;
 #if defined(NDS_ENABLE_VISUAL_REMIX)
-        if (engine == 0 && mode == 1u && job.depth3d) {
-            auto& record = g_layer_record[job.buffer];
-            depth3d = job.depth3d;
-            layers = record.words[job.screen[0]].data() + y * 256;
-            record.rows[job.screen[0]][y] = 1u;
-        }
+        if (engine == 0 && line3d) depth3d = job.depth3d;
+        if ((engine == 0 && need_comp && depth3d) || (show_captured && mode == 1u))
+            layers = sc.layers.data();
 #endif
         if (need_comp)
             compose_line6(engine, y, u, palette, oam, vram, line3d,
-                          bg0_3d, comp6.data(), sc, depth3d, layers);
+                          bg0_3d, comp6.data(), sc, depth3d, layers,
+                          show_captured && mode == 1u);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        // The words of source A go with the captured pixels. A capture that
+        // takes only source B copies a picture that is already in VRAM.
+        if (cap) {
+            const bool from_a = ((u.capture >> 29) & 3u) != 1u;
+            for (uint32_t i = 0; i < 256u; ++i)
+                job.capture_words[i] = !from_a || !depth3d ? kNotCaptured
+                    : !(u.capture & 0x01000000u) ? sc.layers[i]
+                    : line3d && (line3d[i] >> 24) ? std::min(depth3d[i], 0x00FFFFFFu)
+                    : nds_remix::kLayerBehind;
+        }
+        // Which picture this line belongs to, if it is part of a 3D one.
+        uint8_t row = layers && mode == 1u ? kRowLive : 0u;
+        if (show_captured) {
+            int bank = sc.captured.bank;
+            if (mode == 2u) {
+                const uint32_t shown = (u.dispcnt >> 18) & 3u;
+                const uint8_t* const data = nds_vram_lcdc_mapped(shown)
+                    ? nds_vram_bank_data(shown) + (y * 256u) * 2u : nullptr;
+                bank = -1;
+                for (int x = 0; data && x < 256; ++x) {
+                    const uint32_t word = captured_word(data + x * 2u,
+                        uint16_t(data[x * 2u] | (data[x * 2u + 1u] << 8)), &bank);
+                    sc.layers[x] = word == kNotCaptured ? nds_remix::kLayerOverlay : word;
+                }
+            }
+            row = bank < 0 ? 0u : static_cast<uint8_t>(kRowCaptured + bank);
+        }
+        if (row) {
+            auto& record = g_layer_record[job.buffer];
+            std::copy(sc.layers.begin(), sc.layers.end(),
+                      record.words[job.screen[engine]].data() + y * 256);
+            record.rows[job.screen[engine]][y] = row;
+        }
+#endif
         const uint32_t mbmode = u.master_bright >> 14;
         const uint32_t mb = std::min<uint32_t>(16, u.master_bright & 0x1Fu);
         auto bright = [&](uint32_t c6) {
@@ -1975,9 +2168,16 @@ void latch_line(int y, LineJob& job) {
             for (auto& rows : record.rows) rows.fill(0u);
             record.scale = nds_gpu3d_depth_scale();
             record.wide_width = 0;
-            record.capture = false;
+            for (int bank = 0; bank < 4; ++bank)
+                record.captured_scale[bank] = g_captured[bank].scale;
         }
-        record.capture = record.capture || job.cap || job.unit[0].capture_latch;
+        // A live 3D layer has its own depth; its engine shows no captured one.
+        for (int e = 0; e < 2; ++e)
+            job.captured[e] = job.vram[e] &&
+                !(e == 0 && job.bg0_3d && ((job.unit[0].dispcnt >> 16) & 3u) == 1u) &&
+                may_show_captured(job.unit[e], e, *job.vram[e]);
+    } else {
+        job.captured[0] = job.captured[1] = false;
     }
 #endif
     if(g_survivors_enabled&&y==0) {
@@ -2018,6 +2218,10 @@ void latch_line(int y, LineJob& job) {
             row[Flags]|=CompactObj;
             row[Backdrop]=rgb6(view16(job.palette[0],0));
         }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if(needs&&g_layer_view&&nds_gpu2d_window_box({u.dispcnt,u.win},u.bldcnt,u.evy,0x01u))
+            row[Flags]|=WindowBox;
+#endif
         if(needs&&!frame.capture)frame.needs_gpu[job.screen[0]]=true;
         frame.widths[job.screen[0]]=std::max<uint16_t>(frame.widths[job.screen[0]],width);
         frame.lines=std::max<uint16_t>(frame.lines,y+1);
@@ -2046,6 +2250,24 @@ void latch_line(int y, LineJob& job) {
             std::copy_n(line3d, 256, job.line3d_storage.data());
             job.line3d = job.line3d_storage.data();
         }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if (g_layer_view && line3d && (job.bg0_3d || capture_uses_3d) &&
+            g_layer_record[job.buffer].scale.valid && nds_gpu3d_display_visible()) {
+            const uint16_t wide_width = nds_gpu3d_output_width();
+            if (const uint32_t* const depth = nds_gpu3d_wide_depth_line(y)) {
+                std::copy_n(depth + (wide_width - 256u) / 2u, 256,
+                            job.depth3d_storage.data());
+                job.depth3d = job.depth3d_storage.data();
+                if (job.bg0_3d && wide_width > 256u && wide_width <= kMaxAdaptiveWidth) {
+                    auto& record = g_layer_record[job.buffer];
+                    record.wide_depth.resize(size_t(wide_width) * 192u);
+                    std::copy_n(depth, wide_width,
+                                record.wide_depth.data() + size_t(y) * wide_width);
+                    record.wide_width = wide_width;
+                }
+            }
+        }
+#endif
         if (job.bg0_3d) {
             const uint16_t wide_width = nds_gpu3d_output_width();
             if (wide_width > 256u &&
@@ -2062,23 +2284,6 @@ void latch_line(int y, LineJob& job) {
                 }
                 g_wide_3d_width[job.buffer] = wide_width;
             }
-#if defined(NDS_ENABLE_VISUAL_REMIX)
-            if (g_layer_view && line3d && !g_layer_record[job.buffer].capture &&
-                g_layer_record[job.buffer].scale.valid && nds_gpu3d_display_visible()) {
-                if (const uint32_t* const depth = nds_gpu3d_wide_depth_line(y)) {
-                    std::copy_n(depth + (wide_width - 256u) / 2u, 256,
-                                job.depth3d_storage.data());
-                    job.depth3d = job.depth3d_storage.data();
-                    if (wide_width > 256u && wide_width <= kMaxAdaptiveWidth) {
-                        auto& record = g_layer_record[job.buffer];
-                        record.wide_depth.resize(size_t(wide_width) * 192u);
-                        std::copy_n(depth, wide_width,
-                                    record.wide_depth.data() + size_t(y) * wide_width);
-                        record.wide_width = wide_width;
-                    }
-                }
-            }
-#endif
         }
     }
 
@@ -2088,7 +2293,11 @@ void latch_line(int y, LineJob& job) {
         const Unit& snapshot = job.unit[e];
         const bool bg0_3d_e = (e == 0) && job.bg0_3d;
         const bool cap_e = (e == 0) && job.cap;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if (line_general_path(snapshot, e, bg0_3d_e, cap_e) || job.captured[e]) {
+#else
         if (line_general_path(snapshot, e, bg0_3d_e, cap_e)) {
+#endif
             const uint32_t mode = (snapshot.dispcnt >> 16) & (e ? 1u : 3u);
             const bool need_comp =
                 mode == 1u || (cap_e && !(snapshot.capture & 0x01000000u));
@@ -2128,6 +2337,10 @@ void render_direct_window_line(const LineJob& job) {
             : nds_gpu2d_pack_direct_pixel(p.color, p.priority, p.alpha, p.valid, mask);
     }
     job.direct_params[0] = rgb6(view16(job.palette[0], 0));
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (g_layer_view && !blank && nds_gpu2d_window_box(windows, u.bldcnt, u.evy, 0x01u))
+        job.direct_params[0] |= 0x80000000u;
+#endif
     job.direct_params[1] = blank ? 0u :
         uint32_t(u.bldcnt) | (uint32_t(u.master_bright) << 16);
     job.direct_params[2] = uint32_t(u.eva) | (uint32_t(u.evb) << 8) |
@@ -2301,6 +2514,18 @@ void apply_staged_capture(LineJob& job) {
     uint16_t* const dstp = reinterpret_cast<uint16_t*>(
         nds_vram_bank_data(job.capture_dstbank));
     uint32_t dstaddr = job.capture_dstaddr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (g_layer_view) {
+        auto& captured = g_captured[job.capture_dstbank];
+        captured.any = true;
+        captured.scale = g_layer_record[job.buffer].scale;
+        for (uint32_t i = 0; i < job.capture_count; ++i) {
+            const uint32_t at = (dstaddr + i) & 0xFFFFu;
+            captured.words[at] = job.capture_words[i];
+            captured.colors[at] = job.capture_pixels[i];
+        }
+    }
+#endif
     for (uint32_t i = 0; i < job.capture_count; ++i) {
         dstp[dstaddr] = job.capture_pixels[i];
         dstaddr = (dstaddr + 1u) & 0xFFFFu;
@@ -3154,6 +3379,7 @@ struct AdaptiveCtx {
 #if defined(NDS_ENABLE_VISUAL_REMIX)
     const uint32_t* depth3d = nullptr;
     uint32_t* layers = nullptr;
+    bool window_box = false;
 #endif
 };
 
@@ -3371,7 +3597,8 @@ void composite_adaptive_line(const AdaptiveCtx& c, int y,
         // A repaired sky pixel comes from another column: it is far away.
         if (c.layers) {
             const size_t at = static_cast<size_t>(y) * output_width + x;
-            c.layers[at] = layer_word(top, (window_mask & 0x01u) != 0u, prio3d,
+            c.layers[at] = c.window_box && (window_mask & 0x20u) ? nds_remix::kLayerOverlay
+                : layer_word(top, (window_mask & 0x01u) != 0u, prio3d,
                 composited_3d[x] == line3d[x] ? c.depth3d[at] : 0x00FFFFFFu);
         }
 #endif
@@ -3720,11 +3947,12 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
     ctx.front = g_front;
 #if defined(NDS_ENABLE_VISUAL_REMIX)
     if (const auto& record = g_layer_record[g_front];
-        g_layer_view && snapshot_matches && !ctx.metadata_only && !record.capture &&
+        g_layer_view && snapshot_matches && !ctx.metadata_only &&
         record.wide_width == output_width) {
         auto& wide = g_wide_layers[screen & 1];
         wide.resize(static_cast<size_t>(output_width) * 192u);
         ctx.depth3d = record.wide_depth.data();
+        ctx.window_box = nds_gpu2d_window_box(window_state, u.bldcnt, u.evy, 0x01u);
         ctx.layers = wide.data();
         g_wide_layers_width[screen & 1] = output_width;
     }
@@ -3742,6 +3970,10 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
         g_hd_frame.evb = static_cast<uint8_t>(u.evb);
         g_hd_frame.evy = static_cast<uint8_t>(u.evy);
         g_hd_frame.render_xpos = nds_gpu3d_render_xpos();
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        g_hd_frame.window_box = g_layer_view &&
+            nds_gpu2d_window_box(window_state, u.bldcnt, u.evy, 0x01u);
+#endif
         g_hd_frame_valid = true;
         ++g_hd_frames;
     }
@@ -3763,18 +3995,24 @@ NdsPictureLayers nds_gpu2d_picture_layers(int screen, int width) {
     drain_pool(NDS_GPU2D_FENCE_PRESENT);
     auto& record = g_layer_record[g_front];
     screen &= 1;
-    if (!g_layer_view || record.capture || !record.scale.valid) return {};
-    if (width != 256) {
-        if (g_wide_layers_width[screen] != width) return {};
-        return {g_wide_layers[screen].data(), record.scale};
-    }
+    if (!g_layer_view) return {};
+    if (width != 256 && g_wide_layers_width[screen] != width) return {};
     const auto& rows = record.rows[screen];
-    if (std::none_of(rows.begin(), rows.end(), [](uint8_t row) { return row != 0u; })) return {};
+    // A live 3D layer sets the distance scale. Without one the picture is a
+    // captured one and keeps the scale of the frame it was captured in.
+    const auto live = std::find(rows.begin(), rows.end(), kRowLive);
+    const auto captured = std::find_if(rows.begin(), rows.end(),
+                                       [](uint8_t row) { return row >= kRowCaptured; });
+    if (width == 256 && live == rows.end() && captured == rows.end()) return {};
+    const auto& scale = live == rows.end() && captured != rows.end()
+        ? record.captured_scale[*captured - kRowCaptured] : record.scale;
+    if (!scale.valid) return {};
+    if (width != 256) return {g_wide_layers[screen].data(), scale};
     // A row without the 3D layer inside a 3D picture is 2D on top of it.
     for (int y = 0; y < 192; ++y)
         if (!rows[y])
             std::fill_n(record.words[screen].data() + y * 256, 256, nds_remix::kLayerOverlay);
-    return {record.words[screen].data(), record.scale};
+    return {record.words[screen].data(), scale};
 }
 #endif
 

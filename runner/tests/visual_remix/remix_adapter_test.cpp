@@ -178,6 +178,49 @@ void test_mod_runtime() {
 }
 #endif
 
+#if RRMX_TEST_CORE != 0
+// The adapter reuses the result for an unchanged picture when a package has
+// only settings that draw still. Check that against the linked core: with all
+// of them set, the same input gives the same picture however often it is sent.
+void test_still_package() {
+    const fs::path root = sandbox() / "still-pack";
+    fs::create_directories(root);
+    const std::string json = R"({"schema_version": 1, "name": "Still", "game_id": "example-game-us",
+      "hud": {"rect": [0, 0, 32, 16]}, "overrides": [{"target_path": "world/atmosphere", "hd_scale": 2,
+      "exposure": 1.1, "ambient_darkness": 0.2, "grade_tint": "#ffeedd", "grade_saturation": 1.1,
+      "grade_contrast": 1.1, "sharpen": 0.4, "vignette": 0.2, "normal_strength": 1.0, "ssao_radius": 6.0,
+      "ssao_strength": 0.6, "rim_color": "#aaccff", "rim_strength": 0.4, "emissive_threshold": 0.7,
+      "bloom_strength": 0.6, "fog_color": "#88aacc", "fog_density": 0.8, "fog_start": 0.2, "fog_end": 0.9,
+      "horizon_color": "#ffbb77", "horizon_glow": 0.5}]})";
+    std::ofstream(root / "remix.json", std::ios::binary) << json;
+    CHECK(nds_remix::draws_still(json));
+    CHECK(nds_remix::activate_package(kGameId, "Example Game", root.string().c_str(), nullptr, 0) ==
+          RRMX_STATUS_OK);
+    const auto a = test_picture(kW, kH, 9), b = test_picture(kW, kH, 10);
+    std::vector<std::uint32_t> words(a.size());
+    for (std::size_t i = 0; i < words.size(); ++i)
+        words[i] = i % 11 == 0 ? nds_remix::kLayerOverlay : std::uint32_t(300 + (i % kW) * 300);
+    const nds_remix::DepthScale scale{true, true, 1.0f, -512.0f, 256.0f, 100256.0f};
+    std::vector<std::uint32_t> first;
+    std::uint64_t serial = 0, last_serial = 0;
+    int w = 0, h = 0;
+    for (int round = 0; round < 40; ++round) {
+        // Another picture in between makes the core draw the first one again.
+        const std::uint32_t* out = nds_remix::process(0, {a.data(), kW, kH, words.data(), scale}, &w, &h, &serial);
+        CHECK(out && serial != last_serial);
+        if (!out) return;
+        last_serial = serial;
+        const std::size_t bytes = std::size_t(w) * std::size_t(h) * 4u;
+        if (first.empty()) first.assign(out, out + bytes / 4u);
+        CHECK(std::memcmp(first.data(), out, bytes) == 0);
+        CHECK(nds_remix::process(0, {a.data(), kW, kH, words.data(), scale}, &w, &h, &serial) == out);
+        CHECK(serial == last_serial);
+        CHECK(nds_remix::process(0, {b.data(), kW, kH, words.data(), scale}, &w, &h, &serial));
+        last_serial = serial;
+    }
+}
+#endif
+
 }  // namespace
 
 int main() {
@@ -283,6 +326,9 @@ int main() {
             CHECK(again && w2 == w && h2 == h &&
                   std::memcmp(again, first.data(), first.size() * sizeof(std::uint32_t)) == 0);
         }
+        test_still_package();
+        CHECK(nds_remix::activate_package(kGameId, "Example Game", kSamplePack.c_str(), nullptr, 0) ==
+              RRMX_STATUS_OK);
         // Other picture sizes (a widened LCD) pass through too.
         int w2 = 0, h2 = 0;
         const auto wide = test_picture(448, kH, 3);
