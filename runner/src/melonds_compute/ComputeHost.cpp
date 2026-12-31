@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #define SDL_MAIN_HANDLED
 #if defined(NDS_HAVE_SDL3)
@@ -20,6 +21,10 @@
 #include "TextureUpscale.h"
 #include "PresentShaders.h"
 #include "CpuSurvivorHost.h"
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "RemixPass.h"
+#include "SurvivorPresentShader.h"
+#endif
 
 #include <retro_presentation/layout.hpp>
 
@@ -41,6 +46,11 @@ GLuint g_hd_below_texture[2] = {};
 int g_texture_width = 0;
 int g_presented_width = 0;
 unsigned g_present_buffer = 0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+GLuint g_layer_program = 0;
+GLuint g_layer_depth = 0;
+NdsComputeRemix g_remix_next;
+#endif
 
 // GL identity, captured once the context is current. Fixed buffers rather
 // than std::string: this is read from the diagnostics sampler, and the
@@ -142,29 +152,35 @@ GLuint compile_shader(GLenum type, const char* source)
     return 0;
 }
 
-bool start_presenter()
+bool link_program(GLuint& program, const char* vertex_source, const char* fragment_source)
 {
-    GLuint vertex = compile_shader(GL_VERTEX_SHADER, kPresentVertex);
-    GLuint fragment = compile_shader(GL_FRAGMENT_SHADER, kPresentFragment);
+    GLuint vertex = compile_shader(GL_VERTEX_SHADER, vertex_source);
+    GLuint fragment = compile_shader(GL_FRAGMENT_SHADER, fragment_source);
     if (!vertex || !fragment) {
         if (vertex) glDeleteShader(vertex);
         if (fragment) glDeleteShader(fragment);
         return false;
     }
-    g_present_program = glCreateProgram();
-    glAttachShader(g_present_program, vertex);
-    glAttachShader(g_present_program, fragment);
-    glLinkProgram(g_present_program);
+    program = glCreateProgram();
+    glAttachShader(program, vertex);
+    glAttachShader(program, fragment);
+    glLinkProgram(program);
     glDeleteShader(vertex);
     glDeleteShader(fragment);
     GLint ok = GL_FALSE;
-    glGetProgramiv(g_present_program, GL_LINK_STATUS, &ok);
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
     if (ok != GL_TRUE) {
         char log[2048] = {};
-        glGetProgramInfoLog(g_present_program, sizeof(log), nullptr, log);
+        glGetProgramInfoLog(program, sizeof(log), nullptr, log);
         std::fprintf(stderr, "[gpu3d] direct-present link failed: %s\n", log);
         return false;
     }
+    return true;
+}
+
+bool start_presenter()
+{
+    if (!link_program(g_present_program, kPresentVertex, kPresentFragment)) return false;
     glGenVertexArrays(1, &g_present_vao);
     glGenTextures(2, g_fallback_texture);
     glGenTextures(2, g_object_texture);
@@ -176,6 +192,13 @@ bool start_presenter()
 
 void stop_presenter()
 {
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    nds_remix_pass::stop();
+    if (g_layer_program) glDeleteProgram(g_layer_program);
+    if (g_layer_depth) glDeleteTextures(1, &g_layer_depth);
+    g_layer_program = g_layer_depth = 0;
+    g_remix_next = nullptr;
+#endif
     glDeleteTextures(2, g_hd_below_texture);
     glDeleteTextures(2, g_hd_top_texture);
     glDeleteTextures(2, g_object_texture);
@@ -395,6 +418,13 @@ bool nds_compute_host_read_presented_window(std::vector<uint32_t>& pixels,unsign
     return read_presented(pixels,w,h,true);
 }
 #endif
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+void nds_compute_host_remix_next(NdsComputeRemix remix)
+{
+    g_remix_next = std::move(remix);
+}
+#endif
+
 bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
                                   unsigned short fallback_width,
                                   const NdsGpu2dDirectFrame* direct_frame,
@@ -402,6 +432,9 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
                                   unsigned antialiasing,
                                   const NdsComputePresentationFrame* owned)
 {
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    const NdsComputeRemix remix = std::exchange(g_remix_next, nullptr);
+#endif
     if (!g_active || !g_visible || !g_present_program || !ticks)
         return false;
     const auto diagnostic_begin = ticks->diagnostic ? SDL_GetPerformanceCounter() : 0;
@@ -482,7 +515,29 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
     glClearColor(0.f, 0.f, 0.f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
     glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
-    glUseProgram(g_present_program);
+    GLuint program = g_present_program;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // With a remix the same shader first draws the screen offscreen, with one
+    // layer word per pixel beside the color.
+    nds_remix::Picture finished;
+    if (remix && (hd_active || direct_frame)) {
+        int depth_width = 0, depth_height = 0;
+        const auto& depth_scale = nds_gpu3d_depth_scale();
+        if (depth_scale.valid &&
+            nds_gpu3d_export_depth(&g_layer_depth, &depth_width, &depth_height) &&
+            depth_width == width * int(scale) && depth_height == 192 * int(scale))
+            finished.scale = depth_scale;
+        if (g_layer_program ||
+            link_program(g_layer_program, nds_survivor_present::kNoFlipVertex,
+                         nds_remix_pass::layer_shader(kPresentFragment).c_str()))
+            program = g_layer_program;
+        glActiveTexture(GL_TEXTURE8);
+        glBindTexture(GL_TEXTURE_2D, finished.scale.valid ? g_layer_depth : 0);
+        if (program == g_layer_program)
+            glProgramUniform1ui(program, 15, hd_active && hd.window_box ? 1u : 0u);
+    }
+#endif
+    glUseProgram(program);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, g_object_texture[buffer]);
     glActiveTexture(GL_TEXTURE2);
@@ -532,6 +587,37 @@ bool nds_compute_host_present_top(const unsigned int* fallback_pixels,
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
     }
     glBindVertexArray(g_present_vao);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (remix) {
+        const uint32_t *pixels = nullptr, *words = nullptr;
+        if (program == g_layer_program) {
+            glUniform1ui(14, 1u);
+            const bool drawn = nds_remix_pass::begin_screen(width * int(scale), 192 * int(scale));
+            if (drawn) glDrawArrays(GL_TRIANGLES, 0, 3);
+            const bool read = drawn && nds_remix_pass::request_screen(0) &&
+                nds_remix_pass::finish_screen(0, pixels, words);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (!read) return false;
+            finished.pixels = pixels;
+            finished.width = width * int(scale);
+            finished.height = 192 * int(scale);
+            if (finished.scale.valid) finished.layers = words;
+        }
+        const nds_remix::Picture shown = remix(finished);
+        // The hook sizes the bottom window's texture; an SDL renderer on OpenGL
+        // leaves its own context current.
+        if (!sdl_make_current(g_window, g_context)) return false;
+        nds_remix_pass::Placement place;
+        place.x = viewport.x;
+        place.y = viewport.y;
+        place.width = viewport.width;
+        place.height = viewport.height;
+        const bool presented = nds_remix_pass::set_picture(0, shown) &&
+                               nds_remix_pass::draw_picture(0, place);
+        nds_remix_pass::clear_pictures();
+        if (!presented) return false;
+    } else
+#endif
     glDrawArrays(GL_TRIANGLES, 0, 3);
     ticks->draw += SDL_GetPerformanceCounter() - start;
 

@@ -28,3 +28,6 @@
 [submodule "external/recomp-presentation-core"]
 	path = external/recomp-presentation-core
 	url = https://github.com/RetroPortingToolKit/recomp-presentation-core.git
+[submodule "external/recomp-remix-api"]
+	path = external/recomp-remix-api
+	url = https://github.com/RetroPortingToolKit/recomp-remix-api.git

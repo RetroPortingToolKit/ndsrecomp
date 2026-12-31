@@ -84,6 +84,9 @@
 #include "execution_model.h"
 #include "function_provider.h"
 #include "mod_runtime.h"
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "nds_remix.h"
+#endif
 #include "coverage_manifest.h"
 #include "title_patches.h"
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
@@ -1911,6 +1914,17 @@ int main(int argc, char** argv) {
         }
     }
     std::string execution_error;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // Registration alone changes nothing; only an enabled package activates
+    // it, and never in a session that talks to another console or a server.
+    nds_remix::register_mod_plugin(
+        resolved_network.enabled || resolved_network.wfc_enabled ||
+        resolved_network.local_wireless_enabled ||
+        resolved_network.backend == NdsNetBackendKind::Replay);
+    struct RemixShutdown {
+        ~RemixShutdown() { nds_remix::shutdown(); }
+    } remix_shutdown;
+#endif
     if(!rom.empty() || !firmware_original.empty()) {
         const auto catalog=cli_runtime_settings_path.empty()
             ? std::filesystem::path("mods")
@@ -2052,7 +2066,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "This title keeps the top screen as the main PiP screen.\n");
         return 2;
     }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    {
+        // Appends the remix core tag only when a core is linked in.
+        static char remix_version[160];
+        nds_diagnostics_set_versions(NDS_FRAMEWORK_VERSION,
+            nds_remix::format_build_version(NDS_GAME_VERSION, remix_version,
+                                            sizeof(remix_version)));
+    }
+#else
     nds_diagnostics_set_versions(NDS_FRAMEWORK_VERSION, NDS_GAME_VERSION);
+#endif
     std::string rom_game_code;
     uint32_t rom_revision = 0;
     if (rom.size() >= 0x20) {

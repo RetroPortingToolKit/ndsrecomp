@@ -14,7 +14,10 @@ enum Field : unsigned {
     Backdrop=11, Reserved=Backdrop
 };
 enum Flag : uint32_t { Needs3D=1, Visible3D=2, CenterNative=4, SkyboxFill=8,
-    CompactObj=16 };
+    CompactObj=16,
+    // Effects-enabled pixels of this row are a box drawn by a window. Only set
+    // for the Visual Remix layer view.
+    WindowBox=32 };
 // Four uints per native cell: top RGB6/meta, below RGB6/meta. Metadata is
 // target[0:5], BG0-hidden[6], effects[7], alpha[8:15], priority[16:23],
 // order[24:31]. CPU native and adaptive views share decoded BG inputs but

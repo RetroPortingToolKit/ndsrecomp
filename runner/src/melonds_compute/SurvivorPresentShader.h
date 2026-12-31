@@ -5,7 +5,7 @@
 #include <string>
 namespace nds_survivor_present {
 static_assert(nds_survivors::RowWords==12 && nds_survivors::Flags==9 &&
-              nds_survivors::Backdrop==11 && nds_survivors::CompactObj==16);
+              nds_survivors::Backdrop==11 && nds_survivors::CompactObj==16 && nds_survivors::WindowBox==32);
 inline constexpr const char* kNoFlipVertex=R"GLSL(
 #version 430 core
 out vec2 uv;
@@ -32,7 +32,15 @@ layout(location=7) uniform uint nativeView;
 layout(location=8) uniform uint rowLimit;
 layout(location=9) uniform float presentationOpacity=1.0;
 layout(location=10) uniform vec3 backdropTile=vec3(0.0);
-in vec2 uv;out vec4 outColor;
+in vec2 uv;layout(location=0) out vec4 outColor;
+#ifdef NDS_REMIX_LAYERS
+// One word per pixel for runner/src/remix_layers.h: raw 3D depth, or which
+// side of the 3D layer the visible 2D pixel is on.
+layout(binding=8) uniform usampler2D tex3dDepth;
+layout(location=1) out uint outLayer;
+const uint LayerOverlay=0x1000000u,LayerBehind=0x2000000u;
+uint layerWord=LayerOverlay,depth3d=LayerBehind;
+#endif
 const uint Bldcnt=0u,MasterBright=1u,Eva=2u,Evb=3u,Evy=4u,Priority3D=5u;
 const uint RenderX=6u,Screen=7u,LayerWidth=8u,Flags=9u,Backdrop=11u;
 uint rb;
@@ -101,7 +109,14 @@ Layer sample3D(vec2 point,ivec2 cell){
             }else p.x+=(scroll()-(int(width)-int(source3DWidth))/2)*scale;
             if(p.x<0||p.x>=int(source3DWidth)*scale||any(greaterThanEqual(p,textureSize(tex3dHi,0))))return v;
             vec4 c=texelFetch(tex3dHi,p,0);v.color=uvec3(round(c.bgr*63.0));v.alpha5=uint(round(c.a*31.0));
-        }else{int sx=sourceX(cell.x);if(sx<0||sx>=int(source3DWidth))return v;ivec2 p=ivec2(sx,cell.y);if(any(greaterThanEqual(p,textureSize(tex3dNative,0))))return v;uvec4 c=texelFetch(tex3dNative,p,0);v.color=c.rgb&uvec3(63u);v.alpha5=c.a&31u;}}
+#ifdef NDS_REMIX_LAYERS
+            depth3d=texelFetch(tex3dDepth,p,0).r;
+#endif
+        }else{int sx=sourceX(cell.x);if(sx<0||sx>=int(source3DWidth))return v;ivec2 p=ivec2(sx,cell.y);if(any(greaterThanEqual(p,textureSize(tex3dNative,0))))return v;uvec4 c=texelFetch(tex3dNative,p,0);v.color=c.rgb&uvec3(63u);v.alpha5=c.a&31u;
+#ifdef NDS_REMIX_LAYERS
+            depth3d=texelFetch(tex3dDepth,p,0).r;
+#endif
+        }}
     v.target=1u;v.priority=r(Priority3D);v.order=1u;v.valid=v.alpha5!=0u;return v;
 }
 vec3 sampleLcd(vec2 point,ivec2 cell){
@@ -126,6 +141,11 @@ vec3 sampleLcd(vec2 point,ivec2 cell){
             }
         }
     }
+#ifdef NDS_REMIX_LAYERS
+    Layer slot=world;slot.priority=r(Priority3D);slot.order=1u;
+    bool box=effects&&(r(Flags)&32u)!=0u;  // nds_survivors::WindowBox
+    layerWord=box||hidden3d||ahead(top,slot)?LayerOverlay:world.valid?depth3d:LayerBehind;
+#endif
     pushLayer(world,top,below);return outputRgb8(master(compose(top,below,effects)));
 }
 void main(){
@@ -146,6 +166,9 @@ void main(){
             else{int cols=resolveSamples>=8u?4:2;c=vec3(0.0);for(int y=0;y<2;++y)for(int x=0;x<cols;++x){vec2 off=vec2((float(x)+0.5)/float(cols)-0.5,(float(y)+0.5)/2.0-0.5);c+=sampleLcd(f+off.x*dx+off.y*dy,p);}c/=float(cols*2);}}
     }else{int x=p.x-(int(width)-256)/2;c=x>=0&&x<256?texelFetch(fallback,ivec2(x,p.y),0).rgb:vec3(0.0);}
     if(hasOverlay!=0u){vec3 b=texelFetch(overlayBlack,p,0).rgb,w=texelFetch(overlayWhite,p,0).rgb;c=b+c*clamp(w-b,vec3(0.0),vec3(1.0));}outColor=vec4(c,presentationOpacity);
+#ifdef NDS_REMIX_LAYERS
+    outLayer=layerWord;
+#endif
 }
 )GLSL";
 }

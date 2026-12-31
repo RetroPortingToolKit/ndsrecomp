@@ -1877,6 +1877,10 @@ bool ensure_firmware_catalog(ModState& state, const char* image) {
     auto* next=rmod_create();
     const auto root=state.settings_path.parent_path()/"mods";
     if(!next || !rmod_register_plugin(next,"nds.memory-plan","",+[]{}) ||
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+       // Name only: the runner owns the adapter. See docs/VISUAL_REMIX.md.
+       !rmod_register_plugin(next,"ndsrecomp.visual_remix","",+[]{}) ||
+#endif
        !rmod_initialize(next,root.string().c_str(),NDS_TITLE_GAME_ID,target.c_str())) {
         state.last_error=rmod_error(next);if(next)rmod_destroy(next);return false;
     }
@@ -2539,6 +2543,9 @@ int main(int argc, char** argv) {
     const auto catalog_root=mod_state.settings_path.parent_path()/"mods";
     if(!mod_state.catalog ||
        !rmod_register_plugin(mod_state.catalog,"nds.memory-plan","",+[]{}) ||
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+       !rmod_register_plugin(mod_state.catalog,"ndsrecomp.visual_remix","",+[]{}) ||
+#endif
        !rmod_initialize(mod_state.catalog,catalog_root.string().c_str(),NDS_TITLE_GAME_ID,NDS_TITLE_ROM_SHA256)) {
         std::fprintf(stderr,"Cannot open mods: %s\n",rmod_error(mod_state.catalog));return 3;
     }

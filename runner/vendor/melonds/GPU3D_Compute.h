@@ -80,6 +80,12 @@ public:
     {
         return ScaleFactor;
     }
+    // Buffer holding the result of the last frame. The topmost depth layer
+    // starts at word ScreenWidth*ScreenHeight*2.
+    [[nodiscard]] GLuint GetResultBuffer() const noexcept
+    {
+        return FinalTileMemory;
+    }
 
     void Blit(const GPU& gpu) override;
     void Stop(const GPU& gpu) override;

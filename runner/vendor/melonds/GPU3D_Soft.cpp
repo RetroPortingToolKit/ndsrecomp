@@ -1838,4 +1838,9 @@ const u32* SoftRenderer::GetAttrLine(int line)
     return &AttrBuffer[(line * ScanlineWidth) + FirstPixelOffset];
 }
 
+const u32* SoftRenderer::GetDepthLine(int line)
+{
+    return &DepthBuffer[(line * ScanlineWidth) + FirstPixelOffset];
+}
+
 }

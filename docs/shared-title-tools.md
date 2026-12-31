@@ -31,6 +31,10 @@ before guarded mods activate again. This also applies to cartridge firmware
 mods. Build identity uses the title's reference image identity; the actual
 console input hash stays in the private compiler-training receipt.
 
+`NDS_ENABLE_VISUAL_REMIX` (default off) builds an adapter for data-only remix
+packages that name the trusted plugin `ndsrecomp.visual_remix`. See
+[VISUAL_REMIX.md](VISUAL_REMIX.md).
+
 The pinned recomp-ui queries features/options into owned fixed-size value
 structures (RecompLauncherCModFeature/Option/Choice); the launcher copies all
 catalog strings into those arrays. Its single UI thread does not retain

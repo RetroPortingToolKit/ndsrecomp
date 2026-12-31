@@ -172,6 +172,9 @@ struct NdsGpu2dHdFrame {
     // The hi-res 3D surface is unscrolled, unlike the CPU wide line which has
     // RenderXPos already applied, so the presenter applies it itself.
     uint16_t render_xpos;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    bool window_box = false;  // effects-enabled pixels are a box (gpu2d_window.h)
+#endif
 };
 // Enabled only while internal resolution > 1. Emission costs an extra pair of
 // stores per pixel in the adaptive loop, so it stays off at 1x.
@@ -295,3 +298,18 @@ struct NdsGpu2dProfile {
 };
 void nds_gpu2d_profile(NdsGpu2dProfile* out);
 void nds_gpu2d_profile_reset();
+
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Layer words (remix_layers.h) of the pictures nds_gpu2d_framebuffer() and
+// nds_gpu2d_adaptive_framebuffer() last returned, for the presentation
+// adapter. Recorded only while the view is on. `words` is null for a picture
+// without a 3D scene. A picture that display capture wrote to video memory
+// keeps its words, for as long as the captured pixels are what is shown.
+#include "remix_layers.h"
+struct NdsPictureLayers {
+    const uint32_t* words = nullptr;
+    nds_remix::DepthScale scale{};
+};
+void nds_gpu2d_set_layer_view(bool enabled);
+NdsPictureLayers nds_gpu2d_picture_layers(int screen, int width);
+#endif

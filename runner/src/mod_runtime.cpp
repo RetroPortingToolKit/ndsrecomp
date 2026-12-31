@@ -13,6 +13,8 @@ rmod_context* context = nullptr;
 std::string game_id, original_sha256, activation_error;
 std::array<uint8_t, 32> identity{};
 std::map<std::string, NdsModHook> hooks;
+struct Plugin { NdsModPlugin callback, reset; };
+std::map<std::string, Plugin> plugins;
 std::vector<NdsModHook> pending_hooks;
 struct Operation { std::string space; uint64_t address; std::vector<uint8_t> expected, value; };
 std::vector<Operation> operations;
@@ -107,13 +109,16 @@ bool nds_mods_initialize(const std::filesystem::path& catalog,const std::filesys
     context=rmod_create();
     if(!context){error="Cannot create mod catalog";return false;}
     if(!rmod_initialize(context,catalog.string().c_str(),game_id.c_str(),original_sha256.c_str())||
-       !rmod_register_plugin(context,"nds.memory-plan","",activate_memory_plan)||
-       !rmod_commit(context,original.string().c_str())) {error=rmod_error(context);return false;}
+       !rmod_register_plugin(context,"nds.memory-plan","",activate_memory_plan)) {error=rmod_error(context);return false;}
+    for(const auto& [id,plugin]:plugins)
+        if(!rmod_register_plugin(context,id.c_str(),"",plugin.callback)) {error=rmod_error(context);return false;}
+    if(!rmod_commit(context,original.string().c_str())) {error=rmod_error(context);return false;}
     rmod_identity(context,identity.data());return true;
 }
 bool nds_mods_activate(std::string& error) {
     if(!context)return true;
     activation_error.clear();operations.clear();hook_ids.clear();
+    for(const auto& [id,plugin]:plugins)if(plugin.reset)plugin.reset();
     if(!rmod_activate(context)||!activation_error.empty()) {
         error=activation_error.empty()?rmod_error(context):activation_error;return false;
     }
@@ -134,3 +139,10 @@ const uint8_t* nds_mods_identity(){return identity.data();}
 bool nds_mods_register_hook(const char* id,NdsModHook callback) {
     return id&&*id&&callback&&hooks.emplace(id,callback).second;
 }
+bool nds_mods_register_plugin(const char* id,NdsModPlugin callback,NdsModPlugin reset) {
+    return id&&*id&&callback&&plugins.emplace(id,Plugin{callback,reset}).second;
+}
+bool nds_mods_plugin_asset(const char* relative,char* out,unsigned capacity) {
+    return context&&relative&&out&&capacity&&rmod_asset_get(context,relative,out,capacity)==1;
+}
+const char* nds_mods_game_id(){return game_id.c_str();}

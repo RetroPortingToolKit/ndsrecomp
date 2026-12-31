@@ -10,6 +10,7 @@
 #include "host_profile.h"
 #include "cpu_render_handoff.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "io.h"
 #include "gpu2d.h"
@@ -56,6 +58,9 @@ using NdsAcceleratedRenderer = melonDS::ComputeRenderer;
 #endif
 #include "ComputeHost.h"
 #include "melonds_compute/CpuSurvivorHost.h"
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "melonds_compute/RemixPass.h"
+#endif
 #endif
 
 namespace {
@@ -1553,10 +1558,141 @@ void nds_gpu3d_vblank() {
 #endif
 }
 
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+namespace {
+bool g_depth_view = false;
+nds_remix::DepthScale g_depth_scale{};
+// Held for each screen the 3D engine can feed. A game that draws 3D on both
+// screens draws them in turn, and the two scenes are not one that moves.
+std::array<nds_remix::DepthScale, 2> g_depth_scales{};
+std::vector<nds_remix::ClipSpan> g_depth_spans;
+std::vector<uint32_t> g_depth_scrolled;
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+std::vector<uint32_t> g_depth_native;
+bool g_depth_native_ready = false;
+
+nds_remix_pass::DepthSource depth_source(const NdsAcceleratedRenderer& renderer) {
+#if defined(NDS_USE_NATIVE_GL)
+    return {renderer.GetDepthTexture(), 0};
+#else
+    return {0, renderer.GetResultBuffer()};
+#endif
+}
+#endif
+
+// Called before a 3D frame is rendered, on the polygons it will show.
+void update_depth_scale() {
+    if (!g_depth_view) return;
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+    g_depth_native_ready = false;
+#endif
+    const auto& gpu = g_nds.GPU.GPU3D;
+    g_depth_spans.clear();
+    bool w_buffer = false;
+    for (uint32_t i = 0; i < gpu.RenderNumPolygons; ++i) {
+        const melonDS::Polygon* const polygon = gpu.RenderPolygonRAM[i];
+        if (!polygon || !polygon->PerspectiveProjection || polygon->Degenerate) continue;
+        nds_remix::ClipSpan span;
+        for (uint32_t v = 0; v < polygon->NumVertices; ++v) {
+            const int32_t z = polygon->Vertices[v]->Position[2];
+            const int32_t w = polygon->Vertices[v]->Position[3];
+            if (w <= 0) continue;
+            if (!span.w0 || w < span.w0) { span.w0 = w; span.z0 = z; }
+            if (w > span.w1) { span.w1 = w; span.z1 = z; }
+        }
+        if (!span.w0) continue;
+        w_buffer = polygon->WBuffer;
+        g_depth_spans.push_back(span);
+    }
+    if (g_depth_spans.empty()) { g_depth_scale = {}; return; }
+    auto& held = g_depth_scales[(nds_powercontrol9() & 0x8000u) ? 0 : 1];
+    const auto scale = nds_remix::fit_depth_scale(g_depth_spans, w_buffer);
+    // Keep the scale steady while the projection stays the same: rounding in
+    // the clip coordinates must not make a still picture breathe. A frame
+    // whose polygons all face the camera squarely says nothing new either.
+    if (scale.valid || held.w_buffer != w_buffer) held = nds_remix::settle(held, scale);
+    g_depth_scale = held;
+}
+}  // namespace
+
+void nds_gpu3d_set_depth_view(bool enabled) {
+    g_depth_view = enabled;
+    if (enabled) return;
+    g_depth_scale = {};
+    g_depth_scales = {};
+}
+
+const nds_remix::DepthScale& nds_gpu3d_depth_scale() { return g_depth_scale; }
+
+const uint32_t* nds_gpu3d_wide_depth_line(int line) {
+    auto& gpu = g_nds.GPU.GPU3D;
+    if (!g_depth_view || gpu.AbortFrame) return nullptr;
+    const int width = static_cast<int>(gpu.GetRenderWidth());
+    const uint32_t* raw = nullptr;
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+    auto* const accelerated = dynamic_cast<NdsAcceleratedRenderer*>(&gpu.GetCurrentRenderer());
+    if (accelerated && !(raw = accelerated->GetDepthLine(line))) {
+        if (!g_depth_native_ready) {
+            bool ok = false;
+            const auto read = [&] {
+                ok = nds_compute_host_make_current() &&
+                     nds_remix_pass::read_depth(depth_source(*accelerated), width, 192,
+                                                std::max(1, accelerated->GetScaleFactor()),
+                                                g_depth_native);
+            };
+            if (nds_cpu_render_on_worker()) nds_cpu_render_main(read);
+            else read();
+            if (!ok) return nullptr;
+            g_depth_native_ready = true;
+        }
+        raw = g_depth_native.data() + static_cast<size_t>(line) * width;
+    }
+#endif
+    if (!raw) raw = gpu.GetCurrentRenderer().GetDepthLine(line);
+    const int xpos = gpu.GetRenderXPos();
+    if (!raw || xpos == 0) return raw;
+    // The same scroll the color line got.
+    g_depth_scrolled.assign(width, 0x00FFFFFFu);
+    const int shift = xpos & 0x100 ? 512 - xpos : -xpos;
+    for (int x = std::max(0, shift); x < std::min(width, width + shift); ++x)
+        g_depth_scrolled[x] = raw[x - shift];
+    return g_depth_scrolled.data();
+}
+
+bool nds_gpu3d_export_depth(uint32_t* texture, int* width, int* height) {
+#if defined(NDS_HAVE_COMPUTE_RENDERER)
+    auto& gpu = g_nds.GPU.GPU3D;
+    auto* renderer = dynamic_cast<NdsAcceleratedRenderer*>(&gpu.GetCurrentRenderer());
+    if (!renderer || !g_depth_view) return false;
+    const int scale = std::max(1, renderer->GetScaleFactor());
+    const int w = static_cast<int>(gpu.GetRenderWidth()), h = 192;
+#if defined(NDS_USE_NATIVE_GL)
+    if (!renderer->GetDepthTexture()) {
+        const uint32_t* const first = renderer->GetDepthLine(0);
+        if (!first) return false;
+        std::vector<uint32_t> pixels(static_cast<size_t>(w) * h);
+        for (int y = 0; y < h; ++y)
+            std::copy_n(renderer->GetDepthLine(y), w, pixels.data() + static_cast<size_t>(y) * w);
+        *width = w; *height = h;
+        return nds_remix_pass::upload_words(texture, pixels.data(), w, h);
+    }
+#endif
+    *width = w * scale; *height = h * scale;
+    return nds_remix_pass::copy_depth(depth_source(*renderer), texture, *width, *height);
+#else
+    (void)texture; (void)width; (void)height;
+    return false;
+#endif
+}
+#endif
+
 void nds_gpu3d_vcount215() {
     if (nds_cpu_render_on_worker()) {
         nds_cpu_render_main([] { nds_gpu3d_vcount215(); }); return;
     }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    update_depth_scale();
+#endif
     NdsHeadroomScope headroom_scope(NDS_HEADROOM_3D_KICK);
     // See nds_gpu3d_vcount144. The compute submit/sync/map buckets in
     // NdsGpu3dProfile are a breakdown of this region, not an addend to it.

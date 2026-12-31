@@ -48,6 +48,9 @@
 #include "savestate_slots.h"
 #include "spu.h"
 #include "title_patches.h"
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "nds_remix.h"
+#endif
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
 #include "melonds_compute/ComputeHost.h"
 #include "melonds_compute/CpuSurvivorHost.h"
@@ -1406,6 +1409,11 @@ struct FrontendPresentation {
     NdsWindowCanvas canvases[2];
     int sample_scale = 1;
     uint8_t antialiasing = 0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // Size of each stream texture while it holds a remixed picture; zero while
+    // it has its ordinary size (screen_widths x 192).
+    int remix_texture_size[2][2]{};
+#endif
 };
 
 #if NDS_STANDARD_REVIEW
@@ -1513,6 +1521,9 @@ void destroy_presentation(FrontendPresentation& presentation) {
         if (texture) SDL_DestroyTexture(texture);
         texture = nullptr;
     }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    for (auto& size : presentation.remix_texture_size) size[0] = size[1] = 0;
+#endif
     if (presentation.separate && presentation.renderers[1])
         SDL_DestroyRenderer(presentation.renderers[1]);
     if (presentation.renderers[0])
@@ -2103,13 +2114,111 @@ void render_screen(FrontendPresentation& presentation, const CanvasView& view,
     }
     const int scale = source == presentation.textures[screen] ? 1 : presentation.sample_scale;
     const int width = presentation.screen_widths[screen];
-    const SDL_Rect part{(width - shown) / 2 * scale, 0, shown * scale, kScreenHeight * scale};
+    SDL_Rect part{(width - shown) / 2 * scale, 0, shown * scale, kScreenHeight * scale};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // A remixed picture may be larger than the LCD whose columns are counted.
+    const int* const remixed = presentation.remix_texture_size[screen];
+    if (source == presentation.textures[screen] && remixed[0])
+        part = {(width - shown) * remixed[0] / (2 * width), 0, shown * remixed[0] / width, remixed[1]};
+#endif
     render_texture(view, source, destination, shown && shown < width ? &part : nullptr);
     if (opacity != 255) {
         SDL_SetTextureAlphaMod(source, alpha);
         SDL_SetTextureBlendMode(source, blend);
     }
 }
+
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Give one screen's stream texture the size of the picture about to be
+// uploaded. A remix may return a larger picture than the LCD it was given.
+bool remix_size_texture(FrontendPresentation& presentation, int screen,
+                        int width, int height) {
+    int* size = presentation.remix_texture_size[screen];
+    const bool ordinary = width == presentation.screen_widths[screen] &&
+                          height == kScreenHeight;
+    const int have_w = size[0] ? size[0] : presentation.screen_widths[screen];
+    const int have_h = size[1] ? size[1] : kScreenHeight;
+    if (have_w == width && have_h == height) return true;
+    SDL_Texture* next = SDL_CreateTexture(
+        presentation.renderers[screen], SDL_PIXELFORMAT_ARGB8888,
+        SDL_TEXTUREACCESS_STREAMING, width, height);
+    if (!next || !set_texture_scale_nearest(next)) {
+        if (next) SDL_DestroyTexture(next);
+        return false;
+    }
+    if (presentation.textures[screen]) SDL_DestroyTexture(presentation.textures[screen]);
+    presentation.textures[screen] = next;
+    size[0] = ordinary ? 0 : width;
+    size[1] = ordinary ? 0 : height;
+    return true;
+}
+
+// One finished CPU picture with what the renderer recorded about its layers.
+nds_remix::Picture remix_picture(int screen, const uint32_t* pixels, int width) {
+    const auto layers = nds_gpu2d_picture_layers(screen, width);
+    return {pixels, width, kScreenHeight, layers.words, layers.scale};
+}
+
+// Present-time hook for an enabled remix package on the SDL path. The adapter
+// (nds_remix.cpp) does the work; this only fits the stream textures to what it
+// returned. False if a stream texture cannot be made.
+bool remix_screens(FrontendPresentation& presentation,
+                   const uint32_t*& top_pixels, int& top_width,
+                   const uint32_t*& bottom_pixels, int& bottom_width,
+                   int heights[2]) {
+    const nds_remix::Picture source[2]{remix_picture(0, top_pixels, top_width),
+                                       remix_picture(1, bottom_pixels, bottom_width)};
+    nds_remix::Picture shown[2];
+    nds_remix::process_screens(source, shown);
+    for (int screen = 0; screen < 2; ++screen) {
+        if (remix_size_texture(presentation, screen, shown[screen].width, shown[screen].height))
+            continue;
+        shown[screen] = source[screen];  // no texture of that size: ordinary picture
+        if (!remix_size_texture(presentation, screen, shown[screen].width, shown[screen].height)) {
+            std::fprintf(stderr, "[sdl] texture failed: %s\n", SDL_GetError());
+            return false;
+        }
+    }
+    top_pixels = shown[0].pixels; top_width = shown[0].width;
+    bottom_pixels = shown[1].pixels; bottom_width = shown[1].width;
+    heights[0] = shown[0].height; heights[1] = shown[1].height;
+    return true;
+}
+
+// The menu lays itself out by the size of the picture it is drawn on, so a
+// larger remixed picture would shrink it. Draw it at the screen's own size over
+// black and over white, which gives its color and coverage, and put that over
+// the remixed picture.
+const uint32_t* remix_menu_overlay(RecompRuntimeUi* ui, const uint32_t* pixels,
+                                   int width, int height, int screen_width) {
+    if (!ui || !recomp_runtime_ui_is_open(ui) || !pixels || width <= 0 || height <= 0 ||
+        (width == screen_width && height == kScreenHeight))
+        return runtime_menu_overlay(ui, pixels, width, height);
+    static std::vector<uint32_t> ground, black, picture;
+    const size_t count = size_t(screen_width) * kScreenHeight;
+    ground.assign(count, 0xFF000000u);
+    const uint32_t* drawn = runtime_menu_overlay(ui, ground.data(), screen_width, kScreenHeight);
+    black.assign(drawn, drawn + count);
+    ground.assign(count, 0xFFFFFFFFu);
+    const uint32_t* const white =
+        runtime_menu_overlay(ui, ground.data(), screen_width, kScreenHeight);
+    picture.resize(size_t(width) * size_t(height));
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            const size_t from = size_t(y * kScreenHeight / height) * screen_width +
+                                size_t(x) * screen_width / width;
+            const size_t at = size_t(y) * width + x;
+            uint32_t result = 0xFF000000u;
+            for (int shift = 0; shift < 24; shift += 8) {
+                const uint32_t b = black[from] >> shift & 255u, w = white[from] >> shift & 255u;
+                const uint32_t through = w > b ? w - b : 0u;
+                result |= std::min(255u, b + (pixels[at] >> shift & 255u) * through / 255u) << shift;
+            }
+            picture[at] = result;
+        }
+    return picture.data();
+}
+#endif
 
 struct PresentationTicks {
     uint64_t upload = 0;
@@ -2231,6 +2340,16 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    const bool remix = presentation.gl_top && nds_remix::active();
+    bool remix_survivors = remix && survivors;
+#ifdef NDS_SINGLE_SCREEN
+    // The world view is one picture of its own; its presenter remixes it.
+    if (single_view::enabled && single_view::scene(single_view::ram()) == single_view::Mode::World)
+        remix_survivors = false;
+#endif
+    if (remix_survivors) nds_survivor_host_remix(survivors);
+#endif
 #ifdef NDS_SINGLE_SCREEN
     if (single_view::enabled && presentation.gl_top) {
         NdsSingleOverlay overlay;
@@ -2253,20 +2372,45 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         // Before the first GPU publication, and immediately after a paused
         // state load, the canonical saved CPU images are the current frame.
         const auto p=pip_placement(presentation,presentation.screen_widths[0],presentation.screen_widths[1]);
-        std::vector<uint32_t> pixels(size_t(p.width)*p.height,0xFF000000u);
         const uint32_t* sources[2]{top_pixels,bottom_pixels};const int widths[2]{top_width,bottom_width};
-        for(unsigned layer=0;layer<2;++layer) {
-            const unsigned screen=layer?p.main_screen^1u:p.main_screen;const auto& r=p.screens[screen];
-            if(!sources[screen])continue;
-            for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x) {
-                const int logical=(presentation.screen_widths[screen]-p.shown[screen])/2+x*p.shown[screen]/r.w;
-                const int sx=logical-(presentation.screen_widths[screen]-widths[screen])/2;
-                const auto color=sx>=0&&sx<widths[screen]
-                    ? sources[screen][(y*192/r.h)*widths[screen]+sx] : 0xFF000000u;
-                auto& destination=pixels[(r.y+y)*p.width+r.x+x];
-                destination=nds_screen_blend_pixel(destination,color,nds_screen_opacity(p,screen));
+        // `density` canvas pixels per native pixel; a source may be that much
+        // larger than its LCD.
+        const auto compose=[&](const uint32_t* const (&from)[2],const int (&stride)[2],const int (&rows)[2],int density) {
+            const int canvas=p.width*density;
+            std::vector<uint32_t> pixels(size_t(canvas)*p.height*density,0xFF000000u);
+            for(unsigned layer=0;layer<2;++layer) {
+                const unsigned screen=layer?p.main_screen^1u:p.main_screen;const auto& r=p.screens[screen];
+                if(!from[screen])continue;
+                for(int y=0;y<r.h*density;++y)for(int x=0;x<r.w*density;++x) {
+                    const int left=(presentation.screen_widths[screen]-p.shown[screen])/2*density;
+                    const int logical=left+x*p.shown[screen]/r.w-(presentation.screen_widths[screen]-widths[screen])/2*density;
+                    const auto color=logical>=0&&logical<widths[screen]*density
+                        ? from[screen][size_t(y)*rows[screen]/(r.h*density)*stride[screen]+
+                            size_t(logical)*stride[screen]/(widths[screen]*density)] : 0xFF000000u;
+                    auto& destination=pixels[size_t(r.y*density+y)*canvas+r.x*density+x];
+                    destination=nds_screen_blend_pixel(destination,color,nds_screen_opacity(p,screen));
+                }
             }
+            return pixels;
+        };
+        const int native_rows[2]{192,192};
+        const auto pixels=compose(sources,widths,native_rows,1);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if(remix && top_pixels && bottom_pixels) {
+            nds_compute_host_remix_next([&](const nds_remix::Picture&) {
+                const nds_remix::Picture source[2]{remix_picture(0,top_pixels,top_width),remix_picture(1,bottom_pixels,bottom_width)};
+                nds_remix::Picture shown[2];
+                nds_remix::process_screens(source,shown);
+                const uint32_t* const from[2]{shown[0].pixels,shown[1].pixels};
+                const int stride[2]{shown[0].width,shown[1].width},rows[2]{shown[0].height,shown[1].height};
+                const int density=std::clamp(std::max(rows[0],rows[1])/192,1,8);
+                static std::vector<uint32_t> canvas;
+                canvas=compose(from,stride,rows,density);
+                return nds_remix::Picture{remix_menu_overlay(runtime_ui,canvas.data(),p.width*density,p.height*density,p.width),
+                    p.width*density,p.height*density};
+            });
         }
+#endif
         NdsComputePresentationFrame flat{};NdsComputePresentTicks gl{};
         const auto* shown=runtime_menu_overlay(runtime_ui,pixels.data(),p.width,p.height);
         ticks.ok=nds_compute_host_present_top(shown,uint16_t(p.width),nullptr,&gl,presentation.antialiasing,&flat);
@@ -2334,7 +2478,11 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         const SDL_Rect destination{0,0,int(w),192};
         const CanvasView view=canvas_view(presentation,1);
         SDL_Texture* gpu_bottom=nullptr;
-        if(survivors->needs_gpu[1]&&!survivors->capture) {
+        bool gpu_picture=survivors->needs_gpu[1]&&!survivors->capture;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        gpu_picture=gpu_picture||nds_survivor_host_remixed(1);
+#endif
+        if(gpu_picture) {
             // Render the GPU image at the exact presented size of its LCD.
             const auto shown=nds_canvas_rect_to_device(view.layout,view.canvas,{0,0,int(w),192});
             const int vw=shown.w,vh=shown.h;
@@ -2386,6 +2534,31 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         if (latency) ticks.pool_wait = SDL_GetPerformanceCounter() - pool_begin;
         NdsComputePresentTicks gl_ticks{};
         gl_ticks.diagnostic = latency;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        int bottom_height = kScreenHeight;
+        if (remix) {
+            // Both screens are remixed inside the top present, as one pair. The
+            // GPU hands over the top screen it finished; without one the CPU
+            // composite is the picture, as in an ordinary present.
+            nds_compute_host_remix_next([&](const nds_remix::Picture& finished) {
+                const nds_remix::Picture source[2]{
+                    finished.pixels ? finished : remix_picture(0, top_pixels, top_width),
+                    remix_picture(1, bottom_pixels, bottom_width)};
+                nds_remix::Picture shown[2];
+                nds_remix::process_screens(source, shown);
+                if (!remix_size_texture(presentation, 1, shown[1].width, shown[1].height)) {
+                    shown[1] = source[1];  // no texture of that size: ordinary picture
+                    remix_size_texture(presentation, 1, shown[1].width, shown[1].height);
+                }
+                bottom_pixels = shown[1].pixels;
+                bottom_width = shown[1].width;
+                bottom_height = shown[1].height;
+                return shown[0];
+            });
+        }
+#else
+        constexpr int bottom_height = kScreenHeight;
+#endif
         if (!nds_compute_host_present_top(
                 top_pixels, static_cast<uint16_t>(top_width),
                 direct ? &direct_frame : nullptr, &gl_ticks,
@@ -2401,7 +2574,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         ticks.gl_error = gl_ticks.error;
         const auto overlay_begin = latency ? SDL_GetPerformanceCounter() : 0;
         bottom_pixels = runtime_menu_overlay(
-            runtime_ui, bottom_pixels, bottom_width, kScreenHeight);
+            runtime_ui, bottom_pixels, bottom_width, bottom_height);
         if (latency) ticks.overlay = SDL_GetPerformanceCounter() - overlay_begin;
         uint64_t start = SDL_GetPerformanceCounter();
         SDL_UpdateTexture(presentation.textures[1], nullptr, bottom_pixels,
@@ -2426,9 +2599,29 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #endif
         return ticks;
     }
+    int picture_heights[2]{kScreenHeight, kScreenHeight};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // One null check when no remix package is enabled. The finished game
+    // picture is remixed before the runtime menu is drawn over it.
+    if (nds_remix::active() &&
+        !remix_screens(presentation, top_pixels, top_width, bottom_pixels,
+                       bottom_width, picture_heights)) {
+        ticks.ok = false;
+        return ticks;
+    }
+#endif
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (nds_remix::active()) {
+        if (presentation.pip && presentation.pip_main == NdsPipMainScreen::Bottom)
+            bottom_pixels = remix_menu_overlay(runtime_ui, bottom_pixels, bottom_width,
+                                               picture_heights[1], presentation.screen_widths[1]);
+        else top_pixels = remix_menu_overlay(runtime_ui, top_pixels, top_width,
+                                             picture_heights[0], presentation.screen_widths[0]);
+    } else
+#endif
     if(presentation.pip && presentation.pip_main==NdsPipMainScreen::Bottom)
-        bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,kScreenHeight);
-    else top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, kScreenHeight);
+        bottom_pixels=runtime_menu_overlay(runtime_ui,bottom_pixels,bottom_width,picture_heights[1]);
+    else top_pixels = runtime_menu_overlay(runtime_ui, top_pixels, top_width, picture_heights[0]);
     uint64_t start = SDL_GetPerformanceCounter();
     SDL_UpdateTexture(presentation.textures[0], nullptr, top_pixels,
                       top_width * sizeof(uint32_t));
@@ -3445,6 +3638,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     handoff_title_supported=options.savestate_rom_sha1=="691e00d9a5dd80b04f80cc7559503e8b06848785";
 #endif
     const std::string backend=nds_gpu3d_compiled_accelerated_backend();
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // A remix reads the layers and the depth of the frame it presents, so the
+    // producer must not be drawing the next one meanwhile.
+    if (nds_remix::active()) handoff_title_supported=false;
+#endif
     if (handoff_requested && handoff_title_supported && presentation.gl_top && backend=="compute" &&
         !interpolation_active &&
         !selftest_menu && !selftest_relative_mouse &&
@@ -4578,6 +4776,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             wait_host_frame();
             continue;
         }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        // Record layers and depth from the next frame on; off again if the
+        // remix ends.
+        nds_gpu2d_set_layer_view(nds_remix::active());
+#endif
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
         if(nds_survivor_host_enabled()) {
             nds_gpu2d_set_survivor_widths(
@@ -5076,6 +5279,10 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
         recomp_runtime_ui_destroy(runtime_ui);
         runtime_ui = nullptr;
     }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // The remix goes away while the window and its renderer still exist.
+    nds_remix::shutdown();
+#endif
     destroy_presentation(presentation);
     SDL_Quit();
     std::fprintf(stderr, "[sdl] closed after %llu presented frames\n",

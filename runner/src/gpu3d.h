@@ -266,3 +266,17 @@ struct NdsGpu3dPolygonSnapshot {
 uint32_t nds_gpu3d_render_polygon_count();
 bool nds_gpu3d_render_polygon(uint32_t index,
                               NdsGpu3dPolygonSnapshot* out);
+
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Read-only depth of the last rendered 3D frame, for the presentation adapter
+// (remix_layers.h). Off until requested; nothing the guest can observe changes.
+#include "remix_layers.h"
+void nds_gpu3d_set_depth_view(bool enabled);
+const nds_remix::DepthScale& nds_gpu3d_depth_scale();
+// Raw depth beside nds_gpu3d_wide_line(line), which must be read first. Null
+// when there is none.
+const uint32_t* nds_gpu3d_wide_depth_line(int line);
+// Copy the depth into an R32UI texture with the size of the 3D output texture
+// (internal resolution, or native). Needs the GL context.
+bool nds_gpu3d_export_depth(uint32_t* texture, int* width, int* height);
+#endif

@@ -3,6 +3,8 @@
     Copyright 2016-2024 melonDS team
     Modified 2026-11-12 by ndsrecomp: depth-equality reference resources and
     optional texture-barrier entry point. See patches/0025-native-gl-depth-equality.patch.
+    Modified 2026-12-30 by ndsrecomp: read access to the frame's depth.
+    See patches/0028-frame-depth-readers.patch.
     Modified 2026-10-18 by ndsrecomp: common renderer interface, adaptive
     surfaces and portable clear-bitmap fallback. See patches/0022.
 
@@ -49,6 +51,10 @@ public:
     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
     [[nodiscard]] GLuint GetLowResTexture() const noexcept { return DownScaleBufferTex; }
     [[nodiscard]] GLuint GetHiResTexture() const noexcept { return SoftwareFrame ? 0 : HiResOutputTex; }
+    // Depth of the frame in the output textures, ScreenW x ScreenH. Zero when
+    // the software renderer drew the frame; GetDepthLine() has it then.
+    [[nodiscard]] GLuint GetDepthTexture() const noexcept { return SoftwareFrame ? 0 : DepthBufferTex; }
+    const u32* GetDepthLine(int line) override { return SoftwareFrame ? CaptureRenderer->GetDepthLine(line) : nullptr; }
 
     void VCount144(GPU& gpu) override {};
     void RenderFrame(GPU& gpu) override;

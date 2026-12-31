@@ -38,6 +38,11 @@ repositories under their own terms, and are MIT for the same reason.
 PNG encoding) is likewise a separate repository whose aggregate license is MIT;
 its `LICENSE-SCOPE.md` records the MIT grant covering the retained Genesis
 pacing notice.
+`external/recomp-remix-api` (the interface, stub and sample core for the
+optional Visual Remix adapter, used only with `NDS_ENABLE_VISUAL_REMIX`) is a
+separate MIT repository. A remix core linked through `RECOMP_REMIX_CORE_DIR`
+becomes part of `nds_runner`, so it must be GPL-compatible in any build that
+is distributed.
 
 A third group of files is neither: `runner/vendor/melonds/`,
 `runner/src/melonds_compute/`, `runner/src/frontend.cpp`,

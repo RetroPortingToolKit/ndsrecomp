@@ -138,6 +138,33 @@ constexpr uint8_t nds_gpu2d_window_mask(const NdsGpu2dWindowState& state,
     return win[10];
 }
 
+// Whether a rectangular window marks a box by darkening or brightening what is
+// behind it, the way text boxes are usually drawn: the brightness effect
+// applies to `targets` (BLDCNT layer bits), inside WIN0 or WIN1 and nowhere
+// else. Then every pixel whose window control enables effects is in the box. An
+// effect that covers the whole screen, that also applies outside the windows,
+// or whose shape comes from sprites is not a box.
+constexpr bool nds_gpu2d_window_box(const NdsGpu2dWindowState& state, uint16_t bldcnt,
+                                    uint32_t evy, uint16_t targets) {
+    if (((bldcnt >> 6) & 3u) < 2u || !evy || !(bldcnt & targets)) return false;
+    const uint8_t* const win = state.win;
+    if (!(state.dispcnt & 0x6000u) || (win[10] & 0x20u)) return false;
+    if ((state.dispcnt & 0x8000u) && (win[11] & 0x20u)) return false;
+    bool box = false;
+    for (int i = 0; i < 2; ++i) {
+        if (!(state.dispcnt & (0x2000u << i)) || !(win[8 + i] & 0x20u)) continue;
+        const uint8_t left = win[i * 2 + 1], right = win[i * 2];
+        const uint8_t top = win[i * 2 + 5], bottom = win[i * 2 + 4];
+        // The end coordinate is exclusive, so 0 to 255 is as wide as it gets.
+        const bool full = uint8_t(right - left) == 255u &&
+            nds_gpu2d_window_contains(0, top, bottom) &&
+            nds_gpu2d_window_contains(190, top, bottom);
+        if (full) return false;
+        box = true;
+    }
+    return box;
+}
+
 // Native window coordinate for one column of an adaptive (widened) frame.
 // Columns that carry a 2D HUD source use that source's native x. The widened
 // 3D margins have no native 2D source, so they take the window status of the

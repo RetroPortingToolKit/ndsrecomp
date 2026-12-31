@@ -1142,6 +1142,7 @@ if(NDS_ENABLE_COMPUTE_RENDERER)
         src/melonds_compute/PlatformCompute.cpp
         src/melonds_compute/ComputeHost.cpp
         src/melonds_compute/CpuSurvivorHost.cpp
+        $<$<BOOL:${NDS_ENABLE_VISUAL_REMIX}>:src/melonds_compute/RemixPass.cpp>
         src/melonds_compute/D3D11InteropTarget.cpp
         vendor/melonds/OpenGLSupport.cpp
         vendor/melonds/glad/glad.c
@@ -2170,6 +2171,9 @@ ndsrecomp_link_tomlpp(frontend_config_test)
         COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_compile_owner_test.py")
   endif()
+
+# Optional, off by default. See docs/VISUAL_REMIX.md.
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsVisualRemix.cmake")
 
 add_executable(shared_input_event_test tests/shared_input_event_test.cpp)
 target_include_directories(shared_input_event_test PRIVATE src)

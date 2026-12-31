@@ -1,0 +1,81 @@
+diff --git a/src/GPU3D.h b/src/GPU3D.h
+index c13ae06..a2c51f0 100644
+--- a/src/GPU3D.h
++++ b/src/GPU3D.h
+@@ -377,6 +377,9 @@ public:
+     virtual void RestartFrame(GPU& gpu) {};
+     virtual u32* GetLine(int line) = 0;
+     virtual const u32* GetAttrLine(int line) { return nullptr; }
++    // Raw 24-bit depth of the line GetLine() last returned; null when this
++    // renderer keeps its depth on the GPU.
++    virtual const u32* GetDepthLine(int line) { return nullptr; }
+     virtual void SetRenderWidth(u32 width) {}
+     virtual void Blit(const GPU& gpu) {};
+ 
+diff --git a/src/GPU3D_Compute.h b/src/GPU3D_Compute.h
+index d9c47c5..35ba457 100644
+--- a/src/GPU3D_Compute.h
++++ b/src/GPU3D_Compute.h
+@@ -80,6 +80,12 @@ public:
+     {
+         return ScaleFactor;
+     }
++    // Buffer holding the result of the last frame. The topmost depth layer
++    // starts at word ScreenWidth*ScreenHeight*2.
++    [[nodiscard]] GLuint GetResultBuffer() const noexcept
++    {
++        return FinalTileMemory;
++    }
+ 
+     void Blit(const GPU& gpu) override;
+     void Stop(const GPU& gpu) override;
+diff --git a/src/GPU3D_OpenGL.h b/src/GPU3D_OpenGL.h
+index ce648eb..2d07f1b 100644
+--- a/src/GPU3D_OpenGL.h
++++ b/src/GPU3D_OpenGL.h
+@@ -3,6 +3,8 @@
+     Copyright 2016-2024 melonDS team
+     Modified 2026-11-12 by ndsrecomp: depth-equality reference resources and
+     optional texture-barrier entry point. See patches/0025-native-gl-depth-equality.patch.
++    Modified 2026-12-30 by ndsrecomp: read access to the frame's depth.
++    See patches/0028-frame-depth-readers.patch.
+     Modified 2026-10-18 by ndsrecomp: common renderer interface, adaptive
+     surfaces and portable clear-bitmap fallback. See patches/0022.
+ 
+@@ -49,6 +51,10 @@ public:
+     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
+     [[nodiscard]] GLuint GetLowResTexture() const noexcept { return DownScaleBufferTex; }
+     [[nodiscard]] GLuint GetHiResTexture() const noexcept { return SoftwareFrame ? 0 : HiResOutputTex; }
++    // Depth of the frame in the output textures, ScreenW x ScreenH. Zero when
++    // the software renderer drew the frame; GetDepthLine() has it then.
++    [[nodiscard]] GLuint GetDepthTexture() const noexcept { return SoftwareFrame ? 0 : DepthBufferTex; }
++    const u32* GetDepthLine(int line) override { return SoftwareFrame ? CaptureRenderer->GetDepthLine(line) : nullptr; }
+ 
+     void VCount144(GPU& gpu) override {};
+     void RenderFrame(GPU& gpu) override;
+diff --git a/src/GPU3D_Soft.cpp b/src/GPU3D_Soft.cpp
+index c90b6c5..0ae3432 100644
+--- a/src/GPU3D_Soft.cpp
++++ b/src/GPU3D_Soft.cpp
+@@ -1838,4 +1838,9 @@ const u32* SoftRenderer::GetAttrLine(int line)
+     return &AttrBuffer[(line * ScanlineWidth) + FirstPixelOffset];
+ }
+ 
++const u32* SoftRenderer::GetDepthLine(int line)
++{
++    return &DepthBuffer[(line * ScanlineWidth) + FirstPixelOffset];
++}
++
+ }
+diff --git a/src/GPU3D_Soft.h b/src/GPU3D_Soft.h
+index 0eb6d18..93ca32e 100644
+--- a/src/GPU3D_Soft.h
++++ b/src/GPU3D_Soft.h
+@@ -42,6 +42,7 @@ public:
+     void RestartFrame(GPU& gpu) override;
+     u32* GetLine(int line) override;
+     const u32* GetAttrLine(int line) override;
++    const u32* GetDepthLine(int line) override;
+     void SetRenderWidth(u32 width) override;
+ 
+     void SetupRenderThread(GPU& gpu);

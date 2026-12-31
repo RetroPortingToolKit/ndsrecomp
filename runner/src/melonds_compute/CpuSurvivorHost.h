@@ -26,6 +26,13 @@ bool nds_survivor_host_snapshot(NdsGpu2dSaveState*);
 const uint32_t* nds_survivor_host_observe(int screen,bool adaptive,uint16_t* width);
 const uint32_t* nds_survivor_host_read(const nds_survivors::Frame*,int screen,bool adaptive,uint16_t* width);
 std::string nds_survivor_host_json();
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Remix both screens of this frame at the internal resolution. Every present
+// call below then shows the returned pictures, under the same overlays, until
+// the next call. Does nothing without an active remix.
+void nds_survivor_host_remix(const nds_survivors::Frame*);
+bool nds_survivor_host_remixed(int screen);
+#endif
 bool nds_survivor_host_present_top(SDL_Window*,const nds_survivors::Frame*,const uint32_t* black,const uint32_t* white,unsigned antialiasing,NdsComputePresentTicks*);
 #ifdef NDS_SINGLE_SCREEN
 #include <functional>
