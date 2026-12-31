@@ -117,11 +117,13 @@ upload.
 - Presentation only. Nothing here reads or writes guest memory, advances a
   device, or is saved in a state. Game logic, battery saves, display capture
   and frame digests see the unmodified picture.
-- **Software presentation only.** When the OpenGL presenter draws a screen
-  itself (the direct top window, the GPU picture-in-picture view and the
-  single-view presenter), there is no finished CPU picture. Nothing is remixed
-  there; the adapter prints one line saying so and the game runs normally. The
-  adapter never switches the renderer or the presenter.
+- **Software presentation only.** The OpenGL presenter (the direct top window,
+  the GPU picture-in-picture view and the single-view presenter) draws a screen
+  itself, so there is no finished CPU picture to remix. A session that starts
+  with a remix package enabled therefore uses the SDL presenter, and one line
+  says so. The renderer still draws at its internal resolution, but the picture
+  the presenter gets and shows is the native 256x192 one. Turning the package
+  off brings the chosen presenter back at the next start.
 - A pack cannot tell the two screens apart. The interface has no screen field,
   so the same `remix.json` drives both contexts.
 - Network sessions: the engine keeps mods on in network play and puts the mod

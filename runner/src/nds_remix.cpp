@@ -176,8 +176,8 @@ void note_gpu_presenter() {
     std::lock_guard<std::mutex> lock(s.mutex);
     if (!s.live.load(std::memory_order_relaxed) || s.gpu_notice_shown) return;
     s.gpu_notice_shown = true;
-    std::fprintf(stderr, "[nds_remix] Visual Remix needs the software picture, and this "
-                         "presenter draws a screen on the GPU. Running normally.\n");
+    std::fprintf(stderr, "[nds_remix] Visual Remix needs the software picture. This session "
+                         "uses the SDL presenter, at native internal resolution.\n");
 }
 
 const char* format_build_version(const char* base, char* out, std::size_t cap) {

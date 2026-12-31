@@ -1856,6 +1856,13 @@ bool create_presentation(const NdsFrontendOptions& options,
         (direct_top_requested || nds_survivor_host_requested()) &&
         nds_gpu3d_renderer_prefers_compute() &&
         direct_enabled;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // A remix needs finished CPU pictures, which only the SDL presenter has.
+    if (presentation.gl_top && nds_remix::active()) {
+        nds_remix::note_gpu_presenter();
+        presentation.gl_top = false;
+    }
+#endif
 #endif
     presentation.antialiasing = options.antialiasing;
     const int aa_scale = presentation.gl_top ? 1 : options.antialiasing >= 8 ? 4 :
@@ -2265,10 +2272,6 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #endif
                                   ) {
     PresentationTicks ticks{};
-#if defined(NDS_ENABLE_VISUAL_REMIX)
-    // A presenter that draws a screen on the GPU has no finished CPU picture.
-    if (presentation.gl_top && nds_remix::active()) nds_remix::note_gpu_presenter();
-#endif
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;

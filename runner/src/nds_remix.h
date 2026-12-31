@@ -62,7 +62,8 @@ struct Picture {
 void process_screens(const Picture source[kScreens], Picture shown[kScreens]);
 
 // A presenter that draws a screen on the GPU has no finished CPU picture to
-// hand over. Says so once per activation; the remix stays loaded but idle.
+// hand over, so the frontend uses the SDL presenter while a remix is active.
+// Says so once per activation.
 void note_gpu_presenter();
 
 // Build version text. With no core linked this returns `base` itself (the
