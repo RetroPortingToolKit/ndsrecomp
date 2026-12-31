@@ -117,6 +117,71 @@ ClippedPolygon Clip(std::span<const Vertex> input, uint64_t& identity, bool far_
 }
 }
 
+Columns ViewportColumns(uint32_t viewport, int width, bool guest_wide) {
+    const int x1 = viewport & 255, x2 = (viewport >> 16) & 255;
+    const int span = (x2 - x1 + 1) & 511;
+    if (guest_wide) return {x1 * width / 256, span * width / 256};
+    if (x1 == 0 && x2 == 255) return {0, width};
+    return {x1 + (width - 256) / 2, span};
+}
+
+Frame Crop(const Frame& frame, uint32_t width, bool guest_wide) {
+    const int source = static_cast<int>(frame.width), low = (source - static_cast<int>(width)) / 2;
+    const int edges[2] = {low, low + static_cast<int>(width)};
+    // Twice W times the distance in columns from an edge, positive inside.
+    auto distance = [&](const Vertex& v, unsigned edge) {
+        const auto view = ViewportColumns(v.viewport, source, guest_wide);
+        const int64_t w = v.clip[3];
+        const int64_t d = (v.clip[0] + w) * view.span + 2 * w * (view.left - edges[edge]);
+        return edge ? -d : d;
+    };
+    Frame out;
+    out.swap_attributes = frame.swap_attributes; out.width = frame.width;
+    std::vector<uint16_t> moved(frame.vertices.size(), UINT16_MAX);
+    for (const Polygon& polygon : frame.polygons) {
+        ClippedPolygon first, second;
+        auto* points = &first; auto* next = &second;
+        for (unsigned i = 0; i < polygon.count; ++i) {
+            first[i] = frame.vertices[polygon.indices[i]];
+            first[i].output_index = polygon.indices[i];
+        }
+        first.count = polygon.count;
+        for (unsigned edge = 0; edge < 2 && !points->empty(); ++edge) {
+            next->count = 0;
+            Vertex prior = (*points)[points->count - 1];
+            int64_t dprior = distance(prior, edge);
+            for (const Vertex& current : *points) {
+                const int64_t dcurrent = distance(current, edge);
+                if ((dprior < 0) != (dcurrent < 0) && next->count < next->vertices.size())
+                    (*next)[next->count++] = Intersection(prior, current, dprior, dcurrent, prior.identity);
+                if (dcurrent >= 0 && next->count < next->vertices.size())
+                    (*next)[next->count++] = current;
+                prior = current; dprior = dcurrent;
+            }
+            std::swap(points, next);
+        }
+        if (points->size() < 3 || points->size() > polygon.indices.size()) continue;
+        size_t added = 0;
+        for (const Vertex& v : *points)
+            added += v.output_index == UINT16_MAX || moved[v.output_index] == UINT16_MAX;
+        if (out.vertices.size() + added > kVertices) continue;
+        Polygon cut = polygon;
+        cut.count = static_cast<uint8_t>(points->size());
+        for (unsigned i = 0; i < points->size(); ++i) {
+            const Vertex& v = (*points)[i];
+            uint16_t at = v.output_index == UINT16_MAX ? UINT16_MAX : moved[v.output_index];
+            if (at == UINT16_MAX) {
+                at = static_cast<uint16_t>(out.vertices.size());
+                out.vertices.push_back(v);
+                if (v.output_index != UINT16_MAX) moved[v.output_index] = at;
+            }
+            cut.indices[i] = at;
+        }
+        out.polygons.push_back(cut);
+    }
+    return out;
+}
+
 Service::Service() { Reset(); }
 void Service::Reset() {
     state_ = {};
@@ -249,14 +314,17 @@ Matrix Service::ClipMatrix() const {
 void Service::SetPresentation(uint16_t width, bool guest_wide_projection) {
     if (width < 256 || width > kNdsMaxAdaptiveWidth || (width & 1)) throw std::invalid_argument("native geometry output width");
     state_.output_width = width; state_.guest_wide_projection = guest_wide_projection;
+    if (building_.vertices.empty() && !state_.primitive_count) building_.width = width;
+    if (pending_.vertices.empty()) pending_.width = width;
+    if (display_.vertices.empty()) display_.width = width;
 }
 void Service::Widen(std::array<int32_t,4>& clip) const {
     // Title presentation contract, independently of the guest matrix readback:
     // widen the full viewport's clip volume and BOX_TEST together. Partial
     // viewports and already patched guest projections retain their own frusta.
-    if (state_.output_width > 256 && !state_.guest_wide_projection &&
+    if (building_.width > 256 && !state_.guest_wide_projection &&
         (state_.viewport & 0x00FF00FFu) == 0x00FF0000u)
-        clip[0] = static_cast<int32_t>(int64_t{clip[0]} * 256 / state_.output_width);
+        clip[0] = static_cast<int32_t>(int64_t{clip[0]} * 256 / building_.width);
 }
 
 void Service::Stack(uint8_t c, uint32_t p) {
@@ -349,7 +417,7 @@ bool Service::NarrowsFlat(std::span<const Vertex> vertices) const {
     // A guest-wide projection widens the world only. Shapes drawn flat on top
     // of it (text, icons) still use the 256-pixel layout, so keep their size
     // and centre that layout. One that spans the view (a fade) stays wide.
-    if (state_.output_width <= 256 || !state_.guest_wide_projection ||
+    if (building_.width <= 256 || !state_.guest_wide_projection ||
         (state_.viewport & 0x00FF00FFu) != 0x00FF0000u) return false;
     bool left = false, right = false;
     for (const auto& v : vertices) {
@@ -396,12 +464,12 @@ void Service::SubmitPolygon(std::span<const Vertex> submitted) {
 void Service::SubmitProjected(std::span<const Vertex> submitted) {
     std::array<Vertex, 4> flat;
     std::span<const Vertex> vertices = submitted;
-    if (state_.output_width > 256 && state_.guest_wide_projection && !submitted[0].perspective) {
+    if (building_.width > 256 && state_.guest_wide_projection && !submitted[0].perspective) {
         const bool narrow = NarrowsFlat(submitted);
         std::copy(submitted.begin(), submitted.end(), flat.begin());
         for (unsigned i = 0; i < submitted.size(); ++i) {
             auto& v = flat[i];
-            if (narrow) v.clip[0] = static_cast<int32_t>(int64_t{v.clip[0]} * 256 / state_.output_width);
+            if (narrow) v.clip[0] = static_cast<int32_t>(int64_t{v.clip[0]} * 256 / building_.width);
             // A strip can share an edge with a shape that was placed the other way.
             if (v.output_index != UINT16_MAX && building_.vertices[v.output_index].clip[0] != v.clip[0])
                 v.output_index = UINT16_MAX;
@@ -526,6 +594,7 @@ void Service::Execute(uint8_t c, std::span<const uint32_t> p) {
         std::swap(pending_, building_); pending_.swap_attributes = s.swap_attributes;
         s.swap_attributes = p[0] & 3;
         building_.vertices.clear(); building_.polygons.clear();
+        building_.width = s.output_width;
         building_.vertices.reserve(kVertices); building_.polygons.reserve(kPolygons);
         s.next_identity = 0; s.primitive_count = s.strip_count = 0;
         pending_swap_ = true; ++statistics_.swaps; break;
@@ -578,6 +647,7 @@ bool Service::VBlank() {
     if (!pending_swap_) return false;
     std::swap(display_, pending_);
     pending_.vertices.clear(); pending_.polygons.clear(); pending_swap_ = false;
+    pending_.width = state_.output_width;
     return true;
 }
 void Service::AcknowledgeStatus(uint32_t value, uint32_t mask) {
@@ -635,7 +705,12 @@ std::vector<uint8_t> Service::Save() const {
         const auto* p = reinterpret_cast<const uint8_t*>(values.data());
         if (!values.empty()) bytes.insert(bytes.end(), p, p + values.size() * sizeof(values[0]));
     };
-    auto frame = [&](const Frame& value) { put(value.swap_attributes); array(value.vertices); array(value.polygons); };
+    // SWAP_BUFFERS has two option bits. The upper half of that word names the
+    // width of a frame projected before the width changed, and is zero otherwise.
+    auto frame = [&](const Frame& value) {
+        put(value.swap_attributes | (value.width == state_.output_width ? 0u : value.width << 16));
+        array(value.vertices); array(value.polygons);
+    };
     put(uint32_t{0x3147334E}); put(state_); put(uint32_t{pending_swap_}); put(static_cast<uint32_t>(consumed_));
     frame(building_); frame(pending_); frame(display_); array(operations_); array(payload_);
     return bytes;
@@ -655,8 +730,15 @@ bool Service::Load(std::span<const uint8_t> bytes, std::string* error) {
         if (size) std::memcpy(values.data(), bytes.data() + offset, size * sizeof(values[0]));
         offset += size * sizeof(values[0]);
     };
+    auto valid_width = [](uint32_t width) {
+        return width >= 256 && width <= kNdsMaxAdaptiveWidth && !(width & 1);
+    };
     auto frame = [&](Frame& value) {
-        get(value.swap_attributes); array(value.vertices,kVertices); array(value.polygons,kPolygons);
+        get(value.swap_attributes);
+        value.width = value.swap_attributes >> 16; value.swap_attributes &= 0xFFFFu;
+        if (!value.width) value.width = restored.state_.output_width;
+        if (!valid_width(value.width)) throw std::runtime_error("invalid native frame width");
+        array(value.vertices,kVertices); array(value.polygons,kPolygons);
         for (const auto& p : value.polygons) {
             if (p.count < 3 || p.count > 10) throw std::runtime_error("invalid native polygon size");
             for (unsigned i = 0; i < p.count; ++i) if (p.indices[i] >= value.vertices.size())
@@ -688,7 +770,7 @@ bool Service::Load(std::span<const uint8_t> bytes, std::string* error) {
                   restored.building_.vertices[s.primitive[i].output_index].identity != s.primitive[i].identity)))
                 throw std::runtime_error("invalid native partial primitive identity");
         restored.pending_swap_ = pending != 0; restored.consumed_ = consumed;
-        if (s.output_width < 256 || s.output_width > kNdsMaxAdaptiveWidth || (s.output_width & 1) ||
+        if (!valid_width(s.output_width) ||
             s.guest_wide_projection > 1 || s.box_result > 1 || s.stack_error > 1 ||
             s.position_sp > 63 || s.projection_sp > 1 || s.texture_sp > 1)
             throw std::runtime_error("invalid native geometry presentation/status state");
