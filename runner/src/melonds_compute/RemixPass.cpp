@@ -4,6 +4,7 @@
 #include "glad/glad.h"
 #include "PipBlendState.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -421,7 +422,15 @@ bool draw_picture(int screen, const Placement& to) {
         filter(GL_LINEAR, GL_NEAREST);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, to.framebuffer);
-    glViewport(to.x, to.y, to.width, to.height);
+    if (to.shown > 0 && to.shown < to.overlay_width) {
+        // Only the middle columns: the whole picture at that scale, cut to the rectangle.
+        const int whole = int(std::lround(double(to.width) * to.overlay_width / to.shown));
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(to.x, to.y, to.width, to.height);
+        glViewport(to.x - (whole - to.width) / 2, to.y, whole, to.height);
+    } else {
+        glViewport(to.x, to.y, to.width, to.height);
+    }
     glUseProgram(g_picture_program);
     glUniform1ui(1, overlay ? 1u : 0u);
     glUniform1f(2, to.opacity);

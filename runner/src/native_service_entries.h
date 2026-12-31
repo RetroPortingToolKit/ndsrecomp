@@ -31,3 +31,12 @@ inline bool nds_native_service_entry(NdsCpu cpu, uint32_t pc, bool thumb) {
 #endif
     return false;
 }
+
+// Each address that is one, bit 0 set for Thumb. All of them are in the ITCM or in
+// the first 4 MB; a continuation need not be in any known function.
+template <class F> void nds_native_service_entries(NdsCpu cpu, F&& each) {
+    for (uint32_t pc = 0x01FF8000u; pc < 0x02400000u; pc += 2u) {
+        if (!(pc & 2u) && nds_native_service_entry(cpu, pc, false)) each(pc);
+        if (nds_native_service_entry(cpu, pc, true)) each(pc | 1u);
+    }
+}

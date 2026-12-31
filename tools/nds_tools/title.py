@@ -11,7 +11,8 @@ try:
 except ModuleNotFoundError:  # Python 3.10, as in the Ubuntu 22.04 release image
     import tomli as tomllib
 
-from .cartridge import executable_images, extract_overlay, write_overlay_config, write_seed_config, write_text_if_changed
+from .cartridge import (executable_images, extract_overlay, write_bytes_if_changed, write_overlay_config,
+                        write_seed_config, write_text_if_changed)
 
 
 def load(path):
@@ -22,6 +23,8 @@ def load(path):
         raise ValueError('Unknown title input kind')
     if not re.fullmatch('[0-9a-f]{40}', game.get('sha1', '')):
         raise ValueError('Title data must identify the original image by SHA-1')
+    if data.get('execution', {}).get('arm9', 'function-native') not in {'function-native', 'jit'}:
+        raise ValueError('execution.arm9 must be function-native or jit')
     return path, data
 
 
@@ -50,7 +53,11 @@ def launcher_header(manifest, output, profile='quick'):
     if adaptive not in {'none', 'top', 'bottom', 'both'}:
         raise ValueError('Unsupported adaptive screen declaration')
     renderer=data.get('build',{}).get('renderer','OPENGL')
-    strings = dict(SINGLE_SCREEN_DESCRIPTION=ui.get('single_screen_description',''), NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
+    # What Mods starts with for this title; the player's own choice is kept.
+    modes = ('adaptive','fixed-4-3','fixed-3-2','fixed-5-3','fixed-16-9','fixed-2-1','fixed-21-9','fixed-32-9')
+    if ui.get('widescreen_mode','adaptive') not in modes:
+        raise ValueError('widescreen_mode must be one of ' + ', '.join(modes))
+    strings = dict(WIDESCREEN_MODE=ui.get('widescreen_mode','adaptive'), SINGLE_SCREEN_DESCRIPTION=ui.get('single_screen_description',''), NAME=game['name'], WNAME=game['name'], REGION=game.get('region', ''),
                    GAME_ID=game['id'], ROM_SHA256=game['sha256'],
                    PROFILE=ui['profile'], MOD_PREFIX=ui['mod_prefix'],
                    LEGACY_SETTINGS=ui.get('legacy_settings',''), SAVE_PATH=ui.get('save_path',''),
@@ -144,6 +151,30 @@ def bank_plan(manifest, build, profile):
     return data, banks
 
 
+def write_arm9_programs(build, name, rom, main, overlays):
+    """What the ARM9 can run of a cartridge: its main program and every overlay in its table.
+
+    The function code covers all of it. A title lists banks only for the code that its
+    static banks have. The overlays go into a list for the recompiler, because hundreds
+    of them do not fit on a command line: configuration and image by turns, beside it.
+    """
+    inputs = build / 'inputs'; own = inputs / 'cartridge'; own.mkdir(exist_ok=True)
+    write_bytes_if_changed(own / 'arm9.bin', main)
+    write_seed_config(own / 'arm9.toml', name=f'{name} arm9', program_id='cartridge_arm9',
+                      load_address=int(rom.arm9RamAddress), entry_pc=int(rom.arm9EntryAddress),
+                      binary=main, coverage_entries=[], cpu='arm9')
+    listed = []
+    for binary, record in overlays:
+        if not binary: continue  # only cleared memory
+        image = inputs / 'overlays' / record['file']; config = image.with_suffix('.toml')
+        write_overlay_config(config, title=name, program_id='cartridge', overlay_id=record['id'],
+                             load_address=int(record['load_address'],0), binary=binary, bss_size=record['bss_size'],
+                             static_init_start=int(record['static_init_start'],0),
+                             static_init_end=int(record['static_init_end'],0))
+        listed += [path.relative_to(inputs).as_posix() + '\n' for path in (config, image)]
+    write_text_if_changed(inputs / 'arm9-overlays.txt', ''.join(listed))
+
+
 def prepare(manifest, rom_path, build, profile):
     path, data = load(manifest)
     image = Path(rom_path).read_bytes()
@@ -170,6 +201,8 @@ def prepare(manifest, rom_path, build, profile):
         pool[f'overlay:{number}'] = binary
         addresses[f'overlay:{number}'] = int(overlay.ramAddress)
         overlay_records[f'overlay:{number}'] = record
+    write_arm9_programs(build, data['game']['name'], rom, pool['arm9'],
+                        [(pool[key], record) for key, record in overlay_records.items()])
     _, banks = bank_plan(manifest, build, profile)
     changed = False
     for bank in banks:

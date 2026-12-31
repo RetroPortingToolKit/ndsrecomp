@@ -21,6 +21,47 @@ def run(argv, cwd=None):
     subprocess.run(list(map(str, argv)), cwd=cwd, check=True)
 
 
+def function_native(args, out, recompiler):
+    """One C function for each guest function of the ARM9; docs/function-native.md."""
+    inputs=out/'banks'/'inputs'; target=out/'functions'; target.mkdir(exist_ok=True)
+    plan=json.loads((out/'banks'/'bank-plan.json').read_text())
+    listed=inputs/'arm9-overlays.txt'
+    if not listed.exists(): raise ValueError('Function code needs the ARM9 images of a cartridge title')
+    # Every program of the cartridge, listed as a bank or not. A bank has its own
+    # configuration; the recompiler takes images that are the same as one program with
+    # the entries of both. All are discovered together, the main one first.
+    banks=[(b['role'],(Path(b['config_path']),inputs/(b['name']+'.bin'))) for b in plan if b['cpu']=='arm9']
+    first=[*(p for role,p in banks if role=='main'),(inputs/'cartridge'/'arm9.toml',inputs/'cartridge'/'arm9.bin'),
+           *(p for role,p in banks if role!='main')]
+    bios=(ENGINE/'bios'/'freebios9.toml',ENGINE/'third_party'/'freebios'/'drastic_bios_arm9.bin')
+    argv=[recompiler,'--discover',target/'arm9.map.json','--emit-functions',target,'--prefix','fn9','--nds-timing']
+    for pair in first: argv+=['--program',*pair]
+    argv+=['--programs',listed,'--program',*bios]
+    files=[recompiler,*(f for pair in (*first,bios) for f in pair),listed,*(inputs/f for f in listed.read_text().splitlines())]
+    # The names of the inputs too: a file that is gone must not leave old code behind.
+    wanted=subprocess.list2cmdline(list(map(str,argv))); stamp=target/'arm9.stamp'
+    newest=max(p.stat().st_mtime for p in files)
+    if not stamp.exists() or stamp.read_text()!=wanted or stamp.stat().st_mtime<newest:
+        for old in target.glob('fn9*'): old.unlink()
+        run(argv); stamp.write_text(wanted)
+    return target
+
+
+def function_code(args, data, out, recompiler):
+    """Its directory, or none and why; fallbacks in the runner's report name these."""
+    if args.function_native=='off': return '', 'left out'
+    if args.function_native=='auto':
+        if args.profile=='lle': return '', 'left out of a reference build'
+        if data['game'].get('kind')=='firmware': return '', 'a firmware title has no ARM9 image to map'
+    try:
+        return function_native(args, out, recompiler), ''
+    except (subprocess.CalledProcessError, ValueError) as failure:
+        if args.function_native=='on': raise
+        # The ARM9 of this title keeps the JIT and says no_function_map.
+        print(f'[build] WARNING: no function code for the ARM9, the title falls back to the JIT: {failure}', flush=True)
+        return '', 'no usable function map'
+
+
 def build(args):
     if args.pgo == 'auto' and args.profile in {'review', 'release'}:
         return pgo.optimized_build(ENGINE, args, build_once)
@@ -62,6 +103,7 @@ def build_once(args):
     if args.bios_dir and not firmware:
         for bank, config, image in [('arm9_bios','biosnds9.toml','biosnds9.rom'),('arm7_bios','biosnds7.toml','biosnds7.rom')]:
             run([recompiler,'--config',ENGINE/'bios'/config,'--bin',args.bios_dir/image,'--out',bios,'--bank',bank])
+    functions,no_functions=function_code(args, data, out, recompiler)
     runner=out/'runner'
     ipo = args.ipo == 'on' or (args.ipo == 'auto' and args.profile in {'review', 'release'})
     mode = {'auto':'OFF', 'off':'OFF', 'generate':'GENERATE', 'use':'USE'}[args.pgo]
@@ -119,6 +161,8 @@ def build_once(args):
                           '-DNDS_OFFLINE_ARM7=OFF','-DNDS_WHOLE_ASSETS=OFF']
     run([cmake,'-S',ENGINE/'runner','-B',runner,*flags,f'-DNDS_GENERATED_DIR={bios}',
          '-DNDS_BOOTSTRAP_FIRMWARE=ON',f'-DNDS_TITLE_BANK_DIR={"" if firmware else banks/"recomp"}',
+         f'-DNDS_FUNCTION_NATIVE_DIR={functions}',
+         f'-DNDS_FUNCTION_NATIVE_NO_MAP={"ON" if no_functions == "no usable function map" else "OFF"}',
          f'-DNDS_RETAIL_BIOS_BANKS={"ON" if args.bios_dir and not firmware else "OFF"}',
          f'-DNDS_TITLE_ROM_SHA1={data["game"]["sha1"]}','-DNDS_SDL_BACKEND=SDL3',*runtime_flags])
     run([cmake,'--build',runner,'--target','nds_runner','--parallel',str(args.jobs)])
@@ -131,6 +175,7 @@ def build_once(args):
               'local_main':audit_main,'declared_engine_pin':audit_pin,'manifest_sha256':audit_manifest,
               'engine':subprocess.check_output(['git','-C',str(ENGINE),'rev-parse','HEAD'],text=True).strip(),
               'title':subprocess.check_output(['git','-C',str(manifest.parent),'rev-parse','HEAD'],text=True).strip(),
+              'function_native':bool(functions),'function_native_absent':no_functions,
               'banks':[b['name'] for b in json.loads((banks/'bank-plan.json').read_text())]}
     (out/'build-identity.json').write_text(json.dumps(identity,indent=2),encoding='utf-8')
 
@@ -149,6 +194,9 @@ def main():
                    help='Optimized profiles train through normal Play and use matching compiler profiles')
     p.add_argument('--ipo',choices=['auto','on','off'],default='auto',
                    help='LTO for engine targets; defaults on in optimized profiles')
+    p.add_argument('--function-native',choices=['auto','on','off'],default='auto',
+                   help='Function code of the ARM9, which it runs on by default: auto builds it where the title allows, '
+                        'on fails when it cannot, off leaves it out')
     p.add_argument('--lto-jobs',type=int,help='LTO partitions; allow about 3 GiB each and retain host memory headroom')
     p.add_argument('--cache-dir',type=Path,help='Shared engine cache for every title (or NDS_CACHE_DIR)')
     p.add_argument('--visual-remix',action='store_true',

@@ -177,17 +177,37 @@ bool degenerate_window(const uint8_t* p, std::size_t n) {
     return true;
 }
 
+// The address of the word that says where the packed part of the module ends,
+// or 0. The startup parameters are nine words, the last two a fixed mark: list
+// of copies (first, end), data to copy, bss (first, end), packed end, version.
+uint32_t packed_end_of_unpacked(const uint8_t* image, std::size_t size, uint32_t base) {
+    const auto word = [&](std::size_t at) {
+        return uint32_t(image[at]) | uint32_t(image[at + 1]) << 8 |
+               uint32_t(image[at + 2]) << 16 | uint32_t(image[at + 3]) << 24;
+    };
+    for (std::size_t mark = 28; mark + 8 <= size; mark += 4) {
+        if (word(mark) != 0xdec00621u || word(mark + 4) != 0x2106c0deu) continue;
+        const uint32_t first = word(mark - 28), end = word(mark - 24);
+        const bool whole = first >= base && first < end && uint64_t(end) - base <= size;
+        return whole && word(mark - 8) ? base + uint32_t(mark - 8) : 0;
+    }
+    return 0;
+}
+
 }  // namespace
 
 std::vector<RelocCopy> scan_relocations(const uint8_t* image,
                                         std::size_t image_size,
                                         uint32_t image_base,
                                         uint32_t entry_pc,
-                                        RelocScanStats* stats_out) {
+                                        RelocScanStats* stats_out,
+                                        bool maybe_unpacked) {
     RelocScanStats stats;
     std::vector<RelocCopy> copies;
 
     RelocBus bus(image, image_size, image_base);
+    if (maybe_unpacked)
+        if (const uint32_t at = packed_end_of_unpacked(image, image_size, image_base)) bus.write32(at, 0);
     armv4t::CPUState cpu{};
     std::memset(&cpu, 0, sizeof cpu);
     cpu.cpsr.mode = static_cast<uint8_t>(armv4t::Mode::Supervisor);

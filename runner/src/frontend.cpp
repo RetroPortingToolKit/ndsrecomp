@@ -741,6 +741,14 @@ MphPrimeBindingSet make_mph_prime_bindings(
 }
 constexpr int kWindowScale = 2;
 constexpr uint64_t kSystemCyclesPerFrame = 2130ull * 263ull;
+
+// Run the guest to `end` in system cycles. The frame is also over when the ARM9
+// halts for good: system time follows its clock, so `end` would never come.
+void run_guest_to(uint64_t end) {
+    if (scheduler_cpu_terminal_halted(0)) return;
+    auto frame_done = [end] { return scheduler_system_timestamp() >= end; };
+    scheduler_run_until(frame_done);
+}
 constexpr uint32_t kSystemClockHz = 33513982u;
 constexpr int kAudioFrequency = kSystemClockHz / 1024;
 constexpr uint32_t kAudioQueueFrames = 2048;
@@ -1386,6 +1394,7 @@ struct FrontendPresentation {
     bool gl_top = false;
     NdsPipCorner pip_corner = NdsPipCorner::BottomRight;
     NdsPipMainScreen pip_main = NdsPipMainScreen::Top;
+    NdsPipInset pip_inset = NdsPipInset::Overlay;
     SDL_Window* windows[2]{};
     SDL_Renderer* renderers[2]{};
     SDL_Texture* textures[2]{};
@@ -1652,6 +1661,17 @@ bool window_pixel_size(const FrontendPresentation& presentation, int window,
 #endif
 }
 
+// Picture-in-picture for LCDs of these widths in the window as it is now.
+NdsScreenPlacement pip_placement(const FrontendPresentation& presentation, int top_width, int bottom_width) {
+    int columns = 0;
+    if (presentation.pip_inset == NdsPipInset::Beside) {
+        int width = 0, height = 0;
+        if (window_pixel_size(presentation, 0, &width, &height)) columns = nds_window_columns(width, height);
+    }
+    return nds_screen_placement(NdsScreenLayout::PictureInPicture, top_width, bottom_width,
+        presentation.pip_corner, presentation.pip_main, 0, presentation.pip_inset, columns);
+}
+
 // One SDL renderer's canvas fitted to its current drawable. All SDL drawing
 // below is expressed in canvas coordinates and mapped here.
 struct CanvasView {
@@ -1721,12 +1741,14 @@ void render_texture_fill_target(SDL_Renderer* renderer, SDL_Texture* texture) {
 }
 
 void render_texture(const CanvasView& view, SDL_Texture* texture,
-                    const SDL_Rect& destination) {
+                    const SDL_Rect& destination, const SDL_Rect* part = nullptr) {
     const SDL_FRect dst = view.map(destination);
 #if defined(NDS_HAVE_SDL3)
-    SDL_RenderTexture(view.renderer, texture, nullptr, &dst);
+    SDL_FRect source{};
+    if (part) source = {float(part->x), float(part->y), float(part->w), float(part->h)};
+    SDL_RenderTexture(view.renderer, texture, part ? &source : nullptr, &dst);
 #else
-    SDL_RenderCopyF(view.renderer, texture, nullptr, &dst);
+    SDL_RenderCopyF(view.renderer, texture, part, &dst);
 #endif
 }
 
@@ -1840,6 +1862,7 @@ bool create_presentation(const NdsFrontendOptions& options,
     single_view::mode = single_view::Mode::Dual;
 #endif
     presentation.pip_corner = options.pip_corner;
+    if (presentation.pip) presentation.pip_inset = options.pip_inset;
     presentation.pip_main = nds_pip_swap_allowed(options) ? options.pip_main_screen : NdsPipMainScreen::Top;
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const char* direct_selection =
@@ -1888,7 +1911,7 @@ bool create_presentation(const NdsFrontendOptions& options,
     int initial_width=presentation.separate ? presentation.screen_widths[0] : presentation.canvas_width;
 #ifdef NDS_SINGLE_SCREEN
     if (single_view::enabled && single_view::fit) {
-        initial_width=342;
+        initial_width=std::min(342,presentation.canvas_width);
         first_height=kScreenHeight*3;
     }
 #endif
@@ -2069,7 +2092,7 @@ bool create_presentation(const NdsFrontendOptions& options,
 }
 
 void render_screen(FrontendPresentation& presentation, const CanvasView& view,
-                   int screen, const SDL_Rect& destination, uint8_t opacity = 255) {
+                   int screen, const SDL_Rect& destination, uint8_t opacity = 255, int shown = 0) {
     SDL_Renderer* renderer = presentation.renderers[screen];
     SDL_Texture* source = presentation.textures[screen];
     if (presentation.sample_scale > 1 && presentation.sample_targets[screen]) {
@@ -2089,7 +2112,16 @@ void render_screen(FrontendPresentation& presentation, const CanvasView& view,
         SDL_SetTextureBlendMode(source, SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaMod(source, opacity);
     }
-    render_texture(view, source, destination);
+    const int scale = source == presentation.textures[screen] ? 1 : presentation.sample_scale;
+    const int width = presentation.screen_widths[screen];
+    SDL_Rect part{(width - shown) / 2 * scale, 0, shown * scale, kScreenHeight * scale};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // A remixed picture may be larger than the LCD whose columns are counted.
+    const int* const remixed = presentation.remix_texture_size[screen];
+    if (source == presentation.textures[screen] && remixed[0])
+        part = {(width - shown) * remixed[0] / (2 * width), 0, shown * remixed[0] / width, remixed[1]};
+#endif
+    render_texture(view, source, destination, shown && shown < width ? &part : nullptr);
     if (opacity != 255) {
         SDL_SetTextureAlphaMod(source, alpha);
         SDL_SetTextureBlendMode(source, blend);
@@ -2339,8 +2371,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
     if(presentation.pip && presentation.gl_top && !survivors) {
         // Before the first GPU publication, and immediately after a paused
         // state load, the canonical saved CPU images are the current frame.
-        const auto p=nds_screen_placement(NdsScreenLayout::PictureInPicture,
-            presentation.screen_widths[0],presentation.screen_widths[1],presentation.pip_corner,presentation.pip_main);
+        const auto p=pip_placement(presentation,presentation.screen_widths[0],presentation.screen_widths[1]);
         const uint32_t* sources[2]{top_pixels,bottom_pixels};const int widths[2]{top_width,bottom_width};
         // `density` canvas pixels per native pixel; a source may be that much
         // larger than its LCD.
@@ -2351,8 +2382,8 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
                 const unsigned screen=layer?p.main_screen^1u:p.main_screen;const auto& r=p.screens[screen];
                 if(!from[screen])continue;
                 for(int y=0;y<r.h*density;++y)for(int x=0;x<r.w*density;++x) {
-                    const int shown=presentation.screen_widths[screen]*density;
-                    const int logical=x*shown/(r.w*density)-(presentation.screen_widths[screen]-widths[screen])/2*density;
+                    const int left=(presentation.screen_widths[screen]-p.shown[screen])/2*density;
+                    const int logical=left+x*p.shown[screen]/r.w-(presentation.screen_widths[screen]-widths[screen])/2*density;
                     const auto color=logical>=0&&logical<widths[screen]*density
                         ? from[screen][size_t(y)*rows[screen]/(r.h*density)*stride[screen]+
                             size_t(logical)*stride[screen]/(widths[screen]*density)] : 0xFF000000u;
@@ -2387,8 +2418,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         return ticks;
     }
     if(presentation.pip && presentation.gl_top && survivors) {
-        const auto placement=nds_screen_placement(NdsScreenLayout::PictureInPicture,
-            survivors->widths[0],survivors->widths[1],presentation.pip_corner,presentation.pip_main);
+        const auto placement=pip_placement(presentation,survivors->widths[0],survivors->widths[1]);
         std::vector<uint32_t> black[2],white[2];
         const bool menu=runtime_ui&&(recomp_runtime_ui_is_open(runtime_ui)||recomp_runtime_ui_toast_visible(runtime_ui));
         for(unsigned screen=0;screen<2;++screen) {
@@ -2601,12 +2631,15 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
     if (!presentation.separate) {
         SDL_Renderer* renderer = presentation.renderers[0];
         start = SDL_GetPerformanceCounter();
+        const auto placement=presentation.pip
+            ? pip_placement(presentation,presentation.screen_widths[0],presentation.screen_widths[1])
+            : nds_screen_placement(NdsScreenLayout::Stacked,presentation.screen_widths[0],
+                presentation.screen_widths[1],presentation.pip_corner,presentation.pip_main,presentation.gap);
+        presentation.canvases[0].width=placement.width;
         const CanvasView view = canvas_view(presentation, 0);
         const uint8_t shade = presentation.gap ? 0 : 20;  // the gap is black
         SDL_SetRenderDrawColor(renderer, shade, shade, shade, 255);
         SDL_RenderClear(renderer);
-        const auto placement=nds_screen_placement(presentation.pip?NdsScreenLayout::PictureInPicture:NdsScreenLayout::Stacked,
-            presentation.screen_widths[0],presentation.screen_widths[1],presentation.pip_corner,presentation.pip_main,presentation.gap);
         const auto& a=placement.screens[0];const auto& b=placement.screens[1];
         const SDL_Rect top_rect{a.x,a.y,a.w,a.h},bottom_rect{b.x,b.y,b.w,b.h};
         const auto pointer=[&] {
@@ -2618,7 +2651,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         render_screen(presentation,view,int(placement.main_screen),placement.main_screen?bottom_rect:top_rect);
         if(placement.main_screen==1)pointer();
         render_screen(presentation,view,int(placement.main_screen^1u),placement.main_screen?top_rect:bottom_rect,
-            nds_screen_opacity(placement,placement.main_screen^1u));
+            nds_screen_opacity(placement,placement.main_screen^1u),placement.shown[placement.main_screen^1u]);
         if(placement.main_screen==0)pointer();
         draw_savestate_notice(view, presentation.pip?(placement.main_screen?bottom_rect:top_rect):bottom_rect, savestate_notice);
         ticks.draw += SDL_GetPerformanceCounter() - start;
@@ -3938,21 +3971,28 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             }
         }
         SDL_Event event{};
+        bool follow_window = presentation.pip_inset == NdsPipInset::Beside;
+        if (follow_window)
+            touch_placement=pip_placement(presentation,presentation.screen_widths[0],presentation.screen_widths[1]);
 #ifdef NDS_SINGLE_SCREEN
         if (single_view::enabled && presentation.gl_top) {
+            follow_window = true;
             int w{},h{};
             window_pixel_size(presentation,0,&w,&h);
             single_view::mode=single_view::scene(single_view::ram());
-            touch_placement=single_view::layout(nds_screen_placement(options.screen_layout,
-                presentation.screen_widths[0],presentation.screen_widths[1],
-                presentation.pip_corner,presentation.pip_main),w,h);
+            if (single_view::mode!=single_view::Mode::Dual || presentation.pip_inset==NdsPipInset::Overlay)
+                touch_placement=single_view::layout(nds_screen_placement(options.screen_layout,
+                    presentation.screen_widths[0],presentation.screen_widths[1],
+                    presentation.pip_corner,presentation.pip_main),w,h);
+        }
+#endif
+        if (follow_window) {
             // Both LCD routes use the same window. Debug touch injection
             // inverts the bottom canvas while SDL uses the first canvas.
             for (auto& canvas:presentation.canvases) canvas.width=touch_placement.width;
             bottom_touch_rect=nds_bottom_touch_rect(touch_placement,presentation.screen_widths[1]);
             stacked_bottom_touch={bottom_touch_rect.x,bottom_touch_rect.y,bottom_touch_rect.w,bottom_touch_rect.h};
         }
-#endif
         while (SDL_PollEvent(&event)) {
 #if defined(NDS_HAVE_COMPUTE_RENDERER) && defined(NDS_HAVE_SDL3)
             // SDL's D3D9 watcher marks resize pending; the next renderer call
@@ -4790,9 +4830,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
                 output.cycles_begin=latency_trace ? nds_frontend_latency::cycles() : 0;
                 const uint64_t now=scheduler_system_timestamp();
                 const uint64_t end=(now/kSystemCyclesPerFrame+1u)*kSystemCyclesPerFrame;
-                while (scheduler_system_timestamp()<end &&
-                       !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1)))
-                    scheduler_run_round();
+                run_guest_to(end);
                 output.cycles_end=latency_trace ? nds_frontend_latency::cycles() : 0;
                 nds_headroom_stage(NDS_HEADROOM_OTHER);
                 output.emu_end=SDL_GetPerformanceCounter();
@@ -4828,9 +4866,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             const uint64_t now = scheduler_system_timestamp();
             const uint64_t next_frame =
                 (now / kSystemCyclesPerFrame + 1u) * kSystemCyclesPerFrame;
-            while (running && scheduler_system_timestamp() < next_frame &&
-                   !(scheduler_cpu_terminal_halted(0) && scheduler_cpu_terminal_halted(1)))
-                scheduler_run_round();
+            if (running) run_guest_to(next_frame);
             nds_headroom_stage(NDS_HEADROOM_OTHER);
         }
         // A real DS power-off is an application lifecycle request, not a
@@ -5198,8 +5234,7 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
 
         if (!audio && !turbo_active && !g_capture.opt.enabled)
             wait_host_frame();
-        else if (scheduler_cpu_terminal_halted(0) &&
-                 scheduler_cpu_terminal_halted(1))
+        else if (scheduler_cpu_terminal_halted(0))
             SDL_Delay(8);
     }
 

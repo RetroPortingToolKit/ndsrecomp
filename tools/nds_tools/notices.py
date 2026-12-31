@@ -128,7 +128,6 @@ def collect(engine, build, stage, compiler, manifest, data, bundles, recorded=No
     } if linux else {
         'nds-recomp.exe': build/'app/nds-recomp.exe',
         'nds_runner.exe': build/'runner/nds_runner.exe',
-        'overlay_toolchain/nds_recompile.exe': build/'generation/recompiler/nds_recompile.exe',
     }
     shards = stage/'live-shard-cache/shard-manifest.json'
     generated = json.loads(shards.read_text()) if shards.is_file() else {}

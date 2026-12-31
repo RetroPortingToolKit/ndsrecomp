@@ -579,9 +579,6 @@
    "melonds-1.0rc",
    "libslirp-4.8.0",
    "freebios"
-  ],
-  "overlay_toolchain/nds_recompile.exe": [
-   "tomlplusplus-3.4.0"
   ]
  }
 }

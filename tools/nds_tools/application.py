@@ -101,6 +101,7 @@ def linux_developer_toolchain(engine, build):
     copy(build/'generation/recompiler/nds_recompile',tools/'nds_recompile')
     copy(engine/'tools/compile_live_shards.py',tools/'compile_live_shards.py')
     copy(engine/'recompiler/armv4t/runtime_arm.h',tools/'include/runtime_arm.h')
+    copy(engine/'recompiler/armv4t/nds_cycles.h',tools/'include/nds_cycles.h')
     copy(engine/'external/arm-recomp-core/common/runtime_arm_types.h',tools/'include/runtime_arm_types.h')
     return tools
 
@@ -127,6 +128,7 @@ def developer_toolchain(engine, build, compiler):
     copy(build/'generation/recompiler/nds_recompile.exe',tools/'nds_recompile.exe')
     copy(engine/'tools/compile_live_shards.py',tools/'compile_live_shards.py')
     copy(engine/'recompiler/armv4t/runtime_arm.h',tools/'include/runtime_arm.h')
+    copy(engine/'recompiler/armv4t/nds_cycles.h',tools/'include/nds_cycles.h')
     copy(engine/'external/arm-recomp-core/common/runtime_arm_types.h',tools/'include/runtime_arm_types.h')
     for name in ('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll'):
         copy(compiler/name,tools/name)

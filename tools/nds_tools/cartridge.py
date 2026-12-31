@@ -21,6 +21,12 @@ def write_text_if_changed(path: Path, text: str) -> bool:
     path.write_text(text, encoding='utf-8', newline='\n')
     return True
 
+def write_bytes_if_changed(path: Path, data: bytes) -> bool:
+    if path.is_file() and path.read_bytes() == data:
+        return False
+    path.write_bytes(data)
+    return True
+
 def write_seed_config(
     path: Path,
     *,
@@ -185,5 +191,5 @@ def extract_overlay(overlay_id, overlay, output):
                   static_init_end=f"0x{int(overlay.staticInitEnd):08x}",
                   compressed_in_rom=bool(overlay.compressed), compressed_size=int(overlay.compressedSize),
                   sha1=sha1(data))
-    (output / filename).write_bytes(data)
+    write_bytes_if_changed(output / filename, data)
     return data, record

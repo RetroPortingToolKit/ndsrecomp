@@ -5,10 +5,10 @@
 // --------------
 // Generated code calls runtime_mem_cycles(ea, width, seq) and then
 // bus_read/write_*(ea) back to back for EVERY guest load and store. The
-// timing half used to be an out-of-line call in runner/src/bus.cpp that
+// timing half used to be an out-of-line call (nds_bus_cycles.inl) that
 // re-decoded the region and walked all eight CP15 MPU protection regions
 // per access. It is now an inline fast path in
-// recompiler/armv4t/runtime_arm.h reading two pieces of published derived
+// recompiler/armv4t/nds_cycles.h reading two pieces of published derived
 // state: the g_memt_* TCM mirrors and a page-granular CP15 cacheability
 // bitmap.
 //

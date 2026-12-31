@@ -299,7 +299,6 @@ class CollectTests(unittest.TestCase):
             write(self.build/name, data)
         write(self.stage/'nds-recomp.exe', programs['app/nds-recomp.exe'])
         write(self.stage/'nds_runner.exe', programs['runner/nds_runner.exe'])
-        write(self.stage/'overlay_toolchain/nds_recompile.exe', programs['generation/recompiler/nds_recompile.exe'])
         write(self.compiler/'gcc.exe', b'MZ gcc')
         write(self.compiler/'libstdc++-6.dll', b'MZ libstdc++')
         write(self.stage/'libstdc++-6.dll', b'MZ libstdc++')
@@ -347,11 +346,21 @@ class CollectTests(unittest.TestCase):
         self.assertIn('libstdc++', receipt['static_code']['nds-recomp.exe']['toolchain'])
         self.assertIn('licenses/windows/winpthreads/COPYING', receipt['files']['nds_runner.exe']['notices'])
         # libgcc/libgcc_eh are linked into every MinGW program, even without libstdc++ code.
-        self.assertNotIn('overlay_toolchain/nds_recompile.exe', receipt['static_code'])
-        self.assertIn('licenses/windows/gcc-libs/COPYING.RUNTIME',
-                      receipt['files']['overlay_toolchain/nds_recompile.exe']['notices'])
+        self.assertNotIn('libstdc++', receipt['static_code']['nds_runner.exe']['toolchain'])
+        self.assertIn('licenses/windows/gcc-libs/COPYING.RUNTIME', receipt['files']['nds_runner.exe']['notices'])
         self.assertNotIn('packaging_engine', receipt)
         notices.validate(self.stage)
+
+    def test_recompiler_binary_refuses(self):
+        # nds_recompile mixes PolyForm and GPL source, so no package may carry it.
+        built = (self.build/'generation/recompiler/nds_recompile.exe').read_bytes()
+        for relative in ('nds_recompile.exe', 'overlay_toolchain/nds_recompile.exe'):
+            path = self.stage/relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(built)
+            with self.assertRaisesRegex(ValueError, 'Binary has no exact licence attribution: .*nds_recompile.exe'):
+                self.collect()
+            path.unlink()
 
     def test_packaging_engine_is_recorded_only_when_given(self):
         plain = (self.collect(), (self.stage/'licenses/SOURCES.json').read_bytes())

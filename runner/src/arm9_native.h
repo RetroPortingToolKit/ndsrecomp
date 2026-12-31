@@ -28,6 +28,9 @@ bool nds_arm9_observation_service();
 void nds_arm9_native_note_write();
 void nds_arm9_native_note_write_pages(const uint32_t* first, uint32_t count);
 void nds_arm9_native_flush_writes();
+// A page joined the protected set (guest_pages.h): drop it from the published
+// store tables of both CPUs. The set itself belongs to the engine.
+void nds_arm9_native_protect_page(const uint32_t* cell);
 void nds_arm9_native_clear();
 // Release obsolete guest ARM7 translation/watch state after native takeover.
 void nds_arm7_native_release();

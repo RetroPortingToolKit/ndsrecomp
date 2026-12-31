@@ -130,6 +130,14 @@ bool nds_parse_pip_main_screen(const std::string& value, NdsPipMainScreen* out) 
     else return false;
     return true;
 }
+bool nds_parse_pip_inset(const std::string& value, NdsPipInset* out) {
+    if (!out) return false;
+    const auto v = lower_ascii(value);
+    if (v == "overlay") *out = NdsPipInset::Overlay;
+    else if (v == "beside") *out = NdsPipInset::Beside;
+    else return false;
+    return true;
+}
 const char* nds_pip_corner_name(NdsPipCorner value) {
     switch (value) {
         case NdsPipCorner::TopLeft: return "top-left";
@@ -213,7 +221,7 @@ bool nds_parse_widescreen_width(const std::string& value, uint16_t* out) {
     const long parsed = std::strtol(value.c_str(), &end, 10);
     if (!end || *end != '\0' ||
         (parsed != 256 && parsed != 320 && parsed != 342 &&
-         parsed != 384 && parsed != 448 && parsed != 684)) {
+         parsed != 288 && parsed != 384 && parsed != 448 && parsed != 684)) {
         return false;
     }
     *out = static_cast<uint16_t>(parsed);
@@ -614,6 +622,16 @@ bool nds_load_frontend_config(const std::string& path,
         }
     }
 
+    if (const toml::node* node = root.get("execution")) {
+        const toml::table* execution = node->as_table();
+        const auto arm9 = execution ? (*execution)["arm9"].value<std::string>() : std::nullopt;
+        if (!arm9 || (*arm9 != "function-native" && *arm9 != "jit")) {
+            if (error) *error = "execution.arm9 must be function-native or jit";
+            return false;
+        }
+        options->legacy_arm9 = *arm9 == "jit";
+    }
+
     if (const toml::table* system = root["system"].as_table()) {
         if (const auto value =
                 (*system)["startup_mode"].value<std::string>()) {
@@ -707,6 +725,12 @@ bool nds_load_frontend_config(const std::string& path,
                 return false;
             }
         }
+        if (const auto value = (*display)["pip_inset"].value<std::string>()) {
+            if (!nds_parse_pip_inset(*value, &options->pip_inset)) {
+                if (error) *error = "display.pip_inset must be overlay or beside";
+                return false;
+            }
+        }
         if (const auto value = (*display)["pip_allow_swap"].value<bool>())
             options->pip_allow_swap = *value;
         if (const auto value =
@@ -739,7 +763,7 @@ bool nds_load_frontend_config(const std::string& path,
             if (!nds_parse_widescreen_width(std::to_string(*value), &width)) {
                 if (error) {
                     *error =
-                        "display.adaptive_width must be 256, 320, 342, 384, "
+                        "display.adaptive_width must be 256, 288, 320, 342, 384, "
                         "448, or 684";
                 }
                 return false;

@@ -28,10 +28,11 @@ This repository's default license is the PolyForm Noncommercial License 1.0.0;
 see [`LICENSE`](LICENSE). The MIT terms above apply, as an exception to it, to
 the project's own source in these trees:
 
-- `runner/src/`, except `runner/src/melonds_compute/` and
-  `runner/src/frontend.cpp`
-- `recompiler/armv4t/`
-- `recompiler/support/`
+- `runner/src/`, except `runner/src/melonds_compute/`,
+  `runner/src/frontend.cpp`, `runner/src/nds_bus_cycles.inl` and
+  `runner/src/nds_multiply_cycles.inl`
+- `recompiler/armv4t/`, except `recompiler/armv4t/nds_cycles.h`
+- `recompiler/support/`, except `recompiler/support/nds_instruction_cycles.h`
 - `oracle/`, except `oracle/patches/`
 
 Those trees compile and link against vendored melonDS code, which is

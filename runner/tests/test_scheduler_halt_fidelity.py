@@ -6,7 +6,7 @@ WHY A STRUCTURAL TEST
 ---------------------
 The property this file protects is WHEN a halted core's clock is allowed to
 stop, and that is not a number any unit test can assert -- it is a property of
-the shape of scheduler_run_round(). The failure mode is silent and expensive:
+the shape of the scheduler round. The failure mode is silent and expensive:
 
   62dbbc7 shortened the ARM7 catch-up target for a guest-halted ARM7 to that
   core's next timer overflow and ticked the timers there. The runner still
@@ -25,7 +25,7 @@ So the invariants below are named assertions:
 
   * the ARM7 catch-up loop hands every state to run_slice -- no per-CPU
     deadline may shorten the target of a halted core;
-  * run_slice's guest-halt branch still consumes the WHOLE quantum;
+  * slice_begin's guest-halt branch still consumes the WHOLE quantum;
   * the timer tick happens once per catch-up iteration, after the slice
     (melonDS RunTimers ordering);
   * the whole-console idle fast-forward still snaps a timer overflow onto the
@@ -73,7 +73,8 @@ def brace_body(source, start_index):
 
 def function_body(source, name, path):
     match = re.search(
-        r"\b(?:void|bool|uint64_t|uint32_t)\s+" + re.escape(name) +
+        r"\b(?:void|bool|uint64_t|uint32_t|SliceStart|SchedulerStop)\s+" +
+        re.escape(name) +
         r"\s*\([^;{]*?\)\s*\{", source, re.S)
     if not match:
         raise AssertionError(f"missing function {name} in {path}")
@@ -88,16 +89,32 @@ sched = read(sched_path)
 no_comments = re.sub(r"//[^\n]*", "", sched)
 no_comments = re.sub(r"/\*.*?\*/", "", no_comments, flags=re.S)
 
-round_body = function_body(no_comments, "scheduler_run_round", sched_path)
+begin_body = function_body(no_comments, "round_begin", sched_path)
+finish_body = function_body(no_comments, "round_finish", sched_path)
+
+# The pieces only mean something in this order: plan, ARM9, then everything
+# that catches up to where ARM9 really stopped.
+pieces = re.findall(
+    r"\b(round_begin|arm9_slice_begin|slice_execute|slice_end|round_finish)\s*\(",
+    function_body(no_comments, "scheduler_run_until", sched_path))
+check("a round is begin, ARM9 slice, finish",
+      pieces == ["round_begin", "arm9_slice_begin", "slice_execute",
+                 "slice_end", "round_finish"],
+      f"scheduler_run_until calls {pieces}")
+pieces = re.findall(r"\b(slice_begin|slice_execute|slice_end)\s*\(",
+                    function_body(no_comments, "run_slice", sched_path))
+check("run_slice is begin, execute, end",
+      pieces == ["slice_begin", "slice_execute", "slice_end"],
+      f"run_slice calls {pieces}")
 
 # The ARM7 catch-up loop: `while (g_slot[1].started ... )`.
-loop_match = re.search(r"while\s*\(\s*g_slot\[1\]\.started[^{]*\{", round_body,
+loop_match = re.search(r"while\s*\(\s*g_slot\[1\]\.started[^{]*\{", finish_body,
                        re.S)
 check("ARM7 catch-up loop found", loop_match is not None,
-      "scheduler_run_round no longer has the g_slot[1] catch-up loop")
+      "round_finish no longer has the g_slot[1] catch-up loop")
 
 if loop_match:
-    loop = brace_body(round_body, loop_match.start())
+    loop = brace_body(finish_body, loop_match.start())
 
     # 1. Every state goes through run_slice. A `continue`/assignment path that
     #    parks g_slot[1].cycles somewhere other than run_slice's result is the
@@ -133,15 +150,15 @@ if loop_match:
           "UINT32_MAX" in loop,
           "a raw static_cast<uint32_t> of the gap truncates on a long jump")
 
-# 4. run_slice's guest-halt branch still burns the whole quantum.
-slice_body = function_body(no_comments, "run_slice", sched_path)
+# 4. slice_begin's guest-halt branch still burns the whole quantum.
+slice_body = function_body(no_comments, "slice_begin", sched_path)
 halt_branch = re.search(
     r"if\s*\(\s*nds_cpu_halted\(cpu\)\s*&&\s*!\s*nds_halt_wake_pending\(cpu\)\s*\)"
     r"\s*\{(.*?)\}", slice_body, re.S)
-check("run_slice keeps the guest-halt branch", halt_branch is not None,
-      "the halted-CPU timestamp snap is gone from run_slice")
+check("slice_begin keeps the guest-halt branch", halt_branch is not None,
+      "the halted-CPU timestamp snap is gone from slice_begin")
 if halt_branch:
-    check("run_slice's halt branch consumes the whole quantum",
+    check("slice_begin's halt branch consumes the whole quantum",
           re.search(r"g_slot\[cpu\]\.cycles\s*\+=\s*quantum\s*;",
                     halt_branch.group(1)) is not None,
           "melonDS ARMv4::Execute sets ARM7Timestamp = ARM7Target for a "
@@ -151,7 +168,7 @@ if halt_branch:
 #    it snaps back onto the kIterCap rendezvous grid.
 idle = re.search(
     r"nds_next_timer_overflow_time\(\)(.*?)if\s*\(\s*wake\s*>\s*planned\s*\)",
-    round_body, re.S)
+    begin_body, re.S)
 check("idle fast-forward found", idle is not None,
       "the both-halted fast-forward no longer reads the console timer deadline")
 if idle:
@@ -163,11 +180,11 @@ if idle:
           re.search(
               r"nds_cpu_halted\(0\)\s*&&\s*!\s*nds_halt_wake_pending\(0\)\s*&&"
               r"\s*nds_cpu_halted\(1\)\s*&&\s*!\s*nds_halt_wake_pending\(1\)",
-              round_body, re.S) is not None,
+              begin_body, re.S) is not None,
           "one running core means there is no idle interval to skip")
     check("idle fast-forward excludes a DMA-stalled core",
           re.search(r"!\s*nds_dma_cpu_stalled\(0\)\s*&&"
-                    r"\s*!\s*nds_dma_cpu_stalled\(1\)", round_body,
+                    r"\s*!\s*nds_dma_cpu_stalled\(1\)", begin_body,
                     re.S) is not None,
           "a DMA-stalled core is not idle: its wake source is the transfer "
           "completion event, not a scheduled deadline")
@@ -183,6 +200,15 @@ for path in sorted(SRC.rglob("*.h")) + sorted(SRC.rglob("*.cpp")):
 check("no per-CPU next-timer-overflow deadline helper", not offenders,
       f"reintroduced in {offenders}; per-timer deadlines belong in "
       f"nds_timer_debug_state(), never in a per-CPU scheduling target")
+
+# 7. One loop over rounds. A provider that keeps guest functions on the host
+#    stack can only do so across rounds that are run by scheduler_run_until; a
+#    caller with its own loop would unwind them all, every 64 cycles.
+loops = [path.name for path in sorted(SRC.rglob("*.cpp"))
+         if path != sched_path and "scheduler_run_round" in
+         re.sub(r"//[^\n]*", "", read(path))]
+check("nothing outside the scheduler runs rounds one at a time", not loops,
+      f"{loops} should pass a callback to scheduler_run_until")
 
 print()
 if failures:

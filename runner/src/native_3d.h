@@ -28,7 +28,15 @@ struct Frame {
     std::vector<Vertex> vertices;
     std::vector<Polygon> polygons;
     uint32_t swap_attributes{};
+    // Raster width these vertices were projected for. One frame has one width;
+    // the raster hand-off centres it in the running width.
+    uint32_t width{256};
 };
+// Raster columns of a vertex viewport, before a frame is centred.
+struct Columns { int left{}, span{}; };
+Columns ViewportColumns(uint32_t viewport, int width, bool guest_wide);
+// The part of a frame inside the centred columns of a narrower raster.
+Frame Crop(const Frame& frame, uint32_t width, bool guest_wide);
 struct Statistics {
     uint64_t input_words{}, commands{}, jobs{}, vertices{}, polygons{};
     uint64_t read_barriers{}, swaps{}, clipped{}, culled{}, overflows{};
@@ -61,7 +69,11 @@ public:
     uint32_t Read(uint32_t address);
     void AcknowledgeStatus(uint32_t value, uint32_t mask = ~0u);
     void AcknowledgeDisplay(uint32_t value);
+    // A new width starts with the next frame when this one has geometry, so the
+    // guest reads the same counts and tests for a frame it already began.
     void SetPresentation(uint16_t width, bool guest_wide_projection);
+    uint32_t OutputWidth() const { return state_.output_width; }
+    bool GuestWideProjection() const { return state_.guest_wide_projection != 0; }
     bool IRQAsserted() const;
     const Frame& Display() const { return display_; }
     const Frame& Building() const { return building_; }

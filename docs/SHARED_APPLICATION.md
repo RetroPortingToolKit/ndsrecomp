@@ -20,7 +20,9 @@ once in the launcher; extraction and caches are automatic. Normal cartridge
 startup uses the engine's FreeBIOS and generated console identity.
 
 Accelerated ARM9/ARM7 execution, control and observation services are shared
-defaults. A title declares the existing image-specific native services under
+defaults. The ARM9 runs on guest functions; `arm9 = "jit"` under `[execution]`
+keeps a title on the JIT ([other ways and automatic fallbacks](function-native.md)).
+A title declares the existing image-specific native services under
 `[services]` (`offline_arm7` and `whole_assets`); unsupported services stay out
 of that title's build. These declarations do not switch the CPU back to LLE.
 The direct accelerated presenters do not offer frame interpolation.

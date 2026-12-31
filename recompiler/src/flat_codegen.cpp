@@ -1,6 +1,7 @@
 #include "flat_codegen.h"
 #include "arm_codegen.h"
 #include "arm_decode.h"
+#include "nds_cost_policy.h"
 #include "thumb_decode.h"
 #include <algorithm>
 #include <cctype>
@@ -109,6 +110,7 @@ std::string nds_emit_flat_region(const std::vector<ndsrecomp::Function>& functio
        <<"    if (!nds_region_begin(&_region)) { runtime_region_single_step(); return; }\n"
        <<"    goto NDS_REGION_TRANSFER;\n";
     CodegenCtx ctx;ctx.names_by_key=nullptr;ctx.inline_leaves=nullptr;
+    ctx.cost=&nds_cost_policy();
     ctx.current_function_thumb=thumb;
     for(const auto& [pc,in]:instructions) {
         bool missing=false;const std::string body=ArmCodegen::emit_instr(in,ctx,&missing);

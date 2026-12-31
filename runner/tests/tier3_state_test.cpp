@@ -92,6 +92,9 @@ int main(int argc,char** argv){
     require(argc==2,"transcript path");output=std::fopen(argv[1],"wb");require(output,"open transcript");
     bus_init();cp15_reset();runtime_init(nullptr);
     for(auto cpu:{NDS_ARM9,NDS_ARM7}){
+        // After cp15_reset the ARM9 has its vectors high; the ARM7 has no choice.
+        const uint32_t vectors=cpu==NDS_ARM9?0xffff0000u:0u;
+        require(g_cp15.high_vectors,"reset vectors of the ARM9");
         // Both cores, failed conditions, writeback and ordinary RAM traffic.
         initialize(cpu);step(0x12900001);require(g_cpu.R[0]==3,"failed condition did not change R0");
         step(0xe2900001);require(g_cpu.R[0]==4,"ADD retired");
@@ -101,9 +104,9 @@ int main(int argc,char** argv){
         initialize(cpu);step(0xe8a10000);initialize(cpu);step(0xe8b10000);
         initialize(cpu);step(0xe8b10002);initialize(cpu);step(0xe1c1f0d0);
         // SWI/IRQ transitions publish all banks and control.
-        initialize(cpu);step(0xef000003);require((g_cpu.cpsr&31)==0x13&&g_cpu.R[15]==8,"SWI entry");
+        initialize(cpu);step(0xef000003);require((g_cpu.cpsr&31)==0x13&&g_cpu.R[15]==vectors+8,"SWI entry");
         initialize(cpu);g_cpu.cpsr&=~CPSR_I_BIT;g_nds_irq_pending_cache[cpu]=1;
-        step(0xe2900001);require(g_cpu.R[15]==24&&(g_cpu.cpsr&31)==0x12,"IRQ entry");
+        step(0xe2900001);require(g_cpu.R[15]==vectors+24&&(g_cpu.cpsr&31)==0x12,"IRQ entry");
         // NDS-specific Thumb MUL carry policy must remain outside common core.
         initialize(cpu,true);step(0x4350,true);require(g_cpu.R[0]==15,"Thumb MUL value");
         require(bool(g_cpu.cpsr&CPSR_C_BIT)==(cpu==NDS_ARM9),"Thumb MUL per-core carry");
@@ -121,7 +124,7 @@ int main(int argc,char** argv){
             require(g_insn_count[cpu]==1,"device event retires exactly one instruction");
             require(runtime_deferred_cycles()==0,"debt consumed once");
             require(runtime_unwinding(),"device/observer preserves unwind");
-            require(g_cpu.R[15]==(kind==3?24:code+4),"event PC");
+            require(g_cpu.R[15]==(kind==3?vectors+24:code+4),"event PC");
         }
         // Stop before execution, then an exact retired-index nested static unwind.
         initialize(cpu);loop();g_nds_insn_stop=true;tier3_run(code);snapshot();

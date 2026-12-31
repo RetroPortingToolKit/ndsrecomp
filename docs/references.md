@@ -18,8 +18,10 @@ binaries stays clean.
 3. **Strong-copyleft (GPL/AGPL) emulators are reference-only for the native
    runtime, except where a vendoring decision has been recorded.** We may
    inspect them to understand or test a hardware quirk, and the committed
-   native implementation is otherwise independently written from
-   specifications and measured behavior.
+   native implementation is otherwise to be written independently from
+   specifications and measured behavior. The DS cycle costs do not meet this
+   rule: they follow melonDS and are under GPL-3.0-or-later (see
+   `THIRD_PARTY_ATTRIBUTION.md`, melonDS cycle costs).
 
    Two deliberate exceptions have been taken and are recorded in
    `THIRD_PARTY_ATTRIBUTION.md`: the melonDS 3D engine (2026-07-16) and the
@@ -28,10 +30,12 @@ binaries stays clean.
    `runner/vendor/melonds/` and linked, so **`nds_runner` is a combined work
    that must be distributed under GPL-3.0-or-later**. The project's own code
    inside that boundary — `runner/src/`, `recompiler/armv4t/`,
-   `recompiler/support/`, `oracle/` — stays MIT for GPL compatibility. The
-   recompiler, the function finder, the generated banks, and all
-   `ndsref`-independent tooling stay outside that boundary and are under
-   PolyForm Noncommercial 1.0.0; see `LICENSE` and `LICENSE-MIT`.
+   `recompiler/support/`, `oracle/` — stays MIT for GPL compatibility, except
+   the files listed in `LICENSE-GPL`. The source of the recompiler (without its
+   DS cycle costs), of the function finder and of the `ndsref`-independent tools
+   is outside that boundary, under PolyForm Noncommercial 1.0.0. The recompiler
+   binary and compiled generated banks contain the DS cycle costs and are not;
+   see `LICENSE` and `LICENSE-MIT`.
 
    Anything vendored under this exception must carry a GPLv3 §5(a) change
    notice for every file we modify; see
@@ -56,7 +60,7 @@ spec or a permissive source, never to copyleft code.**
 |---|---|---|
 | **ARM Architecture Reference Manual, ARMv5TE (ARM DDI 0100E)** | Spec (free to read) | **Primary.** Per-instruction pseudocode for CLZ, QADD/QSUB/QDADD/QDSUB (`SignedSat`), SMLA/SMLAW/SMLAL/SMUL xy family, LDRD/STRD, BLX, PLD, MCR/MRC/CDP. We implement decode + semantics from this pseudocode. |
 | **vixl** (Linaro) — github.com/Linaro/vixl | BSD-3-Clause (permissive) | Cross-check the **A32/T32 encodings** (assembler + disassembler). Note: vixl's *simulator* is AArch64-only, so it is an encoding reference, not an execution reference. |
-| **mGBA** — github.com/mgba-emu/mgba | MPL-2.0 (file-level copyleft) | ARMv4T execution + timing reference (we already cite an "mGBA-derived" cycle model in `arm_ir.cpp`). No ARMv5TE / CP15. It is not vendored or linked here. |
+| **mGBA** — github.com/mgba-emu/mgba | MPL-2.0 (file-level copyleft) | ARMv4T execution + timing reference. The multiply wait in the core once followed its source and was replaced on 2026-12-30; see `PROVENANCE.md` in `arm-recomp-core`. No ARMv5TE / CP15. mGBA itself is not vendored or linked here. |
 | **QEMU** `target/arm` | GPLv2 | Reference-only (clean-room). Deep ARM coverage; consult for ambiguous corner cases, re-derive from ARM ARM. |
 
 For ARMv5TE we have **not** needed to read any copyleft emulator — the ARM
@@ -67,18 +71,21 @@ ARM pseudocode is sufficient and is what the code is written from.
 | Reference | License | Use |
 |---|---|---|
 | **GBATEK** (Martin Korth) — problemkaputt.de/gbatek.htm | Free documentation | **Primary** for DS hardware: CP15 register map + reset defaults, ITCM/DTCM, MPU regions, VRAM bank control, DISPCNT/POWCNT, IPCSYNC/IPC FIFO, SPI (firmware/touch), memory map. |
-| **melonDS** — github.com/melonDS-emu/melonDS | **GPLv3-or-later** | Behavioral/timing reference for the native implementation and the separately built accuracy oracle. It is cloned only into ignored `third_party/`; tracked GPL patch context is confined to `oracle/patches/`. |
+| **melonDS** — github.com/melonDS-emu/melonDS | **GPLv3-or-later** | Behavioral/timing reference for the native implementation and the separately built accuracy oracle. The oracle's clone is in ignored `third_party/`. Tracked melonDS code and code derived from it is listed in `LICENSE-GPL`. |
 | **DeSmuME** — github.com/TASEmulators/desmume | **GPLv2** | Reference-only. Second opinion on hardware quirks; not vendored or linked. |
 | **PikalaxALT/ndsbios** | (disassembly; reassembles SHA-1-identical) | Already vendored to `third_party/ndsbios` (gitignored) for symbol import only — not linked into output. |
 
 ### How melonDS is used (it is GPLv3 — important)
 
 melonDS is the **oracle**: we run its GPL-covered executable alongside the
-native runner and diff state over TCP. That separate-process relationship does
-not link melonDS into the native runner. The oracle shim and tracked patch
+native runner and diff state over TCP. The oracle shim and tracked patch
 context are part of the optional melonDS build and must be handled under its
-GPL terms; they are not part of the native runner. Native DS behavior is
-implemented independently from specifications and measured oracle behavior.
+GPL terms; they are not part of the native runner.
+
+Separately, the runner links the vendored melonDS files, and the DS cycle costs
+in the runner, the recompiler and the generated banks follow melonDS. All of
+these are listed in `THIRD_PARTY_ATTRIBUTION.md`. Other native DS behavior is to
+be implemented from specifications and measured oracle behavior.
 
 ## Title and file-format references
 

@@ -18,13 +18,22 @@ void nds_native_3d_latch_registers(melonDS::GPU3D& g) {
     g.RenderClearAttr1 = g.ClearAttr1; g.RenderClearAttr2 = g.ClearAttr2;
 }
 
-void nds_native_3d_raster(const nds_native_3d::Frame& frame,
+void nds_native_3d_raster(const nds_native_3d::Frame& submitted,
                           melonDS::GPU3D& g, bool guest_wide) {
     // Use the raster's owned second bank so its pointer-index serializer stays
     // valid. The native service owns the independent building/pending jobs.
     auto* vertices = g.VertexRAM + 6144;
     auto* polygons = g.PolygonRAM + 2048;
+    // A frame projected for another raster width keeps its own scale and is
+    // centred in this one. In a wider raster its middle 256 columns hold the
+    // same pixels. In a narrower one Crop cuts polygons at the new edges: the
+    // new vertices are rounded, so a polygon that crosses an edge can differ
+    // slightly inside those columns, and one cut to more than 10 points is dropped.
     const int width = static_cast<int>(g.GetRenderWidth());
+    const int projected = static_cast<int>(submitted.width);
+    nds_native_3d::Frame cropped;
+    if (projected > width) cropped = nds_native_3d::Crop(submitted, width, guest_wide);
+    const auto& frame = projected > width ? cropped : submitted;
     for (size_t i = 0; i < frame.vertices.size(); ++i) {
         const auto& v = frame.vertices[i];
         auto& out = vertices[i]; out = {};
@@ -32,19 +41,18 @@ void nds_native_3d_raster(const nds_native_3d::Frame& frame,
         std::copy(v.color.begin(), v.color.end(), out.Color);
         std::copy(v.texture.begin(), v.texture.end(), out.TexCoords);
         for (unsigned c = 0; c < 3; ++c) out.FinalColor[c] = v.color[c] >> 12;
-        const int x1 = v.viewport & 255, y1 = (v.viewport >> 8) & 255;
-        const int x2 = (v.viewport >> 16) & 255, y2 = v.viewport >> 24;
-        int left = x1, span = (x2 - x1 + 1) & 511;
-        if (guest_wide) { left = x1 * width / 256; span = span * width / 256; }
-        else if (x1 == 0 && x2 == 255) span = width;
-        else left += (width - 256) / 2;
+        const int y1 = (v.viewport >> 8) & 255, y2 = v.viewport >> 24;
+        const auto [left, span] = nds_native_3d::ViewportColumns(v.viewport, projected, guest_wide);
         const int height = (y2 - y1 + 1) & 255;
         const int64_t w = v.clip[3];
         // A reset/zero projection can yield an entirely collapsed polygon.
         // Its vertices are legal, but must never divide by zero on the host.
         const int64_t x = w > 0 ? ((int64_t(v.clip[0]) + w) * span * 16) / (2 * w) : 0;
         const int64_t y = w > 0 ? ((w - int64_t(v.clip[1])) * height * 16) / (2 * w) : height * 16;
-        out.HiresPosition[0] = static_cast<int32_t>(left * 16 + x);
+        int64_t column = left * 16 + x;
+        if (projected != width)
+            column = std::clamp<int64_t>(column + (width - projected) / 2 * 16, 0, width * 16);
+        out.HiresPosition[0] = static_cast<int32_t>(column);
         out.HiresPosition[1] = static_cast<int32_t>((192 - y1 - height) * 16 + y);
         out.FinalPosition[0] = out.HiresPosition[0] >> 4;
         out.FinalPosition[1] = out.HiresPosition[1] >> 4;

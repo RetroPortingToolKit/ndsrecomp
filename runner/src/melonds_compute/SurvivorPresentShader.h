@@ -31,7 +31,7 @@ layout(location=6) uniform uint source3DScale;
 layout(location=7) uniform uint nativeView;
 layout(location=8) uniform uint rowLimit;
 layout(location=9) uniform float presentationOpacity=1.0;
-layout(location=10) uniform vec2 backdropTile=vec2(0.0);
+layout(location=10) uniform vec3 backdropTile=vec3(0.0);
 in vec2 uv;layout(location=0) out vec4 outColor;
 #ifdef NDS_REMIX_LAYERS
 // One word per pixel for runner/src/remix_layers.h: raw 3D depth, or which
@@ -125,8 +125,9 @@ vec3 sampleLcd(vec2 point,ivec2 cell){
     // A clipped background tile can leave its part of a row empty.
     // Only borrow from a matching background polygon on this frame, before
     // compositing the 2D layers. Never repeat the HUD or an earlier frame.
+    // Beyond the columns the frame was projected for there is nothing to mend.
     float rel=point.x-float(width)*0.5;
-    if(backdropTile.x>0.0 && !hidden3d && abs(rel)>=128.0 &&
+    if(backdropTile.x>0.0 && !hidden3d && abs(rel)>=128.0 && abs(rel)*2.0<=backdropTile.z &&
        (!world.valid || all(equal(world.color,uvec3(0u))))) {
         float shift=round(rel/backdropTile.x)*backdropTile.x;
         vec2 q=point-vec2(shift,0.0);

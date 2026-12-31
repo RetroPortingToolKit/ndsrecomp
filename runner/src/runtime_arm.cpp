@@ -17,9 +17,7 @@
 #include "arm9_native.h"
 #endif
 #include "guest_job_profile.h"
-#if defined(NDS_MKDS_PERFORMANCE) || defined(NDS_MPH_PERFORMANCE) || defined(NDS_NATIVE_CPU)
 #include "execution_model.h"
-#endif
 #if defined(NDS_MPH_MATH_HLE)
 #include "hle_mph_math.h"
 #endif
@@ -45,6 +43,8 @@
 #endif
 
 #include "state.h"
+#include "function_attention.h"
+#include "guest_pages.h"
 #include "savestate.h"
 #if defined(NDS_PLATFORM_EXTENSION)
 #include "platform_extension.h"
@@ -288,6 +288,7 @@ struct alignas(64) CachedStaticLookup {
     uint8_t page_count = 0u;
     uint8_t thumb = 0u;
     uint8_t occupied = 0u;
+    uint8_t service = 0u;       // fn is a native service of the title
 };
 static_assert(sizeof(CachedStaticLookup) == 128u);
 std::array<std::array<CachedStaticLookup, kDispatchCacheSize>, 2>
@@ -579,6 +580,7 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
             expanded.page_count = 0;
             if (cache_validation_pages(expanded, replacement.validation)) {
                 expanded.fn = replacement.function;
+                expanded.service = 1u;
                 slot = expanded;
             }
         }
@@ -591,6 +593,7 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
         if (auto replacement = mph_hle::resolve(g_nds_active, pc, thumb,
                                                 hit->validation)) {
             slot.fn = replacement;
+            slot.service = 1u;
         }
         const auto matrix = mph_hle::resolve_matrix(g_nds_active, pc, thumb);
         if (matrix.validation) {
@@ -600,6 +603,7 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
             if (matrix.function) {
                 slot.validation = matrix.validation;
                 slot.fn = matrix.function;
+                slot.service = 1u;
             }
         }
     }
@@ -628,6 +632,7 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
             expanded.page_count = 0;
             if (cache_validation_pages(expanded, replacement.validation)) {
                 expanded.fn = replacement.function;
+                expanded.service = 1u;
                 slot = expanded;
             }
         }
@@ -649,7 +654,7 @@ const CachedStaticLookup* lookup_static_cached_impl(const CpuCtx& c,
         if(replacement.function) {
             CachedStaticLookup expanded=slot;expanded.validation=replacement.validation;expanded.page_count=0;
             if(cache_validation_pages(expanded,replacement.validation)){
-                expanded.fn=replacement.function;slot=expanded;
+                expanded.fn=replacement.function;expanded.service=1u;slot=expanded;
             }
         }
     }
@@ -1041,6 +1046,7 @@ static void publish_code_write(const uint32_t* first,uint32_t count) {
 #if defined(NDS_ARM9_DYNARMIC)
     nds_arm9_native_note_write_pages(first,count);
 #endif
+    if (g_nds_code_pages) nds_code_pages_written(first, count);
     // beads-yjp.28: every guest RAM write funnels through here -- the slow bus
     // path (bus.cpp note_ram_write) and the generated-bank inline fast path
     // (runtime_arm.h nds_busf_note_write) alike -- so this single counter is
@@ -1282,6 +1288,7 @@ extern "C" void nds_set_cycle_cap(unsigned long long cap) {
     g_cycle_cap = cap;
     g_nds_fast_limit = 0u;      // the deadline is derived from the cap
 }
+unsigned long long nds_slice_limit() { return g_cycle_cap; }
 extern "C" void nds_reschedule_slice(unsigned long long system_deadline) {
     const unsigned long long cpu_deadline =
         (g_nds_active == NDS_ARM9) ? (system_deadline << NDS_ARM9_CLOCK_SHIFT) : system_deadline;
@@ -1486,11 +1493,36 @@ void publish_fast_limit() {
 // path, and a fully interpreted stretch never gets one.
 extern "C" void runtime_publish_fast_limit(void) { publish_fast_limit(); }
 
+bool fn_irq_due() {
+    const uint32_t pending = g_cpu_fast_poll
+        ? g_nds_irq_pending_cache[g_nds_active]
+        : nds_irq_pending(g_nds_active);
+    return pending && !(g_cpu.cpsr & CPSR_I_BIT);
+}
+// The conditions of publish_fast_limit, except that only an IRQ that can be
+// taken refuses, and that whatever fn_attention still has to do does.
+bool fn_publish_limit() {
+    if (!g_cycle_fast_limit_enabled || !g_cpu_fast_poll || g_runtime_break_pc ||
+        g_nds_terminal || g_cycle_cap == 0u || g_deferred_cycles != 0u ||
+        active_static_code_changed() || g_nds_insn_stop || nds_event_break_hit() ||
+        nds_cpu_halted(g_nds_active) || nds_dma_cpu_stalled(g_nds_active) ||
+        nds_code_notices_urgent() || fn_exception_stored() || fn_irq_due()) {
+        g_nds_fast_limit = 0u;
+        return false;
+    }
+    g_nds_fast_limit = g_cycle_cap;
+    ++g_nds_fast_limit_publishes;
+    return true;
+}
+
 extern "C" void runtime_tick_slow(uint32_t cycles) {
     // Generated-code ticks are guest instruction boundaries. Commit any
     // ARM::Cycles debt carried across HALT together with this instruction.
     g_runtime_cycles += cycles + g_deferred_cycles;
     g_deferred_cycles = 0;
+    // A provider with guest functions on the host stack takes IRQs itself, in
+    // fn_attention. The limit stays 0, so it is asked right after this.
+    if (nds_cpu_executor(g_nds_active) == NdsExecutor::function_native) return;
     // Deliver a pending IRQ to the active CPU at this instruction boundary
     // (R15 already points at the next instruction = the return address).
     // runtime_irq masks CPSR.I before vectoring, so it cannot re-enter here
@@ -1640,35 +1672,7 @@ extern "C" uint32_t arm_shift_ror(uint32_t v, uint32_t n, int sc) {
 extern "C" uint32_t runtime_clz(uint32_t v) {
     return v ? static_cast<uint32_t>(__builtin_clz(v)) : 32u;
 }
-// ARM7TDMI early-termination multiply timing. ARM9 uses its separate static
-// numI combine, so this runtime value is ignored on that path.
-extern "C" uint32_t runtime_mul_cycles(uint32_t v, uint32_t signed_variant,
-                                        uint32_t extra) {
-    if (g_nds_active == NDS_ARM9) return 1u;
-    if (g_cpu.cpsr & CPSR_T_BIT) {
-        // melonDS T_MUL_REG tests the original destination operand by unsigned
-        // significant bytes and documents C as destroyed (modeled as clear).
-        g_cpu.cpsr &= ~CPSR_C_BIT;
-        if (v & 0xFF000000u) return 4u;
-        if (v & 0x00FF0000u) return 3u;
-        if (v & 0x0000FF00u) return 2u;
-        return 1u;
-    }
-
-    uint32_t m;
-    if (signed_variant) {
-        if ((v & 0xFFFFFF00u) == 0u || (v & 0xFFFFFF00u) == 0xFFFFFF00u) m = 1u;
-        else if ((v & 0xFFFF0000u) == 0u || (v & 0xFFFF0000u) == 0xFFFF0000u) m = 2u;
-        else if ((v & 0xFF000000u) == 0u || (v & 0xFF000000u) == 0xFF000000u) m = 3u;
-        else m = 4u;
-    } else {
-        if ((v & 0xFFFFFF00u) == 0u) m = 1u;
-        else if ((v & 0xFFFF0000u) == 0u) m = 2u;
-        else if ((v & 0xFF000000u) == 0u) m = 3u;
-        else m = 4u;
-    }
-    return m + extra;
-}
+#include "nds_multiply_cycles.inl"
 
 // ── Flag updaters (verbatim) ────────────────────────────────────────────
 extern "C" void arm_set_nz(uint32_t r) {
@@ -1712,8 +1716,17 @@ extern "C" void arm_set_nzcv_sbc(uint32_t a, uint32_t b, uint32_t ci, uint32_t r
 // the FIRST loop iteration only. It short-circuits the lookup-cache probe
 // and nothing else; a slot that is stale, mode-mismatched, or whose backing
 // pages moved simply is not used, and the ordinary lookup then refills it.
+uint64_t g_nds_stray_dispatches = 0;
 namespace {
+bool g_dispatch_hands_back = false;     // in runtime_run_native_service
 void runtime_dispatch_impl(uint32_t target_pc, NdsLinkSlot* linked) {
+    if (nds_cpu_executor(g_nds_active) == NdsExecutor::function_native) {
+        if (g_dispatch_hands_back) {
+            g_cpu.R[15] = target_pc & (g_cpu.cpsr & CPSR_T_BIT ? ~1u : ~3u);
+            return;
+        }
+        ++g_nds_stray_dispatches;
+    }
     TailDispatchScope tail;
     for (;;) {
         // One exclusive dispatch-machinery region per loop iteration: opened
@@ -1907,6 +1920,19 @@ extern "C" void runtime_discovery_note_static(uint32_t pc, uint32_t thumb) {
             cpu, g_cpu.R[14], pc, mode);
         std::fclose(f);
     }
+}
+bool runtime_run_native_service(uint32_t pc, bool thumb) {
+    const CachedStaticLookup* found = lookup_static_cached(g_ctx[g_nds_active], pc, thumb);
+    if (!found || !found->service) return false;
+    void (*const run)(void) = found->fn;
+    struct HandBack {
+        HandBack() { g_dispatch_hands_back = true; }
+        ~HandBack() { g_dispatch_hands_back = false; }
+    } hand_back;
+    g_cpu.R[15] = pc;
+    run();
+    nds_clear_unwinding();      // its caller has no frames of a dispatcher
+    return true;
 }
 extern "C" void runtime_dispatch_with_exchange(uint32_t target_pc) {
     ++g_nds_dispatch_stats[g_nds_active].dispatch_exchange;
@@ -2285,6 +2311,13 @@ extern "C" void runtime_write_user_reg(uint32_t reg, uint32_t value) {
 }
 extern "C" uint32_t runtime_mrs_cpsr(void) { return g_cpu.cpsr; }
 extern "C" uint32_t runtime_mrs_spsr(void) { return g_cpu.banked_spsr[mode_to_bank(g_cpu.cpsr)]; }
+void runtime_note_cpsr_written(uint32_t old_cpsr) {
+    // Without this a limit published while the IRQ was masked would hold it
+    // back. publish_fast_limit never leaves one standing with an IRQ pending,
+    // so for the providers that use it this changes nothing.
+    if ((old_cpsr & ~g_cpu.cpsr & CPSR_I_BIT) && g_nds_irq_pending_cache[g_nds_active])
+        g_nds_fast_limit = 0u;
+}
 extern "C" void runtime_msr_cpsr(uint32_t value, uint32_t mask) {
     uint32_t bw = 0;
     if (mask & 1u) bw |= 0x000000FFu; if (mask & 2u) bw |= 0x0000FF00u;
@@ -2294,6 +2327,7 @@ extern "C" void runtime_msr_cpsr(uint32_t value, uint32_t mask) {
     unsigned ob = mode_to_bank(oc), nb = mode_to_bank(nc);
     g_cpu.cpsr = nc;
     if (ob != nb) { bank_out(ob, oc); bank_in(nb, nc); }
+    runtime_note_cpsr_written(oc);
 }
 extern "C" void runtime_msr_spsr(uint32_t value, uint32_t mask) {
     unsigned bank = mode_to_bank(g_cpu.cpsr);
@@ -2310,19 +2344,20 @@ extern "C" void runtime_exception_return(uint32_t new_pc) {
     unsigned ob = mode_to_bank(oc); uint32_t spsr = g_cpu.banked_spsr[ob];
     bank_out(ob, oc); g_cpu.cpsr = spsr; bank_in(mode_to_bank(spsr), spsr);
     g_cpu.R[15] = new_pc;
+    runtime_note_cpsr_written(oc);
 }
 extern "C" void runtime_restore_cpsr_from_spsr(void) {
     uint32_t oc = g_cpu.cpsr, om = oc & 0x1Fu;
     if (om == 0x10u || om == 0x1Fu) return;
     unsigned ob = mode_to_bank(oc); uint32_t spsr = g_cpu.banked_spsr[ob];
     bank_out(ob, oc); g_cpu.cpsr = spsr; bank_in(mode_to_bank(spsr), spsr);
+    runtime_note_cpsr_written(oc);
 }
 
 // ── SWI / IRQ (per-CPU exception base) ──────────────────────────────────
-extern "C" void runtime_swi(uint32_t swi_imm) {
-#if defined(NDS_PLATFORM_EXTENSION)
-    if (nds_platform_swi(swi_imm)) return;
-#endif
+// Entry (state.h) and dispatch are separate: a provider that runs the handler
+// in its own loop needs the first without the second.
+uint32_t runtime_swi_enter(uint32_t swi_imm) {
     uint32_t ret = g_cpu.R[15], saved = g_cpu.cpsr;
     runtime_trace_event(RUNTIME_TRACE_SWI, ret, swi_imm, saved, 0);
     uint32_t nc = (saved & ~(0x1Fu | CPSR_T_BIT)) | 0x13u | CPSR_I_BIT;
@@ -2340,11 +2375,18 @@ extern "C" void runtime_swi(uint32_t swi_imm) {
     runtime_tick(g_nds_active == NDS_ARM9
                      ? arm9_refill_cycles(base + 0x08u)
                      : arm7_refill_cycles(base + 0x08u));
+    return base + 0x08u;
+}
+extern "C" void runtime_swi(uint32_t swi_imm) {
+#if defined(NDS_PLATFORM_EXTENSION)
+    if (nds_platform_swi(swi_imm)) return;
+#endif
+    const uint32_t vector = runtime_swi_enter(swi_imm);
     ++g_nds_dispatch_stats[g_nds_active].exception_dispatch;
     nds_dispatch_tag(NDS_DISPATCH_CLASS_EXCEPTION);
-    runtime_dispatch(base + 0x08u);
+    runtime_dispatch(vector);
 }
-extern "C" void runtime_irq(uint32_t return_address) {
+uint32_t runtime_irq_enter(uint32_t return_address) {
 #if defined(NDS_PROFILE_HLE_HEAT)
     ++g_hle_irq_epoch[g_nds_active];
 #endif
@@ -2371,9 +2413,13 @@ extern "C" void runtime_irq(uint32_t return_address) {
     } else {
         runtime_tick(refill);
     }
+    return base + 0x18u;
+}
+extern "C" void runtime_irq(uint32_t return_address) {
+    const uint32_t vector = runtime_irq_enter(return_address);
     ++g_nds_dispatch_stats[g_nds_active].exception_dispatch;
     nds_dispatch_tag(NDS_DISPATCH_CLASS_EXCEPTION);
-    runtime_dispatch(base + 0x18u);
+    runtime_dispatch(vector);
 }
 
 // ── Fallback / lifecycle ────────────────────────────────────────────────

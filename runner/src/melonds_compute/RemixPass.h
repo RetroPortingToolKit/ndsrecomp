@@ -47,7 +47,8 @@ struct Placement {
     float opacity = 1.0f;
     const uint32_t* black = nullptr;  // overlay drawn over black and over white,
     const uint32_t* white = nullptr;  // overlay_width x 192
-    int overlay_width = 0;
+    int overlay_width = 0;            // also the screen's LCD columns
+    int shown = 0;                    // LCD columns to show, centred; 0 = all
 };
 bool draw_picture(int screen, const Placement& placement);
 

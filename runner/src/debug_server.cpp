@@ -33,6 +33,7 @@
 #include "savestate.h"
 #include "state.h"
 #include "execution_model.h"
+#include "function_provider.h"
 // Diagnostic entry points also have portable stubs when native ARM9 is absent.
 #include "arm9_native.h"
 #include "headroom.h"
@@ -1560,6 +1561,9 @@ std::string handle(const std::string& line) {
     }
     if (cmd == "mem_timing_profile") return nds_mem_timing_profile_json();
     if (cmd == "dispatch_stats") return nds_dispatch_stats_json();
+    // Counters of the function-native provider; with "events" also its ring and
+    // every miss and resume, not only the most frequent ones.
+    if (cmd == "function_native") return nds_function_native_json(json_bool(line, "events", false));
     // Cost companion to dispatch_stats: same snapshot-twice-and-subtract
     // model, answering how expensive each class is rather than how often it
     // ran. Cache-path `events` here is the dispatcher-only population; the
@@ -1633,7 +1637,7 @@ std::string handle(const std::string& line) {
     }
     if (cmd == "execution_model") {
         return std::string("{\"ok\":true,\"model\":\"") +
-            nds_execution_model_identity() + "\",\"native_regions\":" +
+            nds_execution_model_identity() + "\",\"executors\":" + nds_cpu_executor_json() + ",\"native_regions\":" +
             std::to_string(g_nds_region_entries) + ",\"reference_steps\":" +
             std::to_string(g_nds_region_reference_steps) +
             nds_region_diagnostic_fields() +
@@ -1850,10 +1854,16 @@ std::string handle(const std::string& line) {
         return "{\"deep_trace\":" + std::to_string(g_runtime_deep_trace) + "}";
     }
     if (cmd == "sched_state") {
-        char buf[768];
+        NdsSchedulerProfile profile{};
+        scheduler_profile(&profile);
+        char buf[1536];
         std::snprintf(buf, sizeof(buf),
             "{\"sys\":%llu,\"arm9\":%llu,\"arm7\":%llu,"
             "\"next\":%llu,\"spi\":%llu,\"card\":%llu,"
+            "\"slices_late\":%llu,\"cycles_late\":%llu,"
+            "\"slices_early\":%llu,\"cycles_early\":%llu,"
+            "\"rounds_run\":{\"limit\":%llu,\"deadline\":%llu,\"shortened\":%llu,\"stopped\":%llu},"
+            "\"rounds_waited\":{\"limit\":%llu,\"deadline\":%llu,\"timer\":%llu},"
             "\"terminal9\":%s,\"terminal7\":%s,"
             "\"reason9\":\"%s\",\"reason7\":\"%s\"}",
             (unsigned long long)scheduler_system_timestamp(),
@@ -1862,6 +1872,17 @@ std::string handle(const std::string& line) {
             (unsigned long long)scheduler_next_event_timestamp(),
             (unsigned long long)nds_debug_spi_deadline(),
             (unsigned long long)nds_debug_card_deadline(),
+            (unsigned long long)profile.arm9_slices_late,
+            (unsigned long long)profile.arm9_cycles_late,
+            (unsigned long long)profile.arm9_slices_early,
+            (unsigned long long)profile.arm9_cycles_early,
+            (unsigned long long)profile.rounds_run.limit,
+            (unsigned long long)profile.rounds_run.deadline,
+            (unsigned long long)profile.rounds_run.shortened,
+            (unsigned long long)profile.rounds_run.stopped,
+            (unsigned long long)profile.rounds_waited.limit,
+            (unsigned long long)profile.rounds_waited.deadline,
+            (unsigned long long)profile.rounds_waited.timer,
             scheduler_cpu_terminal_halted(0) ? "true" : "false",
             scheduler_cpu_terminal_halted(1) ? "true" : "false",
             scheduler_cpu_halt_reason(0), scheduler_cpu_halt_reason(1));
@@ -1888,11 +1909,12 @@ std::string handle(const std::string& line) {
         // another thread must drop the deadline.
         runtime_clear_fast_limit();
         uint64_t rounds = 0;
-        while (!scheduler_cpu_terminal_halted(0) &&
-               !scheduler_cpu_terminal_halted(1) && rounds < max_rounds) {
-            scheduler_run_round();
-            ++rounds;
-        }
+        const auto more = [&] {
+            return !scheduler_cpu_terminal_halted(0) &&
+                   !scheduler_cpu_terminal_halted(1) && rounds < max_rounds;
+        };
+        auto after_round = [&] { ++rounds; return !more(); };
+        if (more()) scheduler_run_until(after_round);
         g_runtime_break_pc = 0;
         runtime_clear_fast_limit();
         const bool reached = ((g_cpu.R[15] & ~1u) == (pc & ~1u)) &&
@@ -1951,8 +1973,10 @@ std::string handle(const std::string& line) {
         uint64_t stale = 0;
         bool stalled = false;
         bool terminal = false;
-        while (nds_event_value(ev.c_str()) < target && rounds < max_rounds) {
-            scheduler_run_round();
+        const auto more = [&] {
+            return nds_event_value(ev.c_str()) < target && rounds < max_rounds;
+        };
+        auto after_round = [&] {
             ++rounds;
             uint64_t v = nds_event_value(ev.c_str());
             const uint64_t sys = scheduler_system_timestamp();
@@ -1962,7 +1986,7 @@ std::string handle(const std::string& line) {
                 scheduler_cpu_terminal_halted(1)) {
                 terminal = true;
                 stalled = true;
-                break;
+                return true;
             }
             if (v > last_val || sys != last_sys ||
                 cyc9 != last_cyc9 || cyc7 != last_cyc7) {
@@ -1973,9 +1997,11 @@ std::string handle(const std::string& line) {
                 stale = 0;
             } else if (++stale >= stall_limit) {
                 stalled = true;
-                break;
+                return true;
             }
-        }
+            return !more();
+        };
+        if (more()) scheduler_run_until(after_round);
         nds_event_break_disarm();
         bool reached = nds_event_value(ev.c_str()) >= target;
         bool exhausted = !reached && !stalled && rounds >= max_rounds;
@@ -1994,13 +2020,17 @@ std::string handle(const std::string& line) {
         uint64_t target = json_u64(line, "arm9", 0);
         uint64_t rounds = 0;
         constexpr uint64_t kMaxRounds = 5000000;
-        while (scheduler_cpu_cycles(0) < target && rounds < kMaxRounds) {
-            uint64_t before = scheduler_cpu_cycles(0);
-            scheduler_run_round();
+        uint64_t before = scheduler_cpu_cycles(0);
+        bool more = before < target;
+        auto after_round = [&] {
             ++rounds;
-            if (scheduler_cpu_cycles(0) == before)
-                break;
-        }
+            const uint64_t cycles = scheduler_cpu_cycles(0);
+            more = cycles != before && cycles < target && rounds < kMaxRounds;
+            before = cycles;
+            return !more;
+        };
+        // Again after a halt of the ARM9: only a round without progress ends it.
+        while (more) scheduler_run_until(after_round);
         char buf[768];
         std::snprintf(buf, sizeof(buf),
             "{\"reached\":%s,\"cycles\":[%llu,%llu],\"counts\":%s}",
@@ -2018,11 +2048,12 @@ std::string handle(const std::string& line) {
         if (!frames || frames > 6000u) return "{\"error\":\"count must be 1..6000\"}";
         const uint64_t first = nds_event_counts().vblank9;
         uint64_t rounds = 0;
-        while (nds_event_counts().vblank9 - first < frames && rounds < 100000000u &&
-               !scheduler_cpu_terminal_halted(0) && !scheduler_cpu_terminal_halted(1)) {
-            scheduler_run_round();
-            ++rounds;
-        }
+        const auto more = [&] {
+            return nds_event_counts().vblank9 - first < frames && rounds < 100000000u &&
+                   !scheduler_cpu_terminal_halted(0) && !scheduler_cpu_terminal_halted(1);
+        };
+        auto after_round = [&] { ++rounds; return !more(); };
+        if (more()) scheduler_run_until(after_round);
         return std::string("{\"rounds\":") + std::to_string(rounds) +
             ",\"vblanks\":" + std::to_string(nds_event_counts().vblank9 - first) +
             ",\"terminal\":" +
@@ -2033,8 +2064,10 @@ std::string handle(const std::string& line) {
         uint64_t count = json_u64(line, "count", 0);
         constexpr uint64_t kMaxRounds = 5000000;
         if (count > kMaxRounds) count = kMaxRounds;
-        for (uint64_t i = 0; i < count; ++i)
-            scheduler_run_round();
+        uint64_t rounds = 0;
+        auto after_round = [&] { return ++rounds == count; };
+        // Again after a halt of the ARM9: the count is what was asked for.
+        while (rounds < count) scheduler_run_until(after_round);
         char buf[768];
         std::snprintf(buf, sizeof(buf),
             "{\"rounds\":%llu,\"cycles\":[%llu,%llu],\"counts\":%s}",

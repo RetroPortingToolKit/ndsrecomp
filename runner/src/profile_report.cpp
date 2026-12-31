@@ -17,6 +17,8 @@ struct InstructionShare {
     uint64_t interpreted = 0;
     uint64_t jit_retired = 0;
     uint64_t thumb_pairs = 0;
+    uint64_t functions = 0;         // generated functions, and the interpreter
+    uint64_t function_floor = 0;    // between them; both belong to one provider
     uint64_t inconsistent_intervals = 0;
 };
 InstructionShare instruction_share[2];
@@ -26,23 +28,28 @@ NdsInstructionCountScope::NdsInstructionCountScope(int cpu)
     : cpu_(cpu & 1), total_(g_insn_count[cpu_]),
       interpreted_(tier3_stats().instructions[cpu_]),
       jit_(instruction_share[cpu_].jit_retired),
-      pairs_(instruction_share[cpu_].thumb_pairs) {}
+      pairs_(instruction_share[cpu_].thumb_pairs),
+      functions_(instruction_share[cpu_].functions),
+      function_floor_(instruction_share[cpu_].function_floor) {}
 
 NdsInstructionCountScope::~NdsInstructionCountScope() {
     // Reset/load happens between scheduler slices. Difference each execution
     // interval, rather than subtracting counters at process exit: those guest
     // ordinals can legitimately jump backwards when restoring a snapshot.
     const uint64_t total = g_insn_count[cpu_] - total_;
-    const uint64_t interpreted = tier3_stats().instructions[cpu_] - interpreted_;
+    const uint64_t function_floor = instruction_share[cpu_].function_floor - function_floor_;
+    const uint64_t interpreted = tier3_stats().instructions[cpu_] - interpreted_ + function_floor;
     auto& share = instruction_share[cpu_];
     const uint64_t jit = share.jit_retired - jit_;
-    if (interpreted > total || jit > total - interpreted) {
+    const uint64_t functions = share.functions - functions_;
+    if (interpreted > total || jit > total - interpreted ||
+        functions > total - interpreted - jit) {
         // A broken accounting interval is unavailable evidence, never an
         // unsigned wrap presented as a static-recompilation percentage.
         ++share.inconsistent_intervals;
         return;
     }
-    share.recompiled += total - interpreted - jit;
+    share.recompiled += total - interpreted - jit;      // functions included
     share.jit += jit + share.thumb_pairs - pairs_;
     share.interpreted += interpreted;
 }
@@ -53,6 +60,11 @@ void nds_instruction_share_note_jit(int cpu, uint64_t instructions) {
 
 void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs) {
     instruction_share[cpu & 1].thumb_pairs += pairs;
+}
+
+void nds_instruction_share_note_functions(int cpu, uint64_t functions, uint64_t interpreted) {
+    instruction_share[cpu & 1].functions += functions;
+    instruction_share[cpu & 1].function_floor += interpreted;
 }
 
 void nds_instruction_share_report() {

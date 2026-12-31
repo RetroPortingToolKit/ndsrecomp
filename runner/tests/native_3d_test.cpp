@@ -1,5 +1,7 @@
 #include "native_3d.h"
 #include <algorithm>
+#include <array>
+#include <string>
 #include <cstddef>
 #include <cstring>
 #include <cstdio>
@@ -151,6 +153,39 @@ void FlatShapesOverGuestWideWorld() {
     Check(strip.Display().polygons.size()==3&&x(strip,0,2)==4096&&x(strip,1,0)==2048&&x(strip,2,0)==1024&&x(strip,2,2)==512,
           "a strip does not reuse a corner that was placed the other way");
 }
+void WidthChangeKeepsBegunFrames() {
+    const auto quad=[](Service& s,int left,int right) {
+        Begin(s,1);V(s,left,-1024);V(s,right,-1024);V(s,right,1024);V(s,left,1024);
+    };
+    Service s;s.SetPresentation(512,false);
+    quad(s,4096,8192);quad(s,-1024,1024);quad(s,7000,8192);s.Flush();
+    s.SetPresentation(288,false);
+    const auto counts=s.Read(0x04000604);
+    std::string error;Service loaded;const auto bytes=s.Save();
+    Check(loaded.Load(bytes,&error)&&loaded.Save()==bytes,"a begun frame of another width round trips");
+    Check(loaded.OutputWidth()==288&&loaded.Building().width==512&&loaded.Read(0x04000604)==counts,
+          "a begun frame keeps its width and its counts");
+    quad(loaded,1024,2048);Publish(loaded);
+    const auto& f=loaded.Display();
+    Check(f.width==512&&f.polygons.size()==4&&f.vertices[f.polygons[3].indices[0]].clip[0]==512,
+          "the rest of a begun frame uses the same scale");
+    const auto cut=nds_native_3d::Crop(f,288,false);
+    Check(cut.polygons.size()==3&&cut.width==512,"a polygon outside the narrower view is dropped");
+    for(const auto& v:cut.vertices)
+        Check(int64_t{v.clip[0]}*512<=int64_t{v.clip[3]}*288+512&&int64_t{v.clip[0]}*512>=-int64_t{v.clip[3]}*288-512,
+              "a cropped frame stays inside the narrower view");
+    Check(nds_native_3d::Crop(f,512,false).vertices.size()==f.vertices.size(),"an equal width crops nothing");
+    quad(loaded,1024,2048);Publish(loaded);
+    Check(loaded.Display().width==288&&loaded.Display().vertices[0].clip[0]==1024*256/288,
+          "the next frame uses the new width");
+    auto invalid=bytes;
+    const std::array<uint32_t,1> mark{512u<<16};
+    const auto* begin=reinterpret_cast<const uint8_t*>(mark.data());
+    auto found=std::search(invalid.begin(),invalid.end(),begin,begin+4);
+    Check(found!=invalid.end(),"the frame width is present in the state");
+    found[2]=1;
+    Check(!loaded.Load(invalid,&error),"an invalid frame width is rejected");
+}
 void PartialStripStateSafety() {
     Service strip;Begin(strip,2);V(strip,-1234,-1024);V(strip,1234,-1024);strip.Flush();
     const auto state=strip.Save();Service restored;std::string error;
@@ -218,7 +253,7 @@ void FrameCapacityObservation() {
 }
 int main() {
     try {
-        GeometryAndObservation();MatricesAndResults();ClippingAndStrips();PackedAndCurrentState();BoxAndPositionSideEffect();JobBoundariesAndPresentation();FlatShapesOverGuestWideWorld();PartialStripStateSafety();CompiledDisplayLists();FrameCapacityObservation();
+        GeometryAndObservation();MatricesAndResults();ClippingAndStrips();PackedAndCurrentState();BoxAndPositionSideEffect();JobBoundariesAndPresentation();FlatShapesOverGuestWideWorld();WidthChangeKeepsBegunFrames();PartialStripStateSafety();CompiledDisplayLists();FrameCapacityObservation();
         std::puts("native geometry command jobs, matrices, clipping, strips, observations and current states passed");
         return 0;
     } catch(const std::exception& error) {std::fprintf(stderr,"%s\n",error.what());return 1;}

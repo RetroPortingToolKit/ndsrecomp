@@ -29,6 +29,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 
 RUNTIME_H = ROOT / "recompiler/armv4t/runtime_arm.h"
+CYCLES_H = ROOT / "recompiler/armv4t/nds_cycles.h"
 RUNTIME_CPP = ROOT / "runner/src/runtime_arm.cpp"
 SHIMS_CPP = ROOT / "runner/src/runtime_abi_shims.cpp"
 IO_CPP = ROOT / "runner/src/io.cpp"
@@ -61,7 +62,8 @@ def fail(msg):
 
 
 def main():
-    header = RUNTIME_H.read_text(encoding="utf-8", errors="replace")
+    header = "".join(path.read_text(encoding="utf-8", errors="replace")
+                     for path in (RUNTIME_H, CYCLES_H))
     runtime = RUNTIME_CPP.read_text(encoding="utf-8", errors="replace")
     shims = SHIMS_CPP.read_text(encoding="utf-8", errors="replace")
     io = IO_CPP.read_text(encoding="utf-8", errors="replace")
@@ -142,6 +144,31 @@ def main():
     if "g_yield_poll_hint" in publish:
         fail("publish_fast_limit consults g_yield_poll_hint again; Tier 3 "
              "does not maintain it and would never get a deadline")
+
+    # fn_publish_limit is the same publisher for a provider that keeps guest
+    # functions on the host stack (function_attention.h). Only its IRQ condition
+    # differs: masked IRQs do not refuse, so everything that replaces CPSR has
+    # to drop the deadline.
+    fn_publish = body(runtime, "fn_publish_limit")
+    if set(re.findall(r"g_nds_fast_limit\s*=\s*([^;]+);", fn_publish)) != \
+            {"0u", "g_cycle_cap"}:
+        fail("fn_publish_limit sources the deadline from something other than "
+             "the scheduler's live slice cap")
+    for condition in ("g_cycle_fast_limit_enabled", "g_cpu_fast_poll",
+                      "g_runtime_break_pc", "g_nds_terminal",
+                      "g_cycle_cap == 0u", "g_deferred_cycles",
+                      "active_static_code_changed", "g_nds_insn_stop",
+                      "nds_event_break_hit", "nds_cpu_halted",
+                      "nds_dma_cpu_stalled", "nds_code_notices_urgent",
+                      "fn_exception_stored", "fn_irq_due"):
+        if condition not in fn_publish:
+            fail(f"fn_publish_limit no longer disqualifies on {condition}")
+    if "g_nds_fast_limit = 0" not in body(runtime, "runtime_note_cpsr_written"):
+        fail("runtime_note_cpsr_written does not clear the deadline")
+    for name in ("runtime_msr_cpsr", "runtime_exception_return",
+                 "runtime_restore_cpsr_from_spsr"):
+        if "runtime_note_cpsr_written" not in body(runtime, name):
+            fail(f"{name} can unmask a pending IRQ behind a published deadline")
 
     # publish is only ever reached from the faithful scan's all-clear exits.
     slow = body(runtime, "runtime_should_yield_slow")
@@ -306,8 +333,9 @@ def main():
     # refactor that quietly un-inlines one of these, or forgets one of the
     # published DATA symbols the inline reads, restores the per-access call
     # while every functional test still passes.
-    bus_cpp = (ROOT / "runner/src/bus.cpp").read_text(encoding="utf-8",
-                                                      errors="replace")
+    bus_cpp = "".join(
+        (ROOT / "runner/src" / name).read_text(encoding="utf-8", errors="replace")
+        for name in ("bus.cpp", "nds_bus_cycles.inl"))
     cp15_cpp = (ROOT / "runner/src/cp15.cpp").read_text(encoding="utf-8",
                                                         errors="replace")
     for name in ("runtime_mem_cycles", "runtime_trace_event",

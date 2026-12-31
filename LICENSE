@@ -28,7 +28,26 @@ any of them:
   [`LICENSE-GPL`](LICENSE-GPL). That covers `runner/vendor/melonds/`,
   `runner/src/melonds_compute/`, `runner/src/frontend.cpp`, and
   `oracle/patches/`, including the project-written shim headers and interface
-  slices in them.
+  slices in them. It also covers the DS cycle costs, in
+  `recompiler/src/nds_cost_policy.cpp`,
+  `recompiler/support/nds_instruction_cycles.h`,
+  `recompiler/armv4t/nds_cycles.h`, `runner/src/nds_bus_cycles.inl`, and
+  `runner/src/nds_multiply_cycles.inl`.
+
+Two things that these terms used to cover alone contain some of that code:
+
+- **The recompiler tool.** `nds_recompile` is built from source under these
+  terms and from the DS cycle costs, so a binary of it is a combined work.
+  GPL-3.0 allows such a binary to be passed on only as a whole under
+  GPL-3.0-or-later, and the noncommercial condition of these terms does not fit
+  that. The `nds_recompile` binary is therefore not distributed: this project
+  publishes its source only, and no release contains the binary. Do not pass on
+  a binary of it. Building it and running it yourself is not affected. The
+  source files of the recompiler and the function finder that are not listed
+  above stay under these terms.
+- **Compiled generated banks**, including live shards. Generated C calls the
+  functions in `recompiler/armv4t/nds_cycles.h` and compiles them in, so a
+  compiled bank is a combined work distributable only under GPL-3.0-or-later.
 
 Additional donation and advertising permissions for PolyForm-covered code
 are in PERMISSIONS.md. Separately licensed code retains its own terms.

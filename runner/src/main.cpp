@@ -82,6 +82,7 @@
 #include "sha1.h"
 #include "title_banks.h"
 #include "execution_model.h"
+#include "function_provider.h"
 #include "mod_runtime.h"
 #if defined(NDS_ENABLE_VISUAL_REMIX)
 #include "nds_remix.h"
@@ -409,6 +410,11 @@ int main(int argc, char** argv) {
         NDS_QUALITY_IPO,NDS_QUALITY_PGO,NDS_QUALITY_RINGS);
     // Also runs on ordinary error exits, independent of optional profiling.
     std::atexit(nds_instruction_share_report);
+    std::atexit(nds_function_native_report);
+    std::atexit([] {
+        if (nds_function_fell_back())
+            std::fprintf(stderr, "[function-native] not used: %s\n", nds_cpu_executor_json().c_str());
+    });
     // stderr is the runner's diagnostic stream and is read from files by
     // harnesses and field-bundle collectors. Under Windows UCRT a redirected
     // stderr becomes BLOCK buffered, so a force-killed process loses its tail
@@ -497,6 +503,7 @@ int main(int argc, char** argv) {
     std::string cli_instance_index;
     std::string cli_save_path;
     std::string cli_execution_model = "default";
+    std::vector<std::string> cli_cpu_executors;
     std::string cli_diagnostics;
     std::string cli_diagnostics_dir;
     std::string cli_diagnostics_interval_ms;
@@ -605,6 +612,8 @@ int main(int argc, char** argv) {
             rom_path = argv[++i];
         } else if (a == "--execution-model" && i + 1 < argc) {
             cli_execution_model = argv[++i];
+        } else if (a == "--cpu-executor" && i + 1 < argc) {
+            cli_cpu_executors.push_back(argv[++i]);
         } else if (a == "--save-path" && i + 1 < argc) {
             cli_save_path = argv[++i];
         } else if (a == "--diagnostics" && i + 1 < argc) {
@@ -830,7 +839,7 @@ int main(int argc, char** argv) {
                 "[--pip-main-screen top|bottom] "
                 "[--fullscreen off|borderless|exclusive] [--start-paused] "
                 "[--adaptive-widescreen none|top|bottom|both] "
-                "[--widescreen-width 256|320|342|384|448|684] "
+                "[--widescreen-width 256|288|320|342|384|448|684] "
                 "[--supersampling 1|2|3|4] "
                 "[--internal-resolution 1..12] "
                 "[--window-scale 1..8] "
@@ -980,7 +989,7 @@ int main(int argc, char** argv) {
         if (!nds_parse_widescreen_width(value, &width)) {
             std::fprintf(stderr,
                          "invalid NDS_WIDESCREEN_WIDTH "
-                         "(expected 256, 320, 342, 384, 448, or 684)\n");
+                         "(expected 256, 288, 320, 342, 384, 448, or 684)\n");
             return 2;
         }
         apply_adaptive_width(width);
@@ -1107,7 +1116,7 @@ int main(int argc, char** argv) {
         if (!nds_parse_widescreen_width(cli_widescreen_width, &width)) {
             std::fprintf(stderr,
                          "invalid --widescreen-width "
-                         "(expected 256, 320, 342, 384, 448, or 684)\n");
+                         "(expected 256, 288, 320, 342, 384, 448, or 684)\n");
             return 2;
         }
         apply_adaptive_width(width);
@@ -1949,6 +1958,21 @@ int main(int argc, char** argv) {
     service_request.local_wireless = resolved_network.local_wireless_enabled;
     service_request.replay = resolved_network.backend == NdsNetBackendKind::Replay;
     const NdsServiceProfile service_profile = nds_service_profile_select(service_request);
+    {
+        NdsExecutorDefaults defaults;
+        defaults.legacy = frontend_options.legacy_arm9;
+        defaults.offline_arm7 = service_profile.offline_arm7;
+        defaults.rom_sha1 = rom_sha1;
+        defaults.firmware_start = rom.empty() || frontend_options.boot_mode != NdsBootMode::Direct;
+        defaults.debugging = g_insn_hook_armed || g_runtime_deep_trace || g_runtime_break_pc || g_nds_force_tier3;
+        nds_cpu_executor_default(defaults);
+    }
+    for (const std::string& setting : cli_cpu_executors)
+        if (!nds_cpu_executor_select(setting, execution_error)) {
+            std::fprintf(stderr, "refusing to start: %s\n", execution_error.c_str());
+            return 1;
+        }
+    std::fprintf(stderr, "[execution] executors: %s\n", nds_cpu_executor_json().c_str());
     std::fprintf(stderr, "[execution] services: offline-arm7=%s whole-assets=%s (%s)\n",
                  service_profile.offline_arm7 ? "requested" : "off",
                  service_profile.whole_assets ? "requested" : "off",
@@ -2016,6 +2040,7 @@ int main(int argc, char** argv) {
 #endif
     }
 #endif
+    if (nds_cpu_executor(NDS_ARM9) == NdsExecutor::function_native) nds_function_native_install();
     if (!cli_savestate_dir.empty() && !rom_sha1.empty()) {
         frontend_options.savestate_directory =
             (std::filesystem::path(cli_savestate_dir) / rom_sha1).string();

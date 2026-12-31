@@ -18,6 +18,7 @@
 #include "arm_decode.h"
 #include "thumb_decode.h"
 #include "cpu_state.h"
+#include "nds_instruction_cycles.h"
 #include "bus.h"
 
 #include "runtime_arm.h"
@@ -156,51 +157,6 @@ struct RtBus : armv4t::Bus {
     }
 };
 RtBus g_bus;
-
-uint32_t arm9_internal_cost(const Instr& in) {
-    uint32_t n = 0;
-    if (in.op2.kind == armv4t::Op2::Kind::Shifted &&
-        in.op2.shifted.by_register)
-        n += 1u;
-    switch (in.op) {
-        case armv4t::IrOp::MUL: case armv4t::IrOp::MLA:
-        case armv4t::IrOp::UMULL: case armv4t::IrOp::UMLAL:
-        case armv4t::IrOp::SMULL: case armv4t::IrOp::SMLAL:
-            n += in.set_flags ? 3u : 1u;
-            break;
-        case armv4t::IrOp::MCR: n += 2u; break;
-        case armv4t::IrOp::MRC: n += 3u; break;
-        default: break;
-    }
-    return n;
-}
-
-bool arm7_has_internal(const Instr& in) {
-    if (in.op2.kind == armv4t::Op2::Kind::Shifted &&
-        in.op2.shifted.by_register)
-        return true;
-    switch (in.op) {
-        case armv4t::IrOp::MUL: case armv4t::IrOp::MLA:
-        case armv4t::IrOp::UMULL: case armv4t::IrOp::UMLAL:
-        case armv4t::IrOp::SMULL: case armv4t::IrOp::SMLAL:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool arm7_is_load(armv4t::IrOp op) {
-    switch (op) {
-        case armv4t::IrOp::LDR: case armv4t::IrOp::LDRB:
-        case armv4t::IrOp::LDRH: case armv4t::IrOp::LDRSB:
-        case armv4t::IrOp::LDRSH: case armv4t::IrOp::LDM:
-        case armv4t::IrOp::LDRD: case armv4t::IrOp::SWP:
-        case armv4t::IrOp::SWPB:
-            return true;
-        default:
-            return false;
-    }
-}
 
 // g_cpu (packed CPSR) ↔ CPUState (structured CPSR). Register windows and
 // banked tables share layout (ARM_BANK_* == BankedSlot order).
@@ -486,7 +442,7 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
                 ? arm9_refill_cycles(target)
                 : arm7_refill_cycles(target);
         } else if (g_nds_active == NDS_ARM9) {
-            const uint32_t numI = condition_passed ? arm9_internal_cost(in) : 0u;
+            const uint32_t numI = condition_passed ? nds_cycles::arm9_internal_cost(in) : 0u;
             cyc = arm9_cycle_combine(code_correction, g_bus.data_cycles,
                                      numI, g_bus.data_cycles ? 1u : 0u);
             // Loads, ALU writes to PC and exception returns first pay their
@@ -502,8 +458,8 @@ static void tier3_run_impl(uint32_t /*entry*/, bool single_step) {
             const bool had_data = g_bus.data_cycles != 0u;
             cyc = arm7_cycle_combine(
                 cyc, g_bus.data_cycles,
-                arm7_is_load(in.op) ? 1u : 0u,
-                condition_passed && arm7_has_internal(in) ? 1u : 0u);
+                nds_cycles::arm7_is_load(in.op) ? 1u : 0u,
+                condition_passed && nds_cycles::arm7_has_internal(in) ? 1u : 0u);
             if (r == Interpreter::Result::Branched) {
                 const uint32_t target = (ic.R[15] & ~1u) |
                                         (ic.cpsr.t ? 1u : 0u);

@@ -12,8 +12,11 @@
 > build yet. Internals and instructions may change without notice.
 
 ndsrecomp combines ahead-of-time ARM-to-C compilation with a Dynarmic JIT for
-the **Nintendo DS**. On supported x64 hosts, the default player path runs live
-ARM9 and ARM7 code through the JIT. The compiled banks handle entries that
+the **Nintendo DS**. On supported x64 hosts, the default player path runs the
+ARM9 on one compiled C function per guest function and the ARM7 through the JIT.
+A title, a build or a run can keep the ARM9 on the JIT instead, and the runner
+does so itself where the functions cannot run
+([details](docs/function-native.md)). The compiled banks handle entries that
 decline JIT execution, including native service boundaries. A counted
 interpreter handles uncovered instructions. The exit report separates static
 recompilation, JIT execution and interpretation for each CPU; JIT execution is
@@ -233,7 +236,7 @@ screen_gap = false                 # stacked screens only
 screen_gap_size = 32               # lines, 1 through 192
 adaptive_widescreen = "none"       # none | top | bottom | both
 adaptive_capability = "top"        # exact-ROM capability; same choices
-adaptive_width = 448               # even width from 256 through 448
+adaptive_width = 448               # 256, 288 (3:2), 320, 342, 384, 448 or 684
 adaptive_skybox_fill = false       # optional title-audited repair
 adaptive_hud_anchor = false        # title-audited text HUD band placement
 adaptive_hud_center_width = 64     # centered source band; multiple of 8
@@ -338,8 +341,7 @@ Noncommercial License 1.0.0**; see [`LICENSE`](LICENSE). Commits and releases
 made before that change remain available under the MIT License they were
 published under.
 
-Two exceptions sit inside the project's own source, both driven by the vendored
-melonDS device models:
+Two exceptions sit inside the project's own source, both driven by melonDS code:
 
 - `runner/src/`, `recompiler/armv4t/`, `recompiler/support/`, and `oracle/`
   stay under the **MIT License**; see [`LICENSE-MIT`](LICENSE-MIT). They link
@@ -347,14 +349,19 @@ melonDS device models:
   distributable only under GPL-3.0-or-later, and GPL-3.0 does not permit a
   noncommercial condition on any part of them.
 - `runner/vendor/melonds/`, `runner/src/melonds_compute/`,
-  `runner/src/frontend.cpp`, and `oracle/patches/` are derivative works of
-  melonDS and are under **GPL-3.0-or-later**; see [`LICENSE-GPL`](LICENSE-GPL).
+  `runner/src/frontend.cpp`, `oracle/patches/`, and the five files with the DS
+  cycle costs are derivative works of melonDS and are under
+  **GPL-3.0-or-later**; see [`LICENSE-GPL`](LICENSE-GPL).
 
 The `arm-recomp-core` and `freebios` submodules carry their own licenses.
 
-**If you distribute a build:** `nds_runner` and `ndsref` binaries are
-GPL-3.0-or-later combined works. Ship [`LICENSE-GPL`](LICENSE-GPL) with them
-and make the corresponding source available.
+**If you distribute a build:** `nds_runner` and `ndsref` binaries and compiled
+generated banks are GPL-3.0-or-later combined works. Ship
+[`LICENSE-GPL`](LICENSE-GPL) with them and make the corresponding source
+available. The `nds_recompile` binary is not distributed, and must not be: it
+combines GPL code with source under the PolyForm terms, and the two do not fit
+in one distributed binary. Its source is here; build it and run it yourself. See
+[`LICENSE`](LICENSE).
 
 None of these grants covers third-party code. Ported components and the
 optional oracle retain their own terms and are **not** relicensed; see

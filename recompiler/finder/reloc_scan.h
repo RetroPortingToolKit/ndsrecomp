@@ -62,10 +62,18 @@ struct RelocScanStats {
 // Execute the module's startup code from `entry_pc` and return every
 // content-proven relocation. `image`/`image_size` are the module bytes as
 // loaded at `image_base`. Deterministic, side-effect free, bounded.
+//
+// `maybe_unpacked`: the startup code of a packed module unpacks it first. Tools
+// that extract a module unpack it but leave its parameters as they were, and
+// the scan would then unpack it a second time and never come to the copies.
+// With this set, a module that already holds its own autoload list (it is at
+// the end, so a packed one does not) is taken as unpacked. Off by default: the
+// bank generator would find copies that some titles configure by hand.
 std::vector<RelocCopy> scan_relocations(const uint8_t* image,
                                         std::size_t image_size,
                                         uint32_t image_base,
                                         uint32_t entry_pc,
-                                        RelocScanStats* stats = nullptr);
+                                        RelocScanStats* stats = nullptr,
+                                        bool maybe_unpacked = false);
 
 }  // namespace ndsrecomp

@@ -23,10 +23,11 @@ bool set_fullscreen_environment(const char* value) {
 }  // namespace
 
 int main() {
-    NdsScreenLayout pip{};NdsPipCorner corner{};NdsPipMainScreen main_screen{};
+    NdsScreenLayout pip{};NdsPipCorner corner{};NdsPipMainScreen main_screen{};NdsPipInset inset{};
     if (!require(nds_parse_screen_layout("picture-in-picture",&pip) && pip==NdsScreenLayout::PictureInPicture) ||
         !require(nds_parse_pip_corner("bottom-right",&corner) && corner==NdsPipCorner::BottomRight) ||
         !require(!nds_parse_pip_corner("middle",&corner)) ||
+        !require(nds_parse_pip_inset("beside",&inset) && inset==NdsPipInset::Beside && !nds_parse_pip_inset("wide",&inset)) ||
         !require(nds_parse_pip_main_screen("bottom",&main_screen) && main_screen==NdsPipMainScreen::Bottom))return 130;
     NdsFrontendOptions capabilities;
     if(!require(nds_pip_swap_allowed(capabilities)))return 131;
@@ -143,6 +144,8 @@ int main() {
         std::ofstream file(path);
         file << "[game]\n"
                 "sha1 = \"90164d1ac127ee5f9815ea4ae7de798c7b5fc629\"\n"
+                "[execution]\n"
+                "arm9 = \"jit\"\n"
                 "[system]\n"
                 "startup_mode = \"automatic\"\n"
                 "[display]\n"
@@ -151,6 +154,7 @@ int main() {
                 "pip_corner = \"top-left\"\n"
                 "pip_main_screen = \"bottom\"\n"
                 "pip_allow_swap = false\n"
+                "pip_inset = \"beside\"\n"
                 "fullscreen = \"borderless\"\n"
                 "adaptive_widescreen = \"top\"\n"
                 "adaptive_capability = \"top\"\n"
@@ -193,10 +197,11 @@ int main() {
     if (!require(nds_load_frontend_config(path.string(), &options, &error)) ||
         !require(options.expected_rom_sha1 ==
                  "90164d1ac127ee5f9815ea4ae7de798c7b5fc629") ||
+        !require(options.legacy_arm9) ||
         !require(options.screen_layout == NdsScreenLayout::Separate) ||
         // Only stacked screens have a gap, and only when it is asked for.
         !require(options.screen_gap && options.gap_lines() == 0) ||
-        !require(options.pip_corner==NdsPipCorner::TopLeft && options.pip_main_screen==NdsPipMainScreen::Bottom && !options.pip_allow_swap) ||
+        !require(options.pip_corner==NdsPipCorner::TopLeft && options.pip_main_screen==NdsPipMainScreen::Bottom && !options.pip_allow_swap && options.pip_inset==NdsPipInset::Beside) ||
         !require(options.fullscreen == NdsFullscreenMode::Borderless) ||
         !require(options.startup_mode == NdsStartupMode::Automatic) ||
         !require(options.adaptive_screens == NDS_ADAPTIVE_TOP) ||
@@ -236,6 +241,15 @@ int main() {
         !require(options.mph_bindings.move_forward == "Up") ||
         !require(options.mph_bindings.shoot == "Mouse Left"))
         return 6;
+
+    for (const char* text : {"[execution]\narm9 = \"static\"\n", "[execution]\narm9 = 1\n", "execution = \"jit\"\n"}) {
+        std::ofstream(path) << text;
+        options = {};
+        if (!require(!nds_load_frontend_config(path.string(), &options, &error) && !options.legacy_arm9)) return 25;
+    }
+    std::ofstream(path) << "[execution]\narm9 = \"function-native\"\n";
+    options = {};
+    if (!require(nds_load_frontend_config(path.string(), &options, &error) && !options.legacy_arm9)) return 25;
 
     {
         std::ofstream file(path);
@@ -370,6 +384,8 @@ int main() {
         uint16_t width = 0;
         if (!require(nds_parse_widescreen_width("342", &width) &&
                      width == 342))
+            return 34;
+        if (!require(nds_parse_widescreen_width("288", &width) && width == 288))
             return 34;
         if (!require(nds_parse_widescreen_width("448", &width) &&
                      width == 448))
