@@ -12,8 +12,11 @@
 > build yet. Internals and instructions may change without notice.
 
 ndsrecomp combines ahead-of-time ARM-to-C compilation with a Dynarmic JIT for
-the **Nintendo DS**. On supported x64 hosts, the default player path runs live
-ARM9 and ARM7 code through the JIT. The compiled banks handle entries that
+the **Nintendo DS**. On supported x64 hosts, the default player path runs the
+ARM9 on one compiled C function per guest function and the ARM7 through the JIT.
+A title, a build or a run can keep the ARM9 on the JIT instead, and the runner
+does so itself where the functions cannot run
+([details](docs/function-native.md)). The compiled banks handle entries that
 decline JIT execution, including native service boundaries. A counted
 interpreter handles uncovered instructions. The exit report separates static
 recompilation, JIT execution and interpretation for each CPU; JIT execution is
@@ -233,7 +236,7 @@ screen_gap = false                 # stacked screens only
 screen_gap_size = 32               # lines, 1 through 192
 adaptive_widescreen = "none"       # none | top | bottom | both
 adaptive_capability = "top"        # exact-ROM capability; same choices
-adaptive_width = 448               # even width from 256 through 448
+adaptive_width = 448               # 256, 288 (3:2), 320, 342, 384, 448 or 684
 adaptive_skybox_fill = false       # optional title-audited repair
 adaptive_hud_anchor = false        # title-audited text HUD band placement
 adaptive_hud_center_width = 64     # centered source band; multiple of 8

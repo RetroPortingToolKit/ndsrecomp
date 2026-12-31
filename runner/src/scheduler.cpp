@@ -3,6 +3,7 @@
 #include "scheduler.h"
 #include "headroom.h"
 #include "execution_model.h"
+#include "function_attention.h"
 #include "arm9_native_options.h"
 
 #include <algorithm>
@@ -10,8 +11,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <thread>
 #include <string>
+#include <utility>
 
 #include "state.h"
 #include "savestate.h"
@@ -188,11 +191,71 @@ void switch_to(int cpu) {
     if (g_sample_active) profile_add(g_profile.switch_ns, t0);
 }
 
-// Run `cpu` for up to `quantum` cycles (its own clock), or until it
-// terminally halts. A guest spin simply burns the quantum and yields —
-// not a fault (the other core may unblock it).
-void run_slice(int cpu, uint32_t quantum) {
-    if (g_slot[cpu].halted) return;
+// ── Pieces of a round ──────────────────────────────────────────────────
+// One round is
+//     round_begin, arm9_slice_begin, slice_execute, slice_end, round_finish
+// and a slice of either CPU is slice_begin, slice_execute, slice_end. They are
+// separate so that a CPU provider whose guest code holds host frames can end
+// the current round and begin the next one without leaving those frames.
+//
+// What an open round and an open slice own is kept in RoundScope and
+// SliceScope. The members close in the reverse of their opening order: from
+// close() when the piece that ends the round or slice is done, or from the
+// destructor when an exception leaves it. Both can be opened again afterwards.
+struct PerformanceWindowEnd {
+    ~PerformanceWindowEnd() { performance_window_active = false; }
+};
+
+struct RoundScope {
+    std::optional<NdsHeadroomRound>     headroom;
+    std::optional<RoundActivityGuard>   activity;
+    std::optional<NdsEmuRound>          emu_round;
+    std::optional<PerformanceWindowEnd> window_end;
+    bool                     sample = false;   // NDS_PROFILE_SCHED round
+    ProfileClock::time_point round_start{};
+    ProfileClock::time_point phase_start{};
+    uint64_t                 arm9_target = 0;  // ARM9 cycles
+    uint64_t NdsSchedulerProfile::RoundEnds::*end = nullptr;    // what it was planned to
+    bool                     ran = false;      // the ARM9, in it
+
+    RoundScope() = default;
+    RoundScope(const RoundScope&) = delete;
+    RoundScope& operator=(const RoundScope&) = delete;
+    ~RoundScope() { close(); }
+    void close() {
+        window_end.reset();
+        emu_round.reset();
+        activity.reset();
+        headroom.reset();
+    }
+};
+
+struct SliceScope {
+    std::optional<NdsEmuScope>             emu_region;
+    std::optional<NdsInstructionCountScope> instruction_count;
+    uint64_t cap = 0;            // the full slice target in this CPU's cycles
+    bool     woke = false;       // this slice ended a guest HALT
+    bool     dispatched = false; // guest code ran, so slice_end must settle it
+
+    SliceScope() = default;
+    SliceScope(const SliceScope&) = delete;
+    SliceScope& operator=(const SliceScope&) = delete;
+    ~SliceScope() { close(); }
+    void close() {
+        instruction_count.reset();
+        emu_region.reset();
+    }
+};
+
+enum class SliceStart {
+    ran,       // registers and cap are live; execute, then slice_end
+    consumed,  // the time passed without guest code; no slice is open
+    stop,      // the CPU is terminally halted; no slice is open
+};
+
+// Start a slice of `cpu` for up to `quantum` cycles (its own clock).
+SliceStart slice_begin(int cpu, uint32_t quantum, SliceScope& slice) {
+    if (g_slot[cpu].halted) return SliceStart::stop;
 
     // DMA owns the CPU's bus slot while active.  melonDS runs DMA up to the
     // same per-round CPU target and does not execute a guest instruction in
@@ -206,7 +269,7 @@ void run_slice(int cpu, uint32_t quantum) {
         if(cpu==1)nds_arm9_native_flush_writes();
 #endif
         g_slot[cpu].cycles = g_runtime_cycles;
-        return;
+        return SliceStart::consumed;
     }
 
     // A guest HALT is not a terminal slot halt. With no enabled interrupt the
@@ -215,11 +278,12 @@ void run_slice(int cpu, uint32_t quantum) {
     // ARM::Execute does; ARM7 may wake with IME clear and then resume normally.
     if (nds_cpu_halted(cpu) && !nds_halt_wake_pending(cpu)) {
         g_slot[cpu].cycles += quantum;
-        return;
+        return SliceStart::consumed;
     }
     switch_to(cpu);
     g_runtime_cycles = g_slot[cpu].cycles;
-    const uint64_t cap = g_slot[cpu].cycles + quantum;
+    slice.cap = g_slot[cpu].cycles + quantum;
+    slice.dispatched = false;
     // GUEST CODE EXECUTION. This region is the single largest consumer of emu
     // time and the one the old scheduler_arm9_ns conflated with the geometry
     // engine and the ARM9 timer tick. Everything the guest does is inside it:
@@ -227,15 +291,43 @@ void run_slice(int cpu, uint32_t quantum) {
     // fast path, and any Tier-3 stretch. TIER3_* and the DISPATCH/BUS
     // breakdowns carve those back out (the first exclusively, the other two as
     // non-additive samples), so what remains is native execution.
-    NdsEmuScope emu_region(cpu == 0 ? NDS_EMU_EXEC_ARM9 : NDS_EMU_EXEC_ARM7);
-    NdsInstructionCountScope instruction_count(cpu);
-    nds_slice_begin(cap);
-    if (nds_cpu_halted(cpu)) {
+    slice.emu_region.emplace(cpu == 0 ? NDS_EMU_EXEC_ARM9 : NDS_EMU_EXEC_ARM7);
+    slice.instruction_count.emplace(cpu);
+    nds_slice_begin(slice.cap);
+    slice.woke = nds_cpu_halted(cpu);
+    if (slice.woke) {
         if (cpu == 1) ++g_profile.arm7_wakes;
         nds_cpu_wake(cpu);
-        if (!(g_cpu.cpsr & CPSR_I_BIT) && nds_irq_pending(cpu))
-            runtime_irq(g_cpu.R[15]);
     }
+    return SliceStart::ran;
+}
+
+void (*g_function_run)() = nullptr;     // scheduler_use_function_provider
+bool runs_functions(int cpu) { return nds_cpu_executor(cpu) == NdsExecutor::function_native; }
+
+// A slice that guest functions run in. The IRQ that ended a HALT is theirs to
+// enter, after the debt of the halt is paid, so that nothing adds to the debt.
+void function_slice_begin(SliceScope& slice) {
+    g_runtime_cycles += runtime_deferred_cycles_take();
+    if (runtime_unwinding()) {
+        ++g_nds_function_service.cleared_unwind;
+        nds_clear_unwinding();
+    }
+    slice.dispatched = true;
+}
+
+// Run guest code until this slice has to end. A guest spin simply burns the
+// quantum and yields — not a fault (the other core may unblock it).
+void slice_execute(int cpu, SliceScope& slice) {
+    if (runs_functions(cpu)) {
+        function_slice_begin(slice);
+        g_function_run();
+        return;
+    }
+    const uint64_t cap = slice.cap;
+    // The IRQ that ended a HALT is entered before the next instruction.
+    if (slice.woke && !(g_cpu.cpsr & CPSR_I_BIT) && nds_irq_pending(cpu))
+        runtime_irq(g_cpu.R[15]);
 
     // runtime_dispatch returns at a natural boundary or a backward-branch
     // slice-yield — in both cases R15 is a dispatch entry, so re-dispatch
@@ -248,45 +340,17 @@ void run_slice(int cpu, uint32_t quantum) {
         ++g_nds_dispatch_stats[cpu & 1].resume_dispatch;
         nds_dispatch_tag(NDS_DISPATCH_CLASS_RESUME);
 #if defined(NDS_ARM9_DYNARMIC)
-        if (!nds_arm9_native_run())
+        if (nds_cpu_executor(cpu) != NdsExecutor::jit || !nds_arm9_native_run())
 #endif
             runtime_dispatch(pc | t);
         // An exact-index stop reached in Tier 3 may have unwound through a
         // nested static IRQ dispatch. Restore the captured guest state after
         // those host frames return so the observer lands on the true PC.
         nds_restore_unwind_state();
-        if (g_nds_terminal) {
-            g_slot[cpu].halted = true;
-            g_slot[cpu].reason = g_nds_halt_reason;
+        slice.dispatched = true;
+        // slice_end settles these three.
+        if (g_nds_terminal || nds_dma_cpu_stalled(cpu) || nds_cpu_halted(cpu))
             break;
-        }
-        if (nds_dma_cpu_stalled(cpu)) {
-            // ARM::Execute breaks before committing the instruction that
-            // enabled DMA (Halted==2), without snapping to the slice target.
-            // Recover that pre-instruction timestamp and carry its full cost
-            // until the first instruction after DMA completion.
-            const uint64_t enter = nds_dma_entry_cycle(cpu);
-            const uint64_t final_cost =
-                g_runtime_cycles > enter ? g_runtime_cycles - enter : 0u;
-            g_runtime_cycles = enter;
-            runtime_deferred_cycles_set(static_cast<uint32_t>(final_cost));
-            break;
-        }
-        if (nds_cpu_halted(cpu)) {
-            // melonDS notices HALT after executing the store, snaps the CPU
-            // timestamp to this Execute target, but breaks before committing
-            // the instruction's pending ARM::Cycles. Carry that debt across
-            // sleep and commit it with the first resumed instruction.
-            const uint64_t enter = nds_halt_entry_cycle(cpu);
-            const uint64_t final_cost =
-                g_runtime_cycles > enter ? g_runtime_cycles - enter : 0u;
-            // An exact instruction break truncates melonDS's live ARM target
-            // to the pre-instruction timestamp. Normal execution instead
-            // snaps to the full slice target. Neither path commits the debt.
-            g_runtime_cycles = nds_event_break_hit() ? enter : cap;
-            runtime_deferred_cycles_set(static_cast<uint32_t>(final_cost));
-            break;
-        }
         // Debug-server event break: stop this slice at the dispatched-block
         // boundary right after the armed event fired, so run_to_event lands AT
         // the Nth event. The other CPU's slice this round breaks immediately
@@ -304,6 +368,41 @@ void run_slice(int cpu, uint32_t quantum) {
             break;
         }
     }
+}
+
+// Close the slice: settle why it stopped and store this CPU's clock.
+void slice_end(int cpu, SliceScope& slice) {
+    // Without a dispatch there is nothing to settle: a wake IRQ that used up
+    // the slice leaves its halt or stall for the next slice_begin.
+    if (slice.dispatched) {
+        if (g_nds_terminal) {
+            g_slot[cpu].halted = true;
+            g_slot[cpu].reason = g_nds_halt_reason;
+        } else if (nds_dma_cpu_stalled(cpu)) {
+            // ARM::Execute breaks before committing the instruction that
+            // enabled DMA (Halted==2), without snapping to the slice target.
+            // Recover that pre-instruction timestamp and carry its full cost
+            // until the first instruction after DMA completion.
+            const uint64_t enter = nds_dma_entry_cycle(cpu);
+            const uint64_t final_cost =
+                g_runtime_cycles > enter ? g_runtime_cycles - enter : 0u;
+            g_runtime_cycles = enter;
+            runtime_deferred_cycles_set(static_cast<uint32_t>(final_cost));
+        } else if (nds_cpu_halted(cpu)) {
+            // melonDS notices HALT after executing the store, snaps the CPU
+            // timestamp to this Execute target, but breaks before committing
+            // the instruction's pending ARM::Cycles. Carry that debt across
+            // sleep and commit it with the first resumed instruction.
+            const uint64_t enter = nds_halt_entry_cycle(cpu);
+            const uint64_t final_cost =
+                g_runtime_cycles > enter ? g_runtime_cycles - enter : 0u;
+            // An exact instruction break truncates melonDS's live ARM target
+            // to the pre-instruction timestamp. Normal execution instead
+            // snaps to the full slice target. Neither path commits the debt.
+            g_runtime_cycles = nds_event_break_hit() ? enter : slice.cap;
+            runtime_deferred_cycles_set(static_cast<uint32_t>(final_cost));
+        }
+    }
     g_slot[cpu].cycles = g_runtime_cycles;
     g_slot[cpu].deferred_cycles = runtime_deferred_cycles();
 #if defined(NDS_ARM9_DYNARMIC)
@@ -312,6 +411,15 @@ void run_slice(int cpu, uint32_t quantum) {
     // entry also validates writes from device work between CPU slices.
     if(cpu==1)nds_arm9_native_flush_writes();
 #endif
+    slice.close();
+}
+
+// A whole slice on a provider that returns from guest code at its end.
+void run_slice(int cpu, uint32_t quantum) {
+    SliceScope slice;
+    if (slice_begin(cpu, quantum, slice) != SliceStart::ran) return;
+    slice_execute(cpu, slice);
+    slice_end(cpu, slice);
 }
 
 #if defined(NDS_OFFLINE_ARM7) || defined(NDS_PLATFORM_EXTENSION)
@@ -475,9 +583,13 @@ void scheduler_set_cpu_registers(int cpu, uint32_t entry, uint32_t sp, uint32_t 
     g_slot[cpu].state.R[14] = entry;
 }
 
-void scheduler_run_round() {
-    NdsHeadroomRound headroom_round;
-    RoundActivityGuard round_activity;
+namespace {
+
+// Open a round and plan it: device deadlines, idle skip and the ARM9 target.
+// Returns false when a build that replaces the ARM7 ran the whole round here.
+bool round_begin(RoundScope& round) {
+    round.headroom.emplace();
+    round.activity.emplace();
 #if defined(NDS_OFFLINE_ARM7)
     if (nds_offline_arm7_selected() && !nds_offline_arm7_active()) {
         std::string reason;
@@ -526,25 +638,27 @@ void scheduler_run_round() {
     }
     // Opens the emu-attribution round (emu_profile.h). Its self time is
     // NDS_EMU_SCHED_OTHER -- the interleave machinery below that is not one of
-    // the named phases. RAII because of the power-off early return further
-    // down, which must not leave the region open. Constructed AFTER the PC
-    // note above so the histogram's cost can never be charged to SCHED_OTHER.
-    NdsEmuRound emu_round;
+    // the named phases. Owned by RoundScope because of the power-off early
+    // return in round_finish, which must not leave the region open. Opened AFTER
+    // the PC note above so the histogram's cost can never be charged to
+    // SCHED_OTHER.
+    round.emu_round.emplace();
     const uint64_t modulus = profile_modulus();
     const bool sample = modulus && ((g_profile_rounds++ % modulus) == 0u);
     g_sample_active = sample;
-    const auto round_start = sample ? ProfileClock::now()
-                                    : ProfileClock::time_point{};
-    auto phase_start = round_start;
+    round.sample = sample;
+    round.round_start = sample ? ProfileClock::now()
+                               : ProfileClock::time_point{};
+    round.phase_start = round.round_start;
 
 #if defined(NDS_PLATFORM_EXTENSION)
     // The platform answers for the ARM7 side; no second instruction stream.
-    run_offline_round(sample, round_start);
-    return;
+    run_offline_round(sample, round.round_start);
+    return false;
 #elif defined(NDS_OFFLINE_ARM7)
     if (nds_offline_arm7_active()) {
-        run_offline_round(sample, round_start);
-        return;
+        run_offline_round(sample, round.round_start);
+        return false;
     }
 #endif
 
@@ -554,7 +668,7 @@ void scheduler_run_round() {
         nds_dma_cpu_stalled(0)||nds_dma_cpu_stalled(1),nds_gxfifo_stalled());
     performance_window_active=quantum>kIterCap;
     if(performance_window_active)++performance_windows;
-    struct WindowEnd {~WindowEnd(){performance_window_active=false;}} window_end;
+    round.window_end.emplace();
     uint64_t planned = g_sys_timestamp + quantum;
     if(performance_window_active)planned=std::min(planned,nds_next_timer_overflow_time());
     // Five deadline computations, one of them a 64-bit divide pair with a
@@ -564,6 +678,7 @@ void scheduler_run_round() {
         NdsEmuScope emu_region(NDS_EMU_NEXTEV);
         return next_scheduled_event_time();
     }();
+    round.end = &NdsSchedulerProfile::RoundEnds::limit;
     // Idle fast-forward: with both CPUs guest-halted, no wake pending and no
     // DMA owning a bus, no instruction can retire before the next scheduled
     // event — jump the rendezvous straight to it instead of grinding
@@ -595,42 +710,75 @@ void scheduler_run_round() {
             const uint64_t grid = g_sys_timestamp + steps * kIterCap;
             wake = (ev < grid + 8u) ? ev : grid;
         }
-        if (wake > planned) planned = wake;
-    }
-    if (sample) profile_add(g_profile.next_event_ns, phase_start);
-    // melonDS deliberately snaps to an event up to seven cycles beyond the
-    // normal 64-cycle cap (kIterationCycleMargin=8).
-    if (ev < planned + 8u) planned = ev;
-
-    // ARM9 first, to its target in ARM9 cycles; do NOT clamp its overshoot.
-    const uint64_t arm9_target = planned << kArm9ClockShift;
-    nds_headroom_stage(NDS_HEADROOM_ARM9);
-    if (sample) phase_start = ProfileClock::now();
-    if (g_slot[0].started && !g_slot[0].halted && g_slot[0].cycles < arm9_target) {
-        if (nds_gxfifo_stalled()) {
-            // GXFIFO stall owns the ARM9: its timestamp advances by the
-            // geometry engine's pending cycle debt (capped at the target)
-            // instead of executing; the Run() below then drains commands at
-            // that time. melonDS NDS::RunSystem CPUStop_GXStall branch.
-            const uint64_t debt =
-                static_cast<uint64_t>(nds_gpu3d_cycles_to_run())
-                << kArm9ClockShift;
-            g_slot[0].cycles = std::min(arm9_target, g_slot[0].cycles + debt);
-            // Exact count, no timing: the branch itself is two loads and a
-            // min. What it means is that this round retired NO ARM9
-            // instruction because the geometry engine owed cycles, so a rise
-            // here explains an EXEC_ARM9 fall without a workload change --
-            // the confound that would otherwise read as "the CPU got faster".
-            nds_emu_note_gxstall_round();
-        } else {
-            run_slice(0, static_cast<uint32_t>(arm9_target - g_slot[0].cycles));
+        if (wake > planned) {
+            planned = wake;
+            round.end = &NdsSchedulerProfile::RoundEnds::timer;
         }
     }
+    if (sample) profile_add(g_profile.next_event_ns, round.phase_start);
+    // melonDS deliberately snaps to an event up to seven cycles beyond the
+    // normal 64-cycle cap (kIterationCycleMargin=8).
+    if (ev < planned + 8u) {
+        planned = ev;
+        round.end = &NdsSchedulerProfile::RoundEnds::deadline;
+    }
+
+    // ARM9 first, to its target in ARM9 cycles; do NOT clamp its overshoot.
+    round.arm9_target = planned << kArm9ClockShift;
+    nds_headroom_stage(NDS_HEADROOM_ARM9);
+    if (sample) round.phase_start = ProfileClock::now();
+    return true;
+}
+
+// The ARM9 slice of an interleaved round, up to `target` in ARM9 cycles.
+SliceStart arm9_slice_begin(uint64_t target, SliceScope& slice) {
+    if (g_slot[0].halted) return SliceStart::stop;
+    if (!g_slot[0].started || g_slot[0].cycles >= target)
+        return SliceStart::consumed;
+    if (nds_gxfifo_stalled()) {
+        // GXFIFO stall owns the ARM9: its timestamp advances by the
+        // geometry engine's pending cycle debt (capped at the target)
+        // instead of executing; the Run() in round_finish then drains commands
+        // at that time. melonDS NDS::RunSystem CPUStop_GXStall branch.
+        const uint64_t debt =
+            static_cast<uint64_t>(nds_gpu3d_cycles_to_run())
+            << kArm9ClockShift;
+        g_slot[0].cycles = std::min(target, g_slot[0].cycles + debt);
+        // Exact count, no timing: the branch itself is two loads and a
+        // min. What it means is that this round retired NO ARM9
+        // instruction because the geometry engine owed cycles, so a rise
+        // here explains an EXEC_ARM9 fall without a workload change --
+        // the confound that would otherwise read as "the CPU got faster".
+        nds_emu_note_gxstall_round();
+        return SliceStart::consumed;
+    }
+    return slice_begin(0, static_cast<uint32_t>(target - g_slot[0].cycles), slice);
+}
+
+// Everything after the ARM9 slice: its timers and the geometry engine, the ARM7
+// catch-up, the devices and the system timestamp. Closes the round.
+void round_finish(RoundScope& round) {
+    struct Close { RoundScope& round; ~Close() { round.close(); } } close{round};
+    const bool sample = round.sample;
+    if (g_slot[0].cycles > round.arm9_target) {
+        ++g_profile.arm9_slices_late;
+        g_profile.arm9_cycles_late += g_slot[0].cycles - round.arm9_target;
+    } else if (g_slot[0].cycles < round.arm9_target) {
+        ++g_profile.arm9_slices_early;
+        g_profile.arm9_cycles_early += round.arm9_target - g_slot[0].cycles;
+    }
+    if (round.ran) {
+        if (nds_cpu_halted(0) || nds_dma_cpu_stalled(0))
+            round.end = &NdsSchedulerProfile::RoundEnds::stopped;
+        else if (nds_slice_limit() < round.arm9_target)
+            round.end = &NdsSchedulerProfile::RoundEnds::shortened;
+    }
+    ++((round.ran ? g_profile.rounds_run : g_profile.rounds_waited).*round.end);
     nds_tick_timers(0, g_slot[0].cycles);
     // Geometry engine catch-up to the ARM9's actual timestamp, after its
     // timers exactly as melonDS orders RunTimers(0); GPU.GPU3D.Run().
     nds_gpu3d_run(g_slot[0].cycles);
-    if (sample) profile_add(g_profile.arm9_ns, phase_start);
+    if (sample) profile_add(g_profile.arm9_ns, round.phase_start);
     nds_headroom_stage(NDS_HEADROOM_ARM7);
 
     // Rendezvous = ARM9's ACTUAL (possibly overshot) timestamp, normalized to
@@ -640,7 +788,7 @@ void scheduler_run_round() {
     // ARM7 catches up to the rendezvous (run-until->=; it too may overshoot its
     // final instruction). Bail if it makes no progress (terminally halted or a
     // debug/insn break is armed) to avoid a busy spin.
-    if (sample) phase_start = ProfileClock::now();
+    if (sample) round.phase_start = ProfileClock::now();
     while (g_slot[1].started && !g_slot[1].halted &&
            !nds_event_break_hit() && g_slot[1].cycles < rendezvous) {
         const uint64_t before = g_slot[1].cycles;
@@ -672,7 +820,7 @@ void scheduler_run_round() {
         nds_tick_timers(1, g_slot[1].cycles);
         if (g_slot[1].cycles == before) break;
     }
-    if (sample) profile_add(g_profile.arm7_ns, phase_start);
+    if (sample) profile_add(g_profile.arm7_ns, round.phase_start);
     nds_headroom_stage(NDS_HEADROOM_DEVICES);
 
     // PowerMan register 0 bit 6 stops the entire console immediately from the
@@ -688,9 +836,9 @@ void scheduler_run_round() {
         return;
     }
 
-    if (sample) phase_start = ProfileClock::now();
+    if (sample) round.phase_start = ProfileClock::now();
     if (sample) {
-        auto t = phase_start;
+        auto t = round.phase_start;
         nds_tick_display(rendezvous);
         profile_add(g_profile.display_ns, t);
         t = ProfileClock::now();
@@ -713,8 +861,8 @@ void scheduler_run_round() {
         nds_run_system_events(rendezvous);
     }
     if (sample) {
-        profile_add(g_profile.devices_ns, phase_start);
-        profile_add(g_profile.sampled_round_ns, round_start);
+        profile_add(g_profile.devices_ns, round.phase_start);
+        profile_add(g_profile.sampled_round_ns, round.round_start);
         ++g_profile.sampled_rounds;
         g_sample_active = false;
     }
@@ -725,6 +873,85 @@ void scheduler_run_round() {
     g_sys_timestamp = rendezvous;
     live_overlay_poll();
     // run_due_system_events(rendezvous);  // Commit B+
+}
+
+}  // namespace
+
+uint32_t g_nds_function_depth = 0;
+SchedulerFunctionCounters g_nds_function_service{};
+void scheduler_use_function_provider(void (*run)()) { g_function_run = run; }
+
+namespace {
+// The scheduler_run_until that is running, for the service inside it.
+struct UntilRun {
+    RoundScope round;
+    SliceScope slice;
+    bool (*const after_round)(void* state);
+    void* const state;
+    bool closed = false;        // the service ended the last round
+    SchedulerStop stop = SchedulerStop::until;
+    UntilRun* const outer = std::exchange(g_until, this);
+    static UntilRun* g_until;
+
+    UntilRun(bool (*after)(void*), void* s) : after_round(after), state(s) {}
+    ~UntilRun() { g_until = outer; }
+    // After each round. True when the run ends.
+    bool done() {
+        if (after_round(state)) stop = SchedulerStop::until;
+        else if (g_slot[0].halted) stop = SchedulerStop::arm9_halted;
+        else return false;
+        return true;
+    }
+};
+UntilRun* UntilRun::g_until = nullptr;
+}  // namespace
+
+FnLeave scheduler_service_arm9() {
+    UntilRun& run = *UntilRun::g_until;
+    const uint32_t sp = g_cpu.R[13];
+    slice_end(0, run.slice);
+    for (;;) {
+        round_finish(run.round);
+        if (run.done()) {
+            run.closed = true;
+            return run.stop == SchedulerStop::until ? FnLeave::limit_reached : FnLeave::cpu_halted;
+        }
+        if (!round_begin(run.round)) { run.round.close(); continue; }
+        run.round.ran = arm9_slice_begin(run.round.arm9_target, run.slice) == SliceStart::ran;
+        if (run.round.ran) break;
+    }
+    // slice_begin has loaded the ARM9 again; nothing is put back by hand.
+    function_slice_begin(run.slice);
+    if (g_cur != 0 || g_nds_active != NDS_ARM9 || g_cpu.R[13] != sp) {
+        ++g_nds_function_service.failed_asserts;
+        nds_halt("the ARM9 did not come back from its round");
+    }
+    return FnLeave::none;
+}
+
+SchedulerStop scheduler_run_until(bool (*after_round)(void* state), void* state) {
+    UntilRun run(after_round, state);
+    RoundScope& round = run.round;
+    SliceScope& slice = run.slice;
+    for (;;) {
+        if (round_begin(round)) {
+            round.ran = arm9_slice_begin(round.arm9_target, slice) == SliceStart::ran;
+            if (round.ran) {
+                slice_execute(0, slice);
+                if (run.closed) return run.stop;
+                slice_end(0, slice);
+            }
+            round_finish(round);
+        } else {
+            round.close();
+        }
+        if (run.done()) return run.stop;
+    }
+}
+
+void scheduler_run_round() {
+    auto one_round = [] { return true; };
+    scheduler_run_until(one_round);
 }
 
 bool scheduler_performance_window() { return performance_window_active; }
@@ -796,9 +1023,12 @@ SchedResult scheduler_run(uint64_t budget) {
     // context-switch (state + call-return-stack save/restore).
     uint64_t rounds = 0;
     uint64_t last9 = 0, stall = 0;
-    while (g_slot[0].cycles < budget &&
-           !(g_slot[0].halted && g_slot[1].halted)) {
-        scheduler_run_round();
+    const auto within_budget = [&] {
+        return g_slot[0].cycles < budget &&
+               !(g_slot[0].halted && g_slot[1].halted);
+    };
+    bool more = within_budget();
+    auto after_round = [&] {
         ++rounds;
         // Diagnostic: if ARM9 stops advancing for many rounds while ARM7
         // keeps running, report and stop (a cross-CPU wait isn't resolving).
@@ -810,10 +1040,16 @@ SchedResult scheduler_run(uint64_t budget) {
                     (unsigned long long)g_slot[0].cycles, g_slot[0].halted,
                     g_slot[1].state.R[15], (unsigned long long)g_slot[1].cycles,
                     g_slot[1].halted);
-                break;
+                more = false;
+                return true;
             }
         } else { stall = 0; last9 = g_slot[0].cycles; }
-    }
+        more = within_budget();
+        return !more;
+    };
+    // Again after a halt of the ARM9 alone: the ARM7 keeps its rounds up to the
+    // stall limit.
+    while (more) scheduler_run_until(after_round);
     // Park final live state back into its slot.
     save_current();
 
@@ -849,7 +1085,8 @@ const char* scheduler_cpu_halt_reason(int cpu) {
 }
 
 bool scheduler_savestate_quiescent() {
-    return std::this_thread::get_id() == g_owner_thread && !g_round_active;
+    return std::this_thread::get_id() == g_owner_thread && !g_round_active &&
+           g_nds_function_depth == 0u;
 }
 
 bool scheduler_savestate_begin() {

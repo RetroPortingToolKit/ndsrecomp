@@ -130,6 +130,18 @@ combined works with melonDS code. For `nds_recompile` this conflicts with the
 PolyForm terms on the rest of its source, so its binary is not distributed; see
 [`LICENSE`](LICENSE).
 
+The function code of the ARM9 (`nds_recompile --emit-functions`) uses none of these
+costs but the two cycles per instruction of `recompiler/support/function_cost.h`, the
+project's own, as the JIT does. Its generator and runner are the project's own code in
+`external/arm-recomp-core/function/` (MIT; that repository's `PROVENANCE.md`).
+
+What this repository adds to it is the project's own as well, under the terms of the tree
+each file is in: `recompiler/src/discover.cpp`, which runs the generator, under the
+PolyForm terms; `recompiler/support/function_cost.h` and, in `runner/src/`,
+`function_provider.*`, `function_attention.*`, `function_consumer.h` and `guest_pages.*`
+under MIT. The written C is the translated code of the cartridge and of FreeBIOS; it
+includes `function_abi.h` and `function_consumer.h` and none of the files listed above.
+
 ## melonDS vendored GPU3D (runner)
 
 Since 2026-07-16 the native runner additionally vendors the melonDS 3D

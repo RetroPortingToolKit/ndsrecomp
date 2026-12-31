@@ -37,6 +37,7 @@ def signature(engine: Path, args) -> str:
     game = title.load(args.title)[1]['game']
     original_sha1 = release.digest(args.rom, 'sha1') if game.get('kind') == 'firmware' else game['sha1']
     digest.update(json.dumps({'profile': args.profile, 'ipo': args.ipo, 'lto_jobs':args.lto_jobs or args.jobs,
+                              'function_native': args.function_native,
                               'rom': original_sha1,
                               'sdk': str(args.sdk_root), 'ui': str(args.ui_root)}, sort_keys=True).encode())
     return digest.hexdigest()

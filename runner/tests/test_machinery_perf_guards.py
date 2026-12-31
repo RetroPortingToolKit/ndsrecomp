@@ -145,6 +145,31 @@ def main():
         fail("publish_fast_limit consults g_yield_poll_hint again; Tier 3 "
              "does not maintain it and would never get a deadline")
 
+    # fn_publish_limit is the same publisher for a provider that keeps guest
+    # functions on the host stack (function_attention.h). Only its IRQ condition
+    # differs: masked IRQs do not refuse, so everything that replaces CPSR has
+    # to drop the deadline.
+    fn_publish = body(runtime, "fn_publish_limit")
+    if set(re.findall(r"g_nds_fast_limit\s*=\s*([^;]+);", fn_publish)) != \
+            {"0u", "g_cycle_cap"}:
+        fail("fn_publish_limit sources the deadline from something other than "
+             "the scheduler's live slice cap")
+    for condition in ("g_cycle_fast_limit_enabled", "g_cpu_fast_poll",
+                      "g_runtime_break_pc", "g_nds_terminal",
+                      "g_cycle_cap == 0u", "g_deferred_cycles",
+                      "active_static_code_changed", "g_nds_insn_stop",
+                      "nds_event_break_hit", "nds_cpu_halted",
+                      "nds_dma_cpu_stalled", "nds_code_notices_urgent",
+                      "fn_exception_stored", "fn_irq_due"):
+        if condition not in fn_publish:
+            fail(f"fn_publish_limit no longer disqualifies on {condition}")
+    if "g_nds_fast_limit = 0" not in body(runtime, "runtime_note_cpsr_written"):
+        fail("runtime_note_cpsr_written does not clear the deadline")
+    for name in ("runtime_msr_cpsr", "runtime_exception_return",
+                 "runtime_restore_cpsr_from_spsr"):
+        if "runtime_note_cpsr_written" not in body(runtime, name):
+            fail(f"{name} can unmask a pending IRQ behind a published deadline")
+
     # publish is only ever reached from the faithful scan's all-clear exits.
     slow = body(runtime, "runtime_should_yield_slow")
     if slow.count("publish_fast_limit()") != 2:

@@ -8,6 +8,7 @@ bool nds_arm9_observation_service() { return false; }
 void nds_arm9_native_note_write() {}
 void nds_arm9_native_note_write_pages(const uint32_t*, uint32_t) {}
 void nds_arm9_native_flush_writes() {}
+void nds_arm9_native_protect_page(const uint32_t*) {}
 void nds_arm9_native_clear() {}
 void nds_arm7_native_release() {}
 void nds_arm9_native_census(bool, bool) {}
@@ -25,6 +26,7 @@ std::string nds_arm9_native_preparation_json() { return "{\"available\":false}";
 #include "thumb_decode.h"
 #include "native_service_entries.h"
 #include "native_ram.h"
+#include "guest_pages.h"
 #if defined(NDS_NATIVE_PUBLISHED_STORES)
 #include "native_store_pages.h"
 #endif
@@ -104,10 +106,6 @@ bool published_stores() {
     return false;
 #endif
 }
-#if defined(NDS_NATIVE_PUBLISHED_STORES)
-std::unordered_set<const uint32_t*> store_protected_pages;
-void protect_store_page(const uint32_t* generation);
-#endif
 bool census_enabled=false;
 bool compilation_census() {
     static const bool on=[] {const char* v=std::getenv("NDS_NATIVE_COMPILE_CENSUS");return v&&std::strcmp(v,"1")==0;}();
@@ -188,15 +186,14 @@ public:
     uint8_t stores_enabled=0;
     void refresh_stores() {
         if(store_pages&&store_mapping_generation!=g_busf_mapping_generation) {
-            store_pages->refresh(store_protected_pages);
+            store_pages->refresh(NdsProtectedPages{});
             store_mapping_generation=g_busf_mapping_generation;
         }
     }
 #endif
     void watch_code(const uint32_t* generation,const uint8_t* data,uint32_t address,unsigned offset,uint32_t word) {
-#if defined(NDS_NATIVE_PUBLISHED_STORES)
-        if(!watches.contains(generation))protect_store_page(generation);
-#endif
+        // In every build: other providers' inline stores must miss this page.
+        nds_protect_page(generation);
         watches.add(generation,data,address,offset,word);
     }
     struct Running {
@@ -633,13 +630,6 @@ public:
     }
 };
 std::unique_ptr<Native> natives[2];
-#if defined(NDS_NATIVE_PUBLISHED_STORES)
-void protect_store_page(const uint32_t* generation) {
-    if(!store_protected_pages.insert(generation).second)return;
-    for(auto& native:natives)
-        if(native&&native->store_pages)native->store_pages->protect(generation);
-}
-#endif
 bool supported_host() {
     static const bool supported=[] {
 #if defined(_MSC_VER)
@@ -685,10 +675,7 @@ void nds_arm9_native_counters(NdsNativeCounters (&out)[2]) {
     }
 }
 bool nds_arm9_native_run() {
-#if !defined(NDS_ARM7_NATIVE)
-    if(g_nds_active!=NDS_ARM9)return false;
-#endif
-    if(!nds_performance_execution()||g_insn_hook_armed||
+    if(nds_cpu_executor(g_nds_active)!=NdsExecutor::jit||g_insn_hook_armed||
        g_runtime_deep_trace||(g_cpu.cpsr&0x200u)||runtime_deferred_cycles()!=0||!supported_host())return false;
     // A service whose full proof declined and has no generated entry must
     // retire its first instruction in the existing reference floor. Otherwise
@@ -812,11 +799,15 @@ void nds_arm9_native_note_write_pages(const uint32_t* first,uint32_t count) {
     nds_arm9_native_note_write();
 }
 void nds_arm9_native_flush_writes() {for(auto& n:natives)if(n)n->flush_writes();}
+void nds_arm9_native_protect_page(const uint32_t* cell) {
+#if defined(NDS_NATIVE_PUBLISHED_STORES)
+    for(auto& n:natives)if(n&&n->store_pages)n->store_pages->protect(cell);
+#else
+    (void)cell;
+#endif
+}
 void nds_arm7_native_release() { natives[NDS_ARM7].reset(); }
 void nds_arm9_native_clear() {
-#if defined(NDS_NATIVE_PUBLISHED_STORES)
-    store_protected_pages.clear();
-#endif
     for(auto& n:natives)if(n)n->clear();
 }
 void nds_arm9_native_prepare_initialize(const std::string& rom_sha1) {
@@ -828,7 +819,7 @@ void nds_arm9_native_prepare_initialize(const std::string& rom_sha1) {
 }
 bool nds_arm9_native_prepare_idle(uint32_t budget_us) {
 #if defined(NDS_MKDS_PERFORMANCE)
-    if(!budget_us||!preparation_enabled()||!nds_performance_execution()||!natives[NDS_ARM9])return false;
+    if(!budget_us||!preparation_enabled()||nds_cpu_executor(NDS_ARM9)!=NdsExecutor::jit||!natives[NDS_ARM9])return false;
     auto& n=*natives[NDS_ARM9];
     if(n.running||n.code_mapping_generation!=g_busf_mapping_generation||
        n.mapping.control!=g_cp15.control||n.mapping.itcm_size!=g_cp15.itcm_size||

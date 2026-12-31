@@ -43,6 +43,7 @@ bool nds_survivor_host_requested(){
 #endif
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 // Added by the frontend integration; also declared here so this isolated
@@ -133,7 +134,7 @@ bool upload(const Frame& f,bool native){
     glBindBuffer(GL_SHADER_STORAGE_BUFFER,rowsBuffer);glBufferData(GL_SHADER_STORAGE_BUFFER,sizeof(f.rows),f.rows.data(),GL_STREAM_DRAW);
     uploadedId=f.identity;uploadedBuffer=f.buffer;uploadedEpoch=epoch;uploadedNative=native;return true;
 }
-bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuint fbo,int vw,int vh,bool noFlip,const uint32_t* black,const uint32_t* white,unsigned aa,int vx=0,int vy=0,uint8_t opacity=255){
+bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuint fbo,int vw,int vh,bool noFlip,const uint32_t* black,const uint32_t* white,unsigned aa,int vx=0,int vy=0,uint8_t opacity=255,int shown=0){
     if(screen<0||screen>1||vw<=0||vh<=0)return false;
     bool gpu=!f.capture&&f.needs_gpu[screen];if(gpu&&!source)return false;
     const unsigned width=native?256:std::clamp<unsigned>(f.widths[screen],256,kNdsMaxAdaptiveWidth);
@@ -141,7 +142,13 @@ bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuin
     bind(0,layerTexture);bind(6,objectTexture);bind(1,fallbackTexture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,192,0,GL_BGRA,GL_UNSIGNED_BYTE,f.native_base[screen]);parameters();
     if(black&&white)for(unsigned i=0;i<2;++i){bind(2+i,overlayTextures[i]);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,192,0,GL_BGRA,GL_UNSIGNED_BYTE,i?white:black);parameters();}
     bind(4,source?source->native:0);bind(5,source?source->hi:0);glBindBufferBase(GL_SHADER_STORAGE_BUFFER,2,rowsBuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(vx,vy,vw,vh);if(opacity==255)glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_SCISSOR_TEST);glDisable(GL_DITHER);glUseProgram(programs[noFlip?1:0]);glBindVertexArray(vao);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);if(opacity==255)glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_SCISSOR_TEST);
+    if(shown>0&&unsigned(shown)<width){
+        // Only the middle columns: the whole LCD at that scale, cut to the rectangle.
+        const int whole=int(std::lround(double(vw)*width/shown));
+        glEnable(GL_SCISSOR_TEST);glScissor(vx,vy,vw,vh);glViewport(vx-(whole-vw)/2,vy,whole,vh);
+    }else glViewport(vx,vy,vw,vh);
+    glDisable(GL_DITHER);glUseProgram(programs[noFlip?1:0]);glBindVertexArray(vao);
     nds_survivor_present::PipBlendState blend(opacity!=255);
     glUniform1ui(0,screen);glUniform1ui(1,width);glUniform1ui(2,gpu);glUniform1ui(3,black&&white);glUniform1ui(4,aa);glUniform1ui(5,source?source->width:0);glUniform1ui(6,!lowres&&source?source->scale:0);glUniform1ui(7,native);glUniform1ui(8,f.lines<192?f.lines:0);
     glUniform1f(9,float(opacity)/255.0f);
@@ -149,7 +156,7 @@ bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuin
     const auto tile=single_view::backdrop();
     glUniform2f(10,(!native && screen==1) ? tile.period : 0.f,float(tile.polygon));
 #endif
-    glDrawArrays(GL_TRIANGLES,0,3);return glGetError()==GL_NO_ERROR;
+    glDrawArrays(GL_TRIANGLES,0,3);glDisable(GL_SCISSOR_TEST);return glGetError()==GL_NO_ERROR;
 }
 const uint32_t* readFrame(const Frame* f,int screen,bool adaptive,uint16_t* width,Source* overrideSource=nullptr,bool force=false){
     if(width)*width=256;
@@ -398,7 +405,7 @@ bool nds_survivor_host_present_layout(SDL_Window* window,const Frame* f,const Nd
         const auto r=nds_canvas_rect_to_device(fit,canvas,placement.screens[screen]);
         if(!draw(*f,int(screen),false,false,findSource(*f),0,r.w,r.h,false,
             black?black[screen]:nullptr,white?white[screen]:nullptr,
-            aa,r.x,h-r.y-r.h,nds_screen_opacity(placement,screen)))return false;
+            aa,r.x,h-r.y-r.h,nds_screen_opacity(placement,screen),placement.shown[screen]))return false;
     }
     const auto swap=SDL_GetPerformanceCounter();
 #if defined(NDS_HAVE_SDL3)

@@ -29,7 +29,9 @@ extern "C" uint64_t g_insn_count[2]{};
 bool g_nds_insn_stop = false;
 // The real scheduler is shared with title performance builds; this isolated
 // bus/state fixture deliberately exercises its faithful timing contract.
+#ifndef NDS_TEST_REAL_EXECUTION_MODEL
 bool nds_performance_execution() { return false; }
+#endif
 
 void coverage_capture_exec_page(int, uint32_t, uint32_t) {}
 void coverage_note_generation_entry(int, uint32_t, bool, uint8_t, uint32_t) {}
@@ -59,6 +61,7 @@ std::string nds_diagnostics_dispatch_miss_log_path() { return {}; }
 void tier3_step_one(uint32_t) {
     unexpected_device_call("tier3_step_one");
 }
+#if !defined(NDS_TEST_OWN_DEVICES)
 uint32_t nds_io_read(uint32_t, uint32_t) {
     unexpected_device_call("nds_io_read");
 }
@@ -66,18 +69,27 @@ void nds_io_write(uint32_t, uint32_t, uint32_t) {
     unexpected_device_call("nds_io_write");
 }
 #endif
+#endif
+#if !defined(NDS_TEST_OWN_DEVICES)
 uint64_t nds_next_system_event_time() { return UINT64_MAX; }
+#endif
 uint64_t nds_next_timer_overflow_time() { return UINT64_MAX; }
+#if !defined(NDS_TEST_OWN_DEVICES)
 void nds_run_system_events(uint64_t) {}
+#endif
 void nds_tick_timers(int, unsigned long long) {}
 void nds_tick_display(unsigned long long) {}
 void nds_tick_rtc(unsigned long long) {}
-#ifndef NDS_BUILD_TIER3_STATE_TEST
+#if !defined(NDS_BUILD_TIER3_STATE_TEST) && !defined(NDS_TEST_OWN_CPU_EVENTS)
 bool nds_event_break_hit() { return false; }
+#endif
+#ifndef NDS_BUILD_TIER3_STATE_TEST
+#if !defined(NDS_TEST_OWN_DEVICES)
 void nds_note_insn_retired(int) {}
 #endif
+#endif
 void nds_insn_hook_recompute() {}
-#ifndef NDS_BUILD_TIER3_STATE_TEST
+#if !defined(NDS_BUILD_TIER3_STATE_TEST) && !defined(NDS_TEST_OWN_CPU_EVENTS)
 void nds_note_irq_accept(int, uint32_t) {}
 #endif
 uint16_t nds_exmemcnt(int) { return 0; }
@@ -87,22 +99,26 @@ uint16_t nds_wifiwaitcnt() { return 0; }
 uint8_t g_test_wramcnt=0;
 uint8_t nds_wramcnt() { return g_test_wramcnt; }
 bool nds_powered_off() { return false; }
-#ifndef NDS_BUILD_TIER3_STATE_TEST
+#if !defined(NDS_BUILD_TIER3_STATE_TEST) && !defined(NDS_TEST_OWN_CPU_EVENTS)
 uint32_t nds_irq_pending(int) { return 0; }
 #endif
 uint32_t g_nds_irq_pending_cache[2]{};
-#ifndef NDS_BUILD_TIER3_STATE_TEST
+#if !defined(NDS_BUILD_TIER3_STATE_TEST) && !defined(NDS_TEST_OWN_CPU_EVENTS)
 bool nds_cpu_halted(int) { return false; }
 #endif
+#if !defined(NDS_TEST_OWN_DEVICES)
 void nds_cpu_enter_halt(int) {}
 void nds_cpu_wake(int) {}
 bool nds_halt_wake_pending(int) { return false; }
 unsigned long long nds_halt_entry_cycle(int) { return 0; }
-#ifndef NDS_BUILD_TIER3_STATE_TEST
+#endif
+#if !defined(NDS_BUILD_TIER3_STATE_TEST) && !defined(NDS_TEST_OWN_CPU_EVENTS)
 bool nds_dma_cpu_stalled(int) { return false; }
 #endif
+#if !defined(NDS_TEST_OWN_DEVICES)
 unsigned long long nds_dma_entry_cycle(int) { return 0; }
 void nds_dma_run(int, unsigned long long) {}
+#endif
 bool nds_gxfifo_stalled() { return false; }
 namespace {
 NdsIoCoreSaveState g_test_io_state{};

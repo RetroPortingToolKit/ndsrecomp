@@ -89,6 +89,24 @@ anywhere on ARM9 (confirmed: zero in all sampled shards).
 
 ## Knob inventory (all semantics-identical)
 
+### 0. What executes a CPU
+
+Chosen once at the start, by CPU. The items below A to D are about the static banks.
+
+| Knob | Values | Default |
+|---|---|---|
+| `[execution] arm9` in a title's `game.toml` | `function-native`, `jit` | `function-native` |
+| `tools/nds.py build --function-native` | `auto`, `on`, `off` | `auto` |
+| `--cpu-executor arm9=` | `function-native`, `jit`, `static` | the title's |
+| `--cpu-executor arm7=` | `jit`, `static` | `jit` |
+| `--execution-model` | `default`, `performance`, `faithful` (static banks on both) | `default` |
+| `NDS_FUNCTION_NATIVE_BODIES=0`, `NDS_FUNCTION_NATIVE_LEAVE=round` | development only | off |
+
+Function-native ARM9 against the JIT on both CPUs, one DS title, one stage, medians on a
+shared host: 20.6 against 26.9 Mcycles per frame for the process, 11.3 against 17.3 for
+the main thread. The guest timing is not the same: a loop costs and polls differently.
+Fallbacks, counters and the legacy settings: [function-native.md](function-native.md).
+
 ### A. Per-instruction ABI cluster (~15–19% + spill tail)
 
 - **A1. Header-inline helper fast paths** (`runtime_should_yield`,

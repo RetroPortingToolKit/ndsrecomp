@@ -74,7 +74,7 @@ struct ModState {
     rmod_context* catalog = nullptr;
     std::string catalog_image_sha256 = NDS_TITLE_ROM_SHA256;
     bool adaptive_widescreen = NDS_TITLE_WIDESCREEN;
-    std::string widescreen_mode = "adaptive";
+    std::string widescreen_mode = NDS_TITLE_WIDESCREEN_MODE;
     // Owner-selected HD default. internal_resolution
     // multiplies 3D sample density; texture_upscale filters each decoded DS
     // texture once on a cache miss. Both are inert when hd_rendering is off.
@@ -274,6 +274,7 @@ const std::vector<WidescreenChoice> kWidescreenChoices=[] {
     // stay stable, and the runner renders the extra geometry at this width.
     {"fixed-16-9", "16:9", 342},
     {"fixed-32-9", "32:9", 684},
+    {"fixed-3-2", "3:2", 288},
     };
     choices.erase(std::remove_if(choices.begin(),choices.end(),[](const auto& choice) {
         return !NDS_TITLE_SINGLE_SCREEN && choice.width>NDS_TITLE_WIDESCREEN_MAX_WIDTH;
@@ -1171,7 +1172,7 @@ int mod_feature_option_get(void* context, const char* package_id,
                   "Fit to screen follows the window. Fixed ratios keep a specific aspect ratio.");
         copy_text(output->group, "Aspect ratio");
         copy_text(output->value, widescreen_choice(*state).value);
-        copy_text(output->default_value, "adaptive");
+        copy_text(output->default_value, NDS_TITLE_WIDESCREEN_MODE);
         output->type = RECOMP_MOD_OPTION_CHOICE;
         output->choice_count = static_cast<int>(kWidescreenChoices.size());
         return 1;

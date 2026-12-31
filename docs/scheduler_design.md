@@ -110,7 +110,7 @@ overflows in the middle of the round therefore raises its IF bit at the
 rendezvous, and the halted core resumes on the *next* round, at the rendezvous
 cycle.
 
-`scheduler_run_round()`'s per-CPU ARM7 catch-up loop therefore hands every
+`round_finish()`'s per-CPU ARM7 catch-up loop therefore hands every
 state to `run_slice()`, whose guest-halt branch consumes the whole quantum in a
 single step. It must not compute a nearer target of its own.
 

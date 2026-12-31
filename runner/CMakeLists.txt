@@ -47,6 +47,19 @@ target_include_directories(execution_model_native_test PRIVATE src)
 target_compile_definitions(execution_model_native_test PRIVATE
     NDS_ARM9_DYNARMIC=1 NDS_ARM7_NATIVE=1 NDS_MKDS_PERFORMANCE=1 NDS_MPH_PERFORMANCE=1)
 add_test(NAME execution_model_native_test COMMAND execution_model_native_test)
+foreach(_variant functions no_map extension)
+    add_executable(execution_model_${_variant}_test tests/execution_model_test.cpp src/execution_model.cpp)
+    target_include_directories(execution_model_${_variant}_test PRIVATE src)
+    target_compile_definitions(execution_model_${_variant}_test PRIVATE NDS_ARM9_DYNARMIC=1 NDS_ARM7_NATIVE=1
+        NDS_NATIVE_CPU=1 NDS_NATIVE_ROM_SHA1="" NDS_MKDS_PERFORMANCE=1 NDS_MPH_PERFORMANCE=1)
+    add_test(NAME execution_model_${_variant}_test COMMAND execution_model_${_variant}_test)
+endforeach()
+target_compile_definitions(execution_model_no_map_test PRIVATE NDS_FUNCTION_NATIVE_NO_MAP=1)
+foreach(_variant functions extension)
+    target_compile_definitions(execution_model_${_variant}_test PRIVATE NDS_FUNCTION_NATIVE=1
+        NDS_FUNCTION_NATIVE_ROM_SHA1="691e00d9a5dd80b04f80cc7559503e8b06848785")
+endforeach()
+target_compile_definitions(execution_model_extension_test PRIVATE NDS_PLATFORM_EXTENSION=1)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
@@ -62,6 +75,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/../cmake/NdsSharedRuntime.cmake")
 
 arm_recomp_core_sources(NDS_ARM_RECOMP_SOURCES armv5te_nds)
 arm_recomp_core_include_dirs(NDS_ARM_RECOMP_INCLUDE_DIRS armv5te_nds)
+# For function/, whose header names are too common for a directory of their own.
+list(APPEND NDS_ARM_RECOMP_INCLUDE_DIRS "${ARM_RECOMP_CORE_ROOT}")
 
 option(NDS_BOOTSTRAP_FIRMWARE
     "Build with BIOS banks only so guest-produced firmware RAM can be captured"
@@ -798,6 +813,10 @@ add_executable(nds_runner
     src/firmware_user_settings.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../vendor/freebios/freebios_images.cpp
     src/bus.cpp
+    src/guest_pages.cpp
+    src/function_attention.cpp
+    src/function_provider.cpp
+    "${ARM_RECOMP_CORE_ROOT}/function/runner.cpp"
     src/cart_backup.cpp
     src/cp15.cpp
     src/direct_boot.cpp
@@ -947,6 +966,39 @@ if(NDS_MKDS_IMPLEMENTATION STREQUAL "HLE")
 endif()
 message(STATUS "MKDS implementation: ${NDS_MKDS_IMPLEMENTATION}")
 message(STATUS "MKDS card PIO implementation: ${NDS_MKDS_CARD_PIO_IMPLEMENTATION}")
+# The ARM9 as one host function per guest function (function_provider.h): a
+# directory that nds_recompile --emit-functions --nds-timing --prefix fn9 wrote.
+# Empty: this runner has none, and the ARM9 runs as it did before there were any.
+set(NDS_FUNCTION_NATIVE_DIR "" CACHE PATH "Generated guest functions of the ARM9")
+option(NDS_FUNCTION_NATIVE_NO_MAP "The build wanted guest functions, but the image gave no usable map" OFF)
+if(NDS_FUNCTION_NATIVE_DIR)
+    file(READ "${NDS_FUNCTION_NATIVE_DIR}/fn9.json" _functions)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NDS_FUNCTION_NATIVE_DIR}/fn9.json")
+    string(JSON _bundle GET "${_functions}" bundle)
+    string(JSON _count LENGTH "${_functions}" sources)
+    math(EXPR _last "${_count} - 1")
+    set(_function_sources)
+    foreach(_k RANGE ${_last})
+        string(JSON _name GET "${_functions}" sources ${_k})
+        list(APPEND _function_sources "${NDS_FUNCTION_NATIVE_DIR}/${_name}")
+    endforeach()
+    # A library of its own, outside of IPO and PGO like the banks. No warnings:
+    # generated code has unused labels and variables.
+    add_library(nds_functions STATIC ${_function_sources})
+    arm_recomp_core_function_options(_function_options)
+    target_compile_options(nds_functions PRIVATE ${_function_options} $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w;-O2;-g0>)
+    target_compile_definitions(nds_functions PRIVATE "FN_CONSUMER_HEADER=\"function_consumer.h\"")
+    target_include_directories(nds_functions PRIVATE src "${ARM_RECOMP_CORE_ROOT}/function")
+    target_link_libraries(nds_runner PRIVATE nds_functions)
+    set_property(SOURCE src/function_provider.cpp src/execution_model.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,nds_runner>:NDS_FUNCTION_NATIVE=1>"
+        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,nds_runner>:nds_function_bundle=${_bundle}>"
+        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,nds_runner>:NDS_FUNCTION_NATIVE_ROM_SHA1=\"${NDS_TITLE_ROM_SHA1}\">")
+    message(STATUS "ndsrecomp: ${_count} files of guest functions for the ARM9")
+elseif(NDS_FUNCTION_NATIVE_NO_MAP)
+    set_property(SOURCE src/execution_model.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,nds_runner>:NDS_FUNCTION_NATIVE_NO_MAP=1>")
+endif()
 ndsrecomp_limit_link(nds_runner)
 if(NDS_CORE_IPO)
     # Do not enable global IPO: imported banks, the native SDK and slirp keep
@@ -1595,6 +1647,8 @@ ndsrecomp_link_tomlpp(frontend_config_test)
       tests/savestate_test_stubs.cpp
       src/savestate.cpp
       src/bus.cpp
+      src/guest_pages.cpp
+      src/function_attention.cpp
       src/cp15.cpp
       src/scheduler.cpp
       src/spu.cpp
@@ -1632,6 +1686,8 @@ ndsrecomp_link_tomlpp(frontend_config_test)
       tests/savestate_test_stubs.cpp
       src/savestate.cpp
       src/bus.cpp
+      src/guest_pages.cpp
+      src/function_attention.cpp
       src/cp15.cpp
       src/scheduler.cpp
       src/spu.cpp
@@ -1661,6 +1717,85 @@ ndsrecomp_link_tomlpp(frontend_config_test)
   ndsrecomp_link_tomlpp(platform_windows_test)
   target_link_libraries(platform_windows_test PRIVATE nds_armv4t nds_support)
   add_test(NAME platform_windows_test COMMAND platform_windows_test)
+
+  # scheduler_run_until and its callers: the same runtime with the DS settings.
+  add_executable(scheduler_until_test tests/scheduler_until_test.cpp ${_platform_fixture_sources})
+  target_include_directories(scheduler_until_test PRIVATE ${_platform_fixture_includes})
+  ndsrecomp_link_tomlpp(scheduler_until_test)
+  target_link_libraries(scheduler_until_test PRIVATE nds_armv4t nds_support)
+  add_test(NAME scheduler_until_test COMMAND scheduler_until_test)
+
+  add_executable(exception_entry_test tests/exception_entry_test.cpp ${_platform_fixture_sources})
+  target_include_directories(exception_entry_test PRIVATE ${_platform_fixture_includes})
+  ndsrecomp_link_tomlpp(exception_entry_test)
+  target_link_libraries(exception_entry_test PRIVATE nds_armv4t nds_support)
+  add_test(NAME exception_entry_test COMMAND exception_entry_test)
+
+  add_executable(function_attention_test tests/function_attention_test.cpp ${_platform_fixture_sources})
+  target_include_directories(function_attention_test PRIVATE ${_platform_fixture_includes})
+  target_compile_definitions(function_attention_test PRIVATE NDS_TEST_OWN_CPU_EVENTS=1)
+  ndsrecomp_link_tomlpp(function_attention_test)
+  target_link_libraries(function_attention_test PRIVATE nds_armv4t nds_support)
+  add_test(NAME function_attention_test COMMAND function_attention_test)
+
+  # The provider and the real scheduler, bus and exception entry, on small guest
+  # programs.
+  arm_recomp_core_function_sources(_function_emitter)
+  add_executable(function_program_emit tests/function_program/emit.cpp ${_function_emitter})
+  target_include_directories(function_program_emit PRIVATE
+      "${ARM_RECOMP_CORE_ROOT}/function" ${CMAKE_CURRENT_SOURCE_DIR}/../recompiler/support)
+  target_link_libraries(function_program_emit PRIVATE nds_armv4t)
+  set(_function_program "${CMAKE_CURRENT_BINARY_DIR}/function_program")
+  set(_function_program_sources)
+  foreach(_prefix fnt32 fnt1)
+    foreach(_part 000 001 002 003 004 table)
+      list(APPEND _function_program_sources "${_function_program}/${_prefix}_${_part}.c")
+    endforeach()
+  endforeach()
+  add_custom_command(OUTPUT ${_function_program_sources}
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${_function_program}"
+      COMMAND function_program_emit "${_function_program}"
+      DEPENDS function_program_emit VERBATIM)
+  arm_recomp_core_function_options(_function_options)
+  set_source_files_properties(${_function_program_sources} PROPERTIES
+      COMPILE_OPTIONS "${_function_options}"
+      COMPILE_DEFINITIONS "FN_CONSUMER_HEADER=\"function_consumer.h\"")
+  add_executable(function_provider_test tests/function_provider_test.cpp src/function_provider.cpp
+      "${ARM_RECOMP_CORE_ROOT}/function/runner.cpp" ${_function_program_sources} ${_platform_fixture_sources})
+  target_include_directories(function_provider_test PRIVATE tests ${_platform_fixture_includes}
+      "${ARM_RECOMP_CORE_ROOT}/function")
+  target_compile_definitions(function_provider_test PRIVATE NDS_TEST_OWN_CPU_EVENTS=1 NDS_TEST_OWN_DEVICES=1)
+  ndsrecomp_link_tomlpp(function_provider_test)
+  target_link_libraries(function_provider_test PRIVATE nds_armv4t nds_support)
+  add_test(NAME function_provider_test COMMAND function_provider_test)
+
+  # The tables also as a build with the offline ARM7 services, whose stores are
+  # never inline.
+  foreach(_variant guest_pages_test guest_pages_offline_test code_notices_test)
+    string(REPLACE "_offline" "" _source ${_variant})
+    add_executable(${_variant} tests/${_source}.cpp ${_platform_fixture_sources})
+    target_include_directories(${_variant} PRIVATE ${_platform_fixture_includes})
+    ndsrecomp_link_tomlpp(${_variant})
+    target_link_libraries(${_variant} PRIVATE nds_armv4t nds_support)
+    add_test(NAME ${_variant} COMMAND ${_variant})
+  endforeach()
+  target_compile_definitions(guest_pages_offline_test PRIVATE NDS_OFFLINE_ARM7=1)
+
+  if(NDS_ARM9_DYNARMIC_ENABLED AND NDS_ARM7_NATIVE)
+    # The real JIT on both CPUs, on the same runtime.
+    foreach(_variant native_protected_pages_test native_cpu_executor_test)
+      add_executable(${_variant} tests/${_variant}.cpp tests/native_jit_test_stubs.cpp
+          src/arm9_native.cpp src/execution_model.cpp ${_platform_fixture_sources})
+      target_include_directories(${_variant} PRIVATE ${_platform_fixture_includes}
+          ${Boost_INCLUDE_DIR} ${Boost_INCLUDE_DIRS})
+      target_compile_definitions(${_variant} PRIVATE
+          NDS_ARM9_DYNARMIC=1 NDS_NATIVE_CPU=1 NDS_NATIVE_ROM_SHA1="" NDS_TEST_REAL_EXECUTION_MODEL=1)
+      ndsrecomp_link_tomlpp(${_variant})
+      target_link_libraries(${_variant} PRIVATE dynarmic merry::mcl nds_armv4t nds_support)
+      add_test(NAME ${_variant} COMMAND ${_variant})
+      set_tests_properties(${_variant} PROPERTIES TIMEOUT 60)
+    endforeach()
+  endif()
 
   # Same real runtime/bus/CP15/scheduler as the timing fixture; real Tier3 and
   # controlled device events. The driver compares OFF/ON full transcripts.
@@ -1873,6 +2008,8 @@ ndsrecomp_link_tomlpp(frontend_config_test)
       tests/savestate_test_stubs.cpp
       src/savestate.cpp
       src/bus.cpp
+      src/guest_pages.cpp
+      src/function_attention.cpp
       src/cp15.cpp
       src/scheduler.cpp
       src/spu.cpp

@@ -192,6 +192,9 @@ struct NdsFrontendOptions {
     // title-owned setting in this config is rejected for any other ROM.
     std::string expected_rom_sha1;
     std::string title_id;
+    // [execution] arm9 = "jit": this title keeps the ARM9 on the executor that it
+    // had before there were guest functions.
+    bool legacy_arm9 = false;
     NdsScreenLayout screen_layout = NdsScreenLayout::Stacked;
     // Leave black space for the hinge between the stacked screens.
     bool screen_gap = false;
@@ -202,6 +205,7 @@ struct NdsFrontendOptions {
     NdsPipCorner pip_corner = NdsPipCorner::BottomRight;
     NdsPipMainScreen pip_main_screen = NdsPipMainScreen::Top;
     bool pip_allow_swap = true;
+    NdsPipInset pip_inset = NdsPipInset::Overlay;
     NdsFullscreenMode fullscreen = NdsFullscreenMode::Off;
     // Keep SDL/events/debug/presentation live without retiring guest work.
     bool start_paused = false;
@@ -410,6 +414,7 @@ bool nds_parse_local_wireless_base_port(const std::string& value,
 const char* nds_screen_layout_name(NdsScreenLayout value);
 bool nds_parse_pip_corner(const std::string&, NdsPipCorner*);
 bool nds_parse_pip_main_screen(const std::string&, NdsPipMainScreen*);
+bool nds_parse_pip_inset(const std::string&, NdsPipInset*);
 const char* nds_pip_corner_name(NdsPipCorner);
 const char* nds_pip_main_screen_name(NdsPipMainScreen);
 bool nds_pip_swap_allowed(const NdsFrontendOptions&);

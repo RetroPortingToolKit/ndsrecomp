@@ -1,7 +1,7 @@
 // emu_profile.h -- always-on host-time attribution for the EMULATED phase of
 // a frame, i.e. the window frontend.cpp times into NdsFrontendLiveStats::
 // emu_ticks (frontend.cpp:2731-2756). That window contains exactly one thing:
-// the `while (...) scheduler_run_round();` loop. So an exhaustive partition of
+// the rounds of `scheduler_run_until()`. So an exhaustive partition of
 // one scheduler round is an exhaustive partition of emu time, and that is what
 // this module produces.
 //
@@ -378,7 +378,7 @@ class NdsEmuScopeIf {
 
 // Opens/closes one scheduler round, and IS the round sampler. The round region
 // is the SCHED_OTHER bucket: its self time is the interleave machinery that no
-// named phase covers. RAII because scheduler_run_round() has an early return
+// named phase covers. RAII because round_finish() has an early return
 // (the power-off short circuit) that must not leave a region open.
 class NdsEmuRound {
   public:

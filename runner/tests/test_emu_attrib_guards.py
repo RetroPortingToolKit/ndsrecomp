@@ -59,7 +59,7 @@ def body(source, name, path):
     match = re.search(
         r"\b(?:extern\s+\"C\"\s+)?(?:static\s+)?(?:inline\s+)?"
         r"(?:void|bool|int|int32_t|uint8_t|uint16_t|uint32_t|uint64_t|"
-        r"unsigned\s+long\s+long)"
+        r"unsigned\s+long\s+long|SliceStart)"
         r"\s*\*?\s*" + re.escape(name) + r"\s*\([^;{]*?\)\s*(?:noexcept\s*)?\{",
         source, re.S)
     if not match:
@@ -80,7 +80,8 @@ def body(source, name, path):
 # refactor cannot silently retarget a region at the wrong bucket -- which would
 # keep the sum right and make the attribution wrong, the harder bug to see.
 SITES = [
-    ("scheduler.cpp", "run_slice", "NDS_EMU_EXEC_ARM9"),
+    # Opened into SliceScope, which holds it until slice_end (section 2a).
+    ("scheduler.cpp", "slice_begin", "NDS_EMU_EXEC_ARM9"),
     ("scheduler.cpp", "switch_to", "NDS_EMU_CTXSW"),
     ("io.cpp", "nds_dma_run", "NDS_EMU_DMA_ARM9"),
     ("io.cpp", "nds_tick_display", "NDS_EMU_DISPLAY"),
@@ -110,7 +111,7 @@ for filename, func, bucket in SITES:
     except AssertionError as exc:
         check(f"{filename}:{func} region", False, str(exc))
         continue
-    has_scope = "NdsEmuScope" in text
+    has_scope = "NdsEmuScope" in text or "slice.emu_region.emplace(" in text
     check(f"{filename}:{func} opens a region", has_scope,
           "no NdsEmuScope/NdsEmuScopeIf in the function body")
     check(f"{filename}:{func} targets {bucket}", bucket in text,
@@ -145,7 +146,7 @@ check("live_overlay_poll counts down before delegating",
       "live_overlay_poll_now() is the pre-gate cost with extra steps")
 
 # ── 2. The round region is opened, and opened first ─────────────────────────
-round_body = body(sched, "scheduler_run_round", SRC / "scheduler.cpp")
+round_body = body(sched, "round_begin", SRC / "scheduler.cpp")
 statements = [l.strip() for l in round_body.splitlines()
               if l.strip() and not l.strip().startswith("//")]
 # Everything before NdsEmuRound runs UNATTRIBUTED, so the allowlist is the
@@ -154,16 +155,16 @@ statements = [l.strip() for l in round_body.splitlines()
 # measured when it lived inside the region) may precede it. Any other
 # statement sneaking above the round region is scheduler work escaping the
 # partition.
-PRE_ROUND_ALLOWED = ("RoundActivityGuard", "{", "}", "static uint64_t pc_note_",
+PRE_ROUND_ALLOWED = ("round.activity.emplace()", "{", "}", "static uint64_t pc_note_",
                      "if ((pc_note_", "nds_pc_profile_note(", ": g_slot[")
 pre_round = []
 for stmt in statements:
-    if stmt.startswith("NdsEmuRound"):
+    if stmt.startswith("round.emu_round.emplace()"):
         break
     pre_round.append(stmt)
 else:
     pre_round = None  # NdsEmuRound never constructed at all
-check("scheduler_run_round constructs NdsEmuRound",
+check("round_begin constructs NdsEmuRound",
       pre_round is not None, "NdsEmuRound not found in round body")
 stray = [s for s in (pre_round or [])
          if not any(s.startswith(p) for p in PRE_ROUND_ALLOWED)]
@@ -173,8 +174,50 @@ check("only the activity guard and the pc-profile note precede NdsEmuRound",
 check("the pc-profile note is sampled OUTSIDE the emu round region",
       pre_round is not None and
       any("nds_pc_profile_note(" in s for s in pre_round) and
-      "nds_pc_profile_note" not in round_body.split("NdsEmuRound", 1)[1],
+      "nds_pc_profile_note" not in
+          round_body.split("round.emu_round.emplace()", 1)[1],
       "pc note missing before the region, or a second one inside it")
+
+# ── 2a. The regions a round and a slice hold across pieces ─────────────────
+#
+# round_begin and slice_begin open regions that another function closes, so
+# scoping alone no longer proves the nesting. The two scope objects have to
+# hold the real region types, close them innermost first, and do so on every
+# path: at the end of the closing piece and, when an exception skips it, in
+# the destructor.
+SCOPES = [
+    ("RoundScope", ("window_end", "emu_round", "activity", "headroom"),
+     (("NdsEmuRound", "emu_round"), ("RoundActivityGuard", "activity"),
+      ("NdsHeadroomRound", "headroom"), ("PerformanceWindowEnd", "window_end"))),
+    ("SliceScope", ("instruction_count", "emu_region"),
+     (("NdsEmuScope", "emu_region"),
+      ("NdsInstructionCountScope", "instruction_count"))),
+]
+for scope, order, members in SCOPES:
+    text = re.search(r"struct " + scope + r" \{(.*?)\n\};", sched, re.S)
+    text = text.group(1) if text else ""
+    for kind, member in members:
+        check(f"{scope} holds {kind}",
+              re.search(r"std::optional<" + kind + r">\s+" + member + ";",
+                        text) is not None,
+              f"no std::optional<{kind}> {member}")
+    close = re.search(r"void close\(\) \{(.*?)\}", text, re.S)
+    check(f"{scope} closes innermost first", close is not None and
+          tuple(re.findall(r"(\w+)\.reset\(\);", close.group(1))) == order,
+          f"expected {order}")
+    check(f"{scope} closes when an exception leaves it",
+          f"~{scope}() {{ close(); }}" in text, "destructor does not close it")
+finish_statements = [l.strip() for l in
+                     body(sched, "round_finish", SRC / "scheduler.cpp").splitlines()
+                     if l.strip() and not l.strip().startswith("//")]
+check("round_finish closes the round on every path",
+      finish_statements[0] ==
+      "struct Close { RoundScope& round; ~Close() { round.close(); } } close{round};",
+      "the guard must come first: the power-off path returns early")
+check("slice_end closes the slice",
+      [l.strip() for l in body(sched, "slice_end", SRC / "scheduler.cpp")
+       .splitlines() if l.strip()][-1] == "slice.close();",
+      "the execution region would stay open into round_finish")
 
 # ── 2b. The EXEC population covers every dispatch entry ─────────────────────
 #

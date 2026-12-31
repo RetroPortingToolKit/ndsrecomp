@@ -20,12 +20,15 @@ public:
     NdsInstructionCountScope& operator=(const NdsInstructionCountScope&) = delete;
 private:
     int cpu_;
-    uint64_t total_, interpreted_, jit_, pairs_;
+    uint64_t total_, interpreted_, jit_, pairs_, functions_, function_floor_;
 };
 // Actual Dynarmic retirement ticks, excluding its deferred interpreter/service
 // handoff. Thumb long-branch pairs add the second executed halfword separately.
 void nds_instruction_share_note_jit(int cpu, uint64_t instructions);
 void nds_instruction_share_note_thumb_pairs(int cpu, uint32_t pairs);
+// What function_provider.h ran since it last said so: in generated functions, and
+// in the interpreter between them. A Thumb long-branch pair counts once here.
+void nds_instruction_share_note_functions(int cpu, uint64_t functions, uint64_t interpreted);
 void nds_instruction_share_report();
 
 void nds_profile_report(std::FILE* out);

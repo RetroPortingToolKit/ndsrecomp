@@ -70,6 +70,33 @@ bool sparse_writes() {
         return expect(false, "sparse scan exceeded memory budget");
     }
 }
+
+// Startup code that copies its module only when nothing is left to unpack. A
+// tool unpacked the module and left the packed end in its parameters.
+bool unpacked_module() {
+    const uint32_t program[] = {
+        0xE59F0028, 0xE5901014, 0xE3510000, 0x1AFFFFFE,     // ldr r0, =parameters; ldr r1, [r0, #20]; cmp r1, #0; bne .
+        0xE59F001C, 0xE59F101C, 0xE3A02020,                 // ldr r0, =source; ldr r1, =target; mov r2, #32
+        0xE4903004, 0xE4813004, 0xE2522001, 0x1AFFFFFB,     // the loop of copy() below
+        0xE12FFF1E, base + 0x80, base + 0x100, high,
+    };
+    bool passed = true;
+    for (const bool whole : {true, false}) {                // a packed module ends before its list
+        std::vector<uint8_t> image(0x200, 0);
+        for (unsigned i = 0; i < sizeof(program) / sizeof(program[0]); ++i) word(image, i * 4, program[i]);
+        const uint32_t list = base + (whole ? 0x180 : 0x300);
+        const uint32_t parameters[] = {list, list + 12, 0, 0, 0, base + 0x1c0, 0, 0xDEC00621, 0x2106C0DE};
+        for (unsigned i = 0; i < 9; ++i) word(image, 0x80 + i * 4, parameters[i]);
+        for (unsigned i = 0; i < 128; ++i) image[0x100 + i] = uint8_t((i * 37) ^ (i >> 2));
+        const auto as_it_is = ndsrecomp::scan_relocations(image.data(), image.size(), base, base);
+        const auto copies = ndsrecomp::scan_relocations(image.data(), image.size(), base, base, nullptr, true);
+        passed &= expect(as_it_is.empty(), "the packed end is left alone unless asked for");
+        passed &= expect(whole ? copies.size() == 1 && copies[0].runtime_start == high &&
+                                 copies[0].source_start == base + 0x100 && copies[0].size == 128
+                               : copies.empty(), "an unpacked module is not unpacked again");
+    }
+    return passed;
+}
 } // namespace
 
 int main() {
@@ -146,6 +173,7 @@ int main() {
                  "sparse writes stay separate; in-image writes are excluded");
     ok &= expect(stats.unmapped_reads == 0 && stats.stop_reason == "pc-left-module",
                  "shadow reads override image without unmapped reads");
+    ok &= unpacked_module();
     ok &= sparse_writes();
     return ok ? 0 : 1;
 }

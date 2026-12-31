@@ -47,17 +47,22 @@ target_include_directories(hle_manifest_test PRIVATE
 ndsrecomp_link_tomlpp(hle_manifest_test)
 add_test(NAME hle_manifest_test COMMAND hle_manifest_test)
 
-# The recompiler driver: config + function finder + audit/emit.
+# The recompiler driver: config + function finder + audit/emit, and whole-title
+# function discovery (--discover).
+arm_recomp_core_function_sources(NDS_FUNCTION_SOURCES)
 add_executable(nds_recompile
     src/main.cpp
     src/flat_codegen.cpp
     src/nds_cost_policy.cpp
+    src/discover.cpp
+    ${NDS_FUNCTION_SOURCES}
     finder/config.cpp
     finder/function_finder.cpp
     finder/reloc_scan.cpp
     support/sha1.cpp)
 target_include_directories(nds_recompile PRIVATE
-    finder support armv4t ${NDS_ARM_RECOMP_INCLUDE_DIRS})
+    finder support armv4t "${ARM_RECOMP_CORE_ROOT}/function"
+    ${NDS_ARM_RECOMP_INCLUDE_DIRS})
 ndsrecomp_link_tomlpp(nds_recompile)
 target_link_libraries(nds_recompile PRIVATE nds_armv4t)
 
@@ -94,6 +99,12 @@ add_test(NAME codegen_golden
 # two projects configure separately.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+  add_test(NAME function_map
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_LIST_DIR}/tests/test_function_map.py"
+      --recompiler $<TARGET_FILE:nds_recompile>
+      --score "${ARM_RECOMP_CORE_ROOT}/tools/score_function_map.py"
+      --work "${CMAKE_CURRENT_BINARY_DIR}/function-map-work")
   add_test(NAME output_errors
     COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_LIST_DIR}/tests/test_output_errors.py"

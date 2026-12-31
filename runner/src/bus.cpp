@@ -22,6 +22,7 @@
 
 #include "state.h"
 #include "build_policy.h"
+#include "guest_pages.h"
 #if defined(NDS_ARM9_DYNARMIC)
 #include "arm9_native.h"
 #endif
@@ -185,6 +186,19 @@ std::vector<uint8_t> g_bank_ram, g_bank_ram_written;
 std::vector<uint32_t> g_bank_ram_generation;
 int16_t g_bank_map[2][kBankWindows];
 #endif
+// The BIOS images are not guest-writable and take no part in the provenance
+// above. Their cells only name the pages for guest_pages.h.
+std::vector<uint32_t> g_arm9_bios_generation;
+std::vector<uint32_t> g_arm7_bios_generation;
+
+const std::vector<uint32_t>* const kPhysicalPages[] = {
+    &g_main_ram_generation, &g_shared_wram_generation, &g_arm7_wram_generation,
+    &g_itcm_generation, &g_dtcm_generation,
+#if defined(NDS_BANKED_WRAM)
+    &g_bank_ram_generation,
+#endif
+    &g_arm9_bios_generation, &g_arm7_bios_generation,
+};
 
 std::vector<uint32_t>* generation_for_ptr(const uint8_t* ptr,
                                           uint32_t* offset) {
@@ -529,6 +543,9 @@ void bus_init() {
     g_ring_seq = 0;
     g_watch_w = 0;
     g_watch_count = 0;
+    g_arm9_bios_generation.assign(g_arm9_bios.size() / kExecPageSize, 0u);
+    g_arm7_bios_generation.assign(g_arm7_bios.size() / kExecPageSize, 0u);
+    nds_guest_pages_reset();
     bus_fast_refresh();
 }
 
@@ -587,6 +604,7 @@ uint32_t g_memt_dtcm_size = 0;    // dtcm_enable ? dtcm_size : 0
 
 void bus_fast_refresh() {
     ++g_busf_mapping_generation;
+    nds_code_remapped();
     g_memt_itcm_limit = g_cp15.itcm_enable ? g_cp15.itcm_size : 0u;
     g_memt_dtcm_base = g_cp15.dtcm_base;
     g_memt_dtcm_size = g_cp15.dtcm_enable ? g_cp15.dtcm_size : 0u;
@@ -681,14 +699,27 @@ void nds_platform_map_banks(const int16_t (&windows)[2][512]) {
 }
 #endif
 
+// The BIOS images change only through these three. Their pages send the same
+// notice as RAM, after the bytes are in place.
+static void write_bios(std::vector<uint8_t>& bios, std::vector<uint32_t>& cells,
+                       uint32_t offset, const uint8_t* p, uint32_t n) {
+    if (!n) return;
+    std::memcpy(bios.data() + offset, p, n);
+    const uint32_t first = offset >> kExecPageShift;
+    const uint32_t last = (offset + n - 1u) >> kExecPageShift;
+    for (uint32_t page = first; page <= last; ++page)
+        if (++cells[page] == 0u) cells[page] = 1u;
+    runtime_note_code_write_pages(cells.data() + first, last - first + 1u);
+}
+
 void bus_load_arm9_bios(const uint8_t* p, uint32_t n) {
     if (n > g_arm9_bios.size()) n = static_cast<uint32_t>(g_arm9_bios.size());
-    std::memcpy(g_arm9_bios.data(), p, n);
+    write_bios(g_arm9_bios, g_arm9_bios_generation, 0u, p, n);
 }
 
 void bus_load_arm7_bios(const uint8_t* p, uint32_t n) {
     if (n > g_arm7_bios.size()) n = static_cast<uint32_t>(g_arm7_bios.size());
-    std::memcpy(g_arm7_bios.data(), p, n);
+    write_bios(g_arm7_bios, g_arm7_bios_generation, 0u, p, n);
 }
 
 void bus_dump_access_ring(uint32_t max_entries) {
@@ -843,6 +874,7 @@ bool bus_savestate_import(const NdsBusMemorySnapshot& in, std::string* error) {
     g_shared_wram_generation = in.shared_wram_generation;
     g_arm7_wram_generation = in.arm7_wram_generation;
     reset_arm9_code_timing();
+    nds_guest_pages_reset();
     bus_fast_refresh();
     runtime_note_code_write();
     return true;
@@ -918,6 +950,38 @@ uint32_t bus_exec_page_generation(uint32_t addr) {
     if (ptr) return page_generation_for_ptr(ptr);
     return nds_vram_exec_page_generation(
         g_nds_active == NDS_ARM7 ? 7 : 9, addr);
+}
+
+uint32_t bus_physical_page_count() {
+    uint32_t count = 0u;
+    for (const auto* cells : kPhysicalPages) count += static_cast<uint32_t>(cells->size());
+    return count;
+}
+
+int bus_physical_page(const uint32_t* cell) {
+    const uintptr_t at = reinterpret_cast<uintptr_t>(cell);
+    uint32_t first = 0u;
+    for (const auto* cells : kPhysicalPages) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(cells->data());
+        if (at >= base && at - base < cells->size() * sizeof(uint32_t))
+            return static_cast<int>(first + (at - base) / sizeof(uint32_t));
+        first += static_cast<uint32_t>(cells->size());
+    }
+    return -1;
+}
+
+const uint32_t* bus_page_cell(int cpu, uint32_t addr) {
+    const NdsCpu old = g_nds_active;
+    g_nds_active = cpu == 7 ? NDS_ARM7 : NDS_ARM9;
+    const uint8_t* ptr = resolve(addr, 1u);
+    g_nds_active = old;
+    if (!ptr) return nullptr;
+    uint32_t offset = 0u;
+    if (const auto* cells = generation_for_ptr(ptr, &offset))
+        return cells->data() + (offset >> kExecPageShift);
+    const auto& bios = cpu == 7 ? g_arm7_bios : g_arm9_bios;
+    const auto& cells = cpu == 7 ? g_arm7_bios_generation : g_arm9_bios_generation;
+    return cells.data() + (static_cast<uint32_t>(ptr - bios.data()) >> kExecPageShift);
 }
 
 // Bulk read of live guest bytes for diagnostics, resolving once per aligned
@@ -1182,7 +1246,7 @@ bool bus_device_resolve_ram(int cpu, uint32_t addr, uint32_t size, const uint8_t
 
 void bus_patch_arm9_bios(uint32_t offset, const uint8_t* p, uint32_t n) {
     if (uint64_t{offset} + n > g_arm9_bios.size()) return;
-    std::memcpy(g_arm9_bios.data() + offset, p, n);
+    write_bios(g_arm9_bios, g_arm9_bios_generation, offset, p, n);
 }
 
 // What memory accesses and code fetches cost.

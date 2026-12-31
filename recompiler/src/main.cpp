@@ -1293,7 +1293,11 @@ bool write_bank_body(const std::string& dir,
 
 }  // namespace
 
+int discover_main(int argc, char** argv);    // discover.cpp
+
 int main(int argc, char** argv) {
+    if (argc > 1 && (std::string(argv[1]) == "--discover" || std::string(argv[1]) == "--emit-functions"))
+        return discover_main(argc, argv);
     std::string config_path, bin_path, out_dir, bank, hle_manifest_path;
     std::vector<std::string> preceding_dispatch_paths;
     bool audit = false;

@@ -91,6 +91,8 @@ extern "C" void nds_unregister_dispatch(int cpu, const DispatchEntry* t,
 extern "C" void nds_dispatch_bind_thread(void);
 extern "C" void nds_set_cycle_cap(unsigned long long cap);
 extern "C" void nds_reschedule_slice(unsigned long long system_deadline);
+// Where the slice that ran last had to end, in the cycles of its CPU.
+unsigned long long nds_slice_limit();
 extern "C" void nds_halt(const char* reason);
 // Begin a scheduler slice: clear yield/terminal and arm the cycle cap.
 extern "C" void nds_slice_begin(unsigned long long cap);
@@ -98,6 +100,25 @@ extern "C" int nds_slice_over(void);
 // Clear the slice-yield unwind flag (scheduler calls this before each
 // dispatch so normal returns aren't mistaken for a preemption unwind).
 extern "C" void nds_clear_unwinding(void);
+
+// Exception entry for the active CPU, up to and including the refill charge:
+// mode and bank switch, LR, SPSR, R15 at the vector. Returns the vector and runs
+// nothing. runtime_swi and runtime_irq are these plus the dispatch of the
+// handler. A SWI's return address is R15; one that a platform extension answers
+// itself is no exception and never gets here.
+uint32_t runtime_swi_enter(uint32_t swi_imm);
+uint32_t runtime_irq_enter(uint32_t return_address);
+// Everything that replaces CPSR reports the old value afterwards: when I went
+// from 1 to 0 with an IRQ pending, the deadline is dropped. An interpreter that
+// works on g_cpu directly has to call it too.
+void runtime_note_cpsr_written(uint32_t old_cpsr);
+// runtime_dispatch was entered for a CPU whose executor is function-native. That
+// would run code at the costs, and on the call-return stack, of the static banks.
+extern uint64_t g_nds_stray_dispatches;
+// Run the native service of the title that stands for the guest code at pc, if it
+// has one and its proof holds now (native_service_entries.h). Afterwards g_cpu says
+// where to go on: a runtime_dispatch of the service returns at once.
+bool runtime_run_native_service(uint32_t pc, bool thumb);
 
 // Optional diagnostic sources; addresses remain stable across CPU slice swaps.
 struct NdsGuestJobSources;
@@ -153,6 +174,12 @@ bool bus_addr_is_writable_ram(uint32_t addr);
 bool bus_addr_has_write_provenance(uint32_t addr);
 bool bus_range_has_write_provenance(uint32_t addr, uint32_t size);
 uint32_t bus_exec_page_generation(uint32_t addr);
+// Physical pages by generation cell (guest_pages.h): a dense index over all
+// backings, both BIOS images included; -1 for a pointer that is no such cell.
+uint32_t bus_physical_page_count();
+int bus_physical_page(const uint32_t* cell);
+// The cell of the page `cpu` sees at `addr`; null for VRAM, I/O and unmapped.
+const uint32_t* bus_page_cell(int cpu, uint32_t addr);
 // (runtime_note_code_write moved to runtime_arm.h with C linkage — the
 // inline bus fast path's write side calls it from generated C banks.)
 // Recompute the inline fast-map windows (runtime_arm.h) from the current
