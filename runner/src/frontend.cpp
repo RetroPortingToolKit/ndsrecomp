@@ -1856,13 +1856,6 @@ bool create_presentation(const NdsFrontendOptions& options,
         (direct_top_requested || nds_survivor_host_requested()) &&
         nds_gpu3d_renderer_prefers_compute() &&
         direct_enabled;
-#if defined(NDS_ENABLE_VISUAL_REMIX)
-    // A remix needs finished CPU pictures, which only the SDL presenter has.
-    if (presentation.gl_top && nds_remix::active()) {
-        nds_remix::note_gpu_presenter();
-        presentation.gl_top = false;
-    }
-#endif
 #endif
     presentation.antialiasing = options.antialiasing;
     const int aa_scale = presentation.gl_top ? 1 : options.antialiasing >= 8 ? 4 :
@@ -2128,15 +2121,21 @@ bool remix_size_texture(FrontendPresentation& presentation, int screen,
     return true;
 }
 
-// Present-time hook for an enabled remix package, on the software path only.
-// The adapter (nds_remix.cpp) does the work; this only fits the stream
-// textures to what it returned. False if a stream texture cannot be made.
+// One finished CPU picture with what the renderer recorded about its layers.
+nds_remix::Picture remix_picture(int screen, const uint32_t* pixels, int width) {
+    const auto layers = nds_gpu2d_picture_layers(screen, width);
+    return {pixels, width, kScreenHeight, layers.words, layers.scale};
+}
+
+// Present-time hook for an enabled remix package on the SDL path. The adapter
+// (nds_remix.cpp) does the work; this only fits the stream textures to what it
+// returned. False if a stream texture cannot be made.
 bool remix_screens(FrontendPresentation& presentation,
                    const uint32_t*& top_pixels, int& top_width,
                    const uint32_t*& bottom_pixels, int& bottom_width,
                    int heights[2]) {
-    const nds_remix::Picture source[2]{{top_pixels, top_width, kScreenHeight},
-                                       {bottom_pixels, bottom_width, kScreenHeight}};
+    const nds_remix::Picture source[2]{remix_picture(0, top_pixels, top_width),
+                                       remix_picture(1, bottom_pixels, bottom_width)};
     nds_remix::Picture shown[2];
     nds_remix::process_screens(source, shown);
     for (int screen = 0; screen < 2; ++screen) {
@@ -2275,6 +2274,16 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     const auto* survivors=owned?owned->survivors:
         nds_survivor_host_enabled()?nds_gpu2d_survivor_current():nullptr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    const bool remix = presentation.gl_top && nds_remix::active();
+    bool remix_survivors = remix && survivors;
+#ifdef NDS_SINGLE_SCREEN
+    // The world view is one picture of its own; its presenter remixes it.
+    if (single_view::enabled && single_view::scene(single_view::ram()) == single_view::Mode::World)
+        remix_survivors = false;
+#endif
+    if (remix_survivors) nds_survivor_host_remix(survivors);
+#endif
 #ifdef NDS_SINGLE_SCREEN
     if (single_view::enabled && presentation.gl_top) {
         NdsSingleOverlay overlay;
@@ -2298,20 +2307,45 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         // state load, the canonical saved CPU images are the current frame.
         const auto p=nds_screen_placement(NdsScreenLayout::PictureInPicture,
             presentation.screen_widths[0],presentation.screen_widths[1],presentation.pip_corner,presentation.pip_main);
-        std::vector<uint32_t> pixels(size_t(p.width)*p.height,0xFF000000u);
         const uint32_t* sources[2]{top_pixels,bottom_pixels};const int widths[2]{top_width,bottom_width};
-        for(unsigned layer=0;layer<2;++layer) {
-            const unsigned screen=layer?p.main_screen^1u:p.main_screen;const auto& r=p.screens[screen];
-            if(!sources[screen])continue;
-            for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x) {
-                const int logical=x*presentation.screen_widths[screen]/r.w;
-                const int sx=logical-(presentation.screen_widths[screen]-widths[screen])/2;
-                const auto color=sx>=0&&sx<widths[screen]
-                    ? sources[screen][(y*192/r.h)*widths[screen]+sx] : 0xFF000000u;
-                auto& destination=pixels[(r.y+y)*p.width+r.x+x];
-                destination=nds_screen_blend_pixel(destination,color,nds_screen_opacity(p,screen));
+        // `density` canvas pixels per native pixel; a source may be that much
+        // larger than its LCD.
+        const auto compose=[&](const uint32_t* const (&from)[2],const int (&stride)[2],const int (&rows)[2],int density) {
+            const int canvas=p.width*density;
+            std::vector<uint32_t> pixels(size_t(canvas)*p.height*density,0xFF000000u);
+            for(unsigned layer=0;layer<2;++layer) {
+                const unsigned screen=layer?p.main_screen^1u:p.main_screen;const auto& r=p.screens[screen];
+                if(!from[screen])continue;
+                for(int y=0;y<r.h*density;++y)for(int x=0;x<r.w*density;++x) {
+                    const int shown=presentation.screen_widths[screen]*density;
+                    const int logical=x*shown/(r.w*density)-(presentation.screen_widths[screen]-widths[screen])/2*density;
+                    const auto color=logical>=0&&logical<widths[screen]*density
+                        ? from[screen][size_t(y)*rows[screen]/(r.h*density)*stride[screen]+
+                            size_t(logical)*stride[screen]/(widths[screen]*density)] : 0xFF000000u;
+                    auto& destination=pixels[size_t(r.y*density+y)*canvas+r.x*density+x];
+                    destination=nds_screen_blend_pixel(destination,color,nds_screen_opacity(p,screen));
+                }
             }
+            return pixels;
+        };
+        const int native_rows[2]{192,192};
+        const auto pixels=compose(sources,widths,native_rows,1);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if(remix && top_pixels && bottom_pixels) {
+            nds_compute_host_remix_next([&](const nds_remix::Picture&) {
+                const nds_remix::Picture source[2]{remix_picture(0,top_pixels,top_width),remix_picture(1,bottom_pixels,bottom_width)};
+                nds_remix::Picture shown[2];
+                nds_remix::process_screens(source,shown);
+                const uint32_t* const from[2]{shown[0].pixels,shown[1].pixels};
+                const int stride[2]{shown[0].width,shown[1].width},rows[2]{shown[0].height,shown[1].height};
+                const int density=std::clamp(std::max(rows[0],rows[1])/192,1,8);
+                static std::vector<uint32_t> canvas;
+                canvas=compose(from,stride,rows,density);
+                return nds_remix::Picture{runtime_menu_overlay(runtime_ui,canvas.data(),p.width*density,p.height*density),
+                    p.width*density,p.height*density};
+            });
         }
+#endif
         NdsComputePresentationFrame flat{};NdsComputePresentTicks gl{};
         const auto* shown=runtime_menu_overlay(runtime_ui,pixels.data(),p.width,p.height);
         ticks.ok=nds_compute_host_present_top(shown,uint16_t(p.width),nullptr,&gl,presentation.antialiasing,&flat);
@@ -2380,7 +2414,11 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         const SDL_Rect destination{0,0,int(w),192};
         const CanvasView view=canvas_view(presentation,1);
         SDL_Texture* gpu_bottom=nullptr;
-        if(survivors->needs_gpu[1]&&!survivors->capture) {
+        bool gpu_picture=survivors->needs_gpu[1]&&!survivors->capture;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        gpu_picture=gpu_picture||nds_survivor_host_remixed(1);
+#endif
+        if(gpu_picture) {
             // Render the GPU image at the exact presented size of its LCD.
             const auto shown=nds_canvas_rect_to_device(view.layout,view.canvas,{0,0,int(w),192});
             const int vw=shown.w,vh=shown.h;
@@ -2432,6 +2470,31 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         if (latency) ticks.pool_wait = SDL_GetPerformanceCounter() - pool_begin;
         NdsComputePresentTicks gl_ticks{};
         gl_ticks.diagnostic = latency;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        int bottom_height = kScreenHeight;
+        if (remix) {
+            // Both screens are remixed inside the top present, as one pair. The
+            // GPU hands over the top screen it finished; without one the CPU
+            // composite is the picture, as in an ordinary present.
+            nds_compute_host_remix_next([&](const nds_remix::Picture& finished) {
+                const nds_remix::Picture source[2]{
+                    finished.pixels ? finished : remix_picture(0, top_pixels, top_width),
+                    remix_picture(1, bottom_pixels, bottom_width)};
+                nds_remix::Picture shown[2];
+                nds_remix::process_screens(source, shown);
+                if (!remix_size_texture(presentation, 1, shown[1].width, shown[1].height)) {
+                    shown[1] = source[1];  // no texture of that size: ordinary picture
+                    remix_size_texture(presentation, 1, shown[1].width, shown[1].height);
+                }
+                bottom_pixels = shown[1].pixels;
+                bottom_width = shown[1].width;
+                bottom_height = shown[1].height;
+                return shown[0];
+            });
+        }
+#else
+        constexpr int bottom_height = kScreenHeight;
+#endif
         if (!nds_compute_host_present_top(
                 top_pixels, static_cast<uint16_t>(top_width),
                 direct ? &direct_frame : nullptr, &gl_ticks,
@@ -2447,7 +2510,7 @@ PresentationTicks present_screens(FrontendPresentation& presentation,
         ticks.gl_error = gl_ticks.error;
         const auto overlay_begin = latency ? SDL_GetPerformanceCounter() : 0;
         bottom_pixels = runtime_menu_overlay(
-            runtime_ui, bottom_pixels, bottom_width, kScreenHeight);
+            runtime_ui, bottom_pixels, bottom_width, bottom_height);
         if (latency) ticks.overlay = SDL_GetPerformanceCounter() - overlay_begin;
         uint64_t start = SDL_GetPerformanceCounter();
         SDL_UpdateTexture(presentation.textures[1], nullptr, bottom_pixels,
@@ -3499,6 +3562,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
     handoff_title_supported=options.savestate_rom_sha1=="691e00d9a5dd80b04f80cc7559503e8b06848785";
 #endif
     const std::string backend=nds_gpu3d_compiled_accelerated_backend();
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    // A remix reads the layers and the depth of the frame it presents, so the
+    // producer must not be drawing the next one meanwhile.
+    if (nds_remix::active()) handoff_title_supported=false;
+#endif
     if (handoff_requested && handoff_title_supported && presentation.gl_top && backend=="compute" &&
         !interpolation_active &&
         !selftest_menu && !selftest_relative_mouse &&
@@ -4625,6 +4693,11 @@ int nds_run_interactive_frontend(const NdsFrontendOptions& initial_options) {
             wait_host_frame();
             continue;
         }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        // Record layers and depth from the next frame on; off again if the
+        // remix ends.
+        nds_gpu2d_set_layer_view(nds_remix::active());
+#endif
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
         if(nds_survivor_host_enabled()) {
             nds_gpu2d_set_survivor_widths(

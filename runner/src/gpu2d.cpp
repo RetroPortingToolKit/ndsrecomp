@@ -162,6 +162,40 @@ std::vector<uint32_t> g_hd_top_pixels;
 std::vector<uint32_t> g_hd_below_pixels;
 NdsGpu2dHdFrame g_hd_frame{};
 
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Which layer each presented pixel shows, kept beside g_fb with the same
+// lifecycle. Allocated on first use; off, nothing below is touched.
+struct LayerRecord {
+    std::vector<uint32_t> words[2];               // [screen], 256 x 192
+    std::array<std::array<uint8_t, 192>, 2> rows{}; // 1 = the row shows engine A with 3D
+    std::vector<uint32_t> wide_depth;             // beside g_wide_3d_frame
+    uint16_t wide_width = 0;
+    nds_remix::DepthScale scale{};
+    bool capture = false;
+};
+bool g_layer_view = false;
+std::array<LayerRecord, 2> g_layer_record;
+std::vector<uint32_t> g_wide_layers[2];
+int g_wide_layers_width[2]{};
+
+void forget_layers() {
+    for (auto& record : g_layer_record) {
+        for (auto& rows : record.rows) rows.fill(0u);
+        record.wide_width = 0;
+    }
+    g_wide_layers_width[0] = g_wide_layers_width[1] = 0;
+}
+
+// `top` is the visible pixel, `shown` whether the window lets the 3D layer
+// through here.
+uint32_t layer_word(const Pixel& top, bool shown, uint8_t prio3d, uint32_t depth) {
+    if (!shown) return nds_remix::kLayerOverlay;
+    if (top.alpha5) return std::min(depth, 0x00FFFFFFu);
+    return top.priority < prio3d || (top.priority == prio3d && top.order < 1u)
+        ? nds_remix::kLayerOverlay : nds_remix::kLayerBehind;
+}
+#endif
+
 uint32_t hd_meta(const Pixel& p, uint8_t window_mask) {
     return static_cast<uint32_t>(p.target & 0x3Fu) |
            nds_gpu2d_hd_window_metadata(window_mask) |
@@ -1171,6 +1205,10 @@ struct LineJob {
     // scanline-semaphore tokens, so only the scheduler thread may call it.
     std::array<uint32_t, 256> line3d_storage{};
     const uint32_t* line3d = nullptr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    std::array<uint32_t, 256> depth3d_storage{};
+    const uint32_t* depth3d = nullptr;
+#endif
     uint32_t buffer = 0;
     uint32_t screen[2]{};
     int y = 0;
@@ -1221,7 +1259,8 @@ uint8_t bg_active_mask(const Unit& u, bool bg0_3d) {
 void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                    const uint8_t* oam, const NdsVramRendererView& vram,
                    const uint32_t* line3d, bool bg0_3d, uint32_t* out,
-                   LineScratch& sc) {
+                   LineScratch& sc, [[maybe_unused]] const uint32_t* depth3d,
+                   [[maybe_unused]] uint32_t* layers) {
     std::array<Pixel,256>& obj = sc.obj;
     std::array<uint8_t,256>& obj_window = sc.obj_window;
     const auto obj_start = profiling() ? std::chrono::steady_clock::now()
@@ -1276,6 +1315,10 @@ void compose_line6(int engine, int y, const Unit& u, const uint8_t* palette,
                 push(Pixel{c3 & 0x003F3F3Fu, 0x01u, 0, prio3d, 1, true, a3});
         }
         if (obj[x].valid && (window_mask & 0x10u)) push(obj[x]);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if (layers)
+            layers[x] = layer_word(top, (window_mask & 0x01u) != 0u, prio3d, depth3d[x]);
+#endif
         out[x] = compose(u, top, below, (window_mask & 0x20u) != 0u);
     }
 }
@@ -1541,9 +1584,19 @@ void render_engine_line(LineJob& job, int engine, LineScratch& sc) {
         std::array<uint32_t, 256>& comp6 = sc.comp6;
         const bool need_comp =
             mode == 1u || (cap && !(u.capture & 0x01000000u));
+        const uint32_t* depth3d = nullptr;
+        uint32_t* layers = nullptr;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if (engine == 0 && mode == 1u && job.depth3d) {
+            auto& record = g_layer_record[job.buffer];
+            depth3d = job.depth3d;
+            layers = record.words[job.screen[0]].data() + y * 256;
+            record.rows[job.screen[0]][y] = 1u;
+        }
+#endif
         if (need_comp)
             compose_line6(engine, y, u, palette, oam, vram, line3d,
-                          bg0_3d, comp6.data(), sc);
+                          bg0_3d, comp6.data(), sc, depth3d, layers);
         const uint32_t mbmode = u.master_bright >> 14;
         const uint32_t mb = std::min<uint32_t>(16, u.master_bright & 0x1Fu);
         auto bright = [&](uint32_t c6) {
@@ -1913,6 +1966,20 @@ void latch_line(int y, LineJob& job) {
     }
     job.bg0_3d = (job.unit[0].dispcnt & 0x8u) != 0 &&
                  (job.unit[0].dispcnt & 0x100u) != 0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    job.depth3d = nullptr;
+    if (g_layer_view) {
+        auto& record = g_layer_record[job.buffer];
+        if (y == 0) {
+            for (auto& words : record.words) words.resize(256u * 192u);
+            for (auto& rows : record.rows) rows.fill(0u);
+            record.scale = nds_gpu3d_depth_scale();
+            record.wide_width = 0;
+            record.capture = false;
+        }
+        record.capture = record.capture || job.cap || job.unit[0].capture_latch;
+    }
+#endif
     if(g_survivors_enabled&&y==0) {
         if(g_survivor_collecting[job.buffer]&&g_survivors[job.buffer].lines)
             nds_gpu2d_memory_fence(NDS_GPU2D_FENCE_FRAME);
@@ -1995,6 +2062,23 @@ void latch_line(int y, LineJob& job) {
                 }
                 g_wide_3d_width[job.buffer] = wide_width;
             }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+            if (g_layer_view && line3d && !g_layer_record[job.buffer].capture &&
+                g_layer_record[job.buffer].scale.valid && nds_gpu3d_display_visible()) {
+                if (const uint32_t* const depth = nds_gpu3d_wide_depth_line(y)) {
+                    std::copy_n(depth + (wide_width - 256u) / 2u, 256,
+                                job.depth3d_storage.data());
+                    job.depth3d = job.depth3d_storage.data();
+                    if (wide_width > 256u && wide_width <= kMaxAdaptiveWidth) {
+                        auto& record = g_layer_record[job.buffer];
+                        record.wide_depth.resize(size_t(wide_width) * 192u);
+                        std::copy_n(depth, wide_width,
+                                    record.wide_depth.data() + size_t(y) * wide_width);
+                        record.wide_width = wide_width;
+                    }
+                }
+            }
+#endif
         }
     }
 
@@ -2474,6 +2558,9 @@ void nds_gpu2d_reset(){
     for (auto& frame : g_wide_3d_frame) frame.fill(0u);
     for (auto& frame : g_wide_3d_attr_frame) frame.fill(0u);
     g_wide_3d_width.fill(0u);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    forget_layers();
+#endif
     for (auto& frame : g_direct_object_frame) frame.fill(0u);
 }
 void nds_gpu2d_stop(){
@@ -2763,6 +2850,9 @@ bool gpu2d_savestate_import(const NdsGpu2dSaveState& in,
     for (auto& frame : g_wide_3d_frame) frame.fill(0u);
     for (auto& frame : g_wide_3d_attr_frame) frame.fill(0u);
     g_wide_3d_width.fill(0u);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    forget_layers();
+#endif
     for (auto& frame : g_direct_object_frame) frame.fill(0u);
     return true;
 }
@@ -3061,6 +3151,10 @@ struct AdaptiveCtx {
     // the survivor layers are consumed; the adaptive RGB image is discarded.
     bool metadata_only = false;
     uint32_t front = 0;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    const uint32_t* depth3d = nullptr;
+    uint32_t* layers = nullptr;
+#endif
 };
 
 void composite_adaptive_line(const AdaptiveCtx& c, int y,
@@ -3273,6 +3367,14 @@ void composite_adaptive_line(const AdaptiveCtx& c, int y,
             push(Pixel{c3 & 0x003F3F3Fu, 0x01u, 0,
                        prio3d, 1, true, a3});
         }
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        // A repaired sky pixel comes from another column: it is far away.
+        if (c.layers) {
+            const size_t at = static_cast<size_t>(y) * output_width + x;
+            c.layers[at] = layer_word(top, (window_mask & 0x01u) != 0u, prio3d,
+                composited_3d[x] == line3d[x] ? c.depth3d[at] : 0x00FFFFFFu);
+        }
+#endif
         uint32_t color = compose(u, top, below,
                                  (window_mask & 0x20u) != 0u);
         if (mbmode == 1u)
@@ -3465,6 +3567,9 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
     // screen, and an unguarded reset here would let the engine-B call wipe
     // the flag the engine-A call just set, silently disabling HD entirely.
     if (engine == 0) g_hd_frame_valid = false;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    g_wide_layers_width[screen & 1] = 0;
+#endif
     const int output_width = nds_gpu3d_output_width();
     if (output_width < 256 || (output_width == 256 && !g_hd_emit_enabled)) {
         if (width) *width = 256;
@@ -3488,6 +3593,17 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
         for (int y = 0; y < 192; ++y)
             std::copy_n(native + y * 256, 256,
                         adaptive.data() + y * output_width + extra);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if (const auto layers = nds_gpu2d_picture_layers(screen, 256);
+            layers.words && output_width != 256) {
+            auto& wide = g_wide_layers[screen & 1];
+            wide.assign(static_cast<size_t>(output_width) * 192u, nds_remix::kLayerOverlay);
+            for (int y = 0; y < 192; ++y)
+                std::copy_n(layers.words + y * 256, 256,
+                            wide.data() + y * output_width + extra);
+            g_wide_layers_width[screen & 1] = output_width;
+        }
+#endif
         return adaptive.data();
     };
     if (engine != 0) return center_native(NDS_GPU2D_ADAPTIVE_ENGINE_B);
@@ -3602,6 +3718,17 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
     ctx.emit_hd = emit_hd;
     ctx.metadata_only = emit_hd && output_width == 256;
     ctx.front = g_front;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (const auto& record = g_layer_record[g_front];
+        g_layer_view && snapshot_matches && !ctx.metadata_only && !record.capture &&
+        record.wide_width == output_width) {
+        auto& wide = g_wide_layers[screen & 1];
+        wide.resize(static_cast<size_t>(output_width) * 192u);
+        ctx.depth3d = record.wide_depth.data();
+        ctx.layers = wide.data();
+        g_wide_layers_width[screen & 1] = output_width;
+    }
+#endif
     composite_adaptive_frame(ctx);
     if (emit_hd) {
         g_hd_frame.top_pixels = g_hd_top_pixels.data();
@@ -3622,6 +3749,34 @@ const uint32_t* nds_gpu2d_adaptive_framebuffer(int screen, uint16_t* width) {
     // Preserve the actual scanline-rendered native image for any fallback.
     return output_width == 256 ? native : adaptive.data();
 }
+
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+void nds_gpu2d_set_layer_view(bool enabled) {
+    if (enabled == g_layer_view) return;
+    drain_pool(NDS_GPU2D_FENCE_FRAME);
+    g_layer_view = enabled;
+    forget_layers();
+    nds_gpu3d_set_depth_view(enabled);
+}
+
+NdsPictureLayers nds_gpu2d_picture_layers(int screen, int width) {
+    drain_pool(NDS_GPU2D_FENCE_PRESENT);
+    auto& record = g_layer_record[g_front];
+    screen &= 1;
+    if (!g_layer_view || record.capture || !record.scale.valid) return {};
+    if (width != 256) {
+        if (g_wide_layers_width[screen] != width) return {};
+        return {g_wide_layers[screen].data(), record.scale};
+    }
+    const auto& rows = record.rows[screen];
+    if (std::none_of(rows.begin(), rows.end(), [](uint8_t row) { return row != 0u; })) return {};
+    // A row without the 3D layer inside a 3D picture is 2D on top of it.
+    for (int y = 0; y < 192; ++y)
+        if (!rows[y])
+            std::fill_n(record.words[screen].data() + y * 256, 256, nds_remix::kLayerOverlay);
+    return {record.words[screen].data(), record.scale};
+}
+#endif
 
 void nds_gpu2d_invalidate_hd_frame() {
     g_hd_frame_valid = false;

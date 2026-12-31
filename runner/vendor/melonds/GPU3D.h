@@ -377,6 +377,9 @@ public:
     virtual void RestartFrame(GPU& gpu) {};
     virtual u32* GetLine(int line) = 0;
     virtual const u32* GetAttrLine(int line) { return nullptr; }
+    // Raw 24-bit depth of the line GetLine() last returned; null when this
+    // renderer keeps its depth on the GPU.
+    virtual const u32* GetDepthLine(int line) { return nullptr; }
     virtual void SetRenderWidth(u32 width) {}
     virtual void Blit(const GPU& gpu) {};
 

@@ -122,7 +122,7 @@ void test_mod_runtime() {
     CHECK(start(error));
     CHECK(nds_mods_activate(error));
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
     CHECK(std::string(nds_mods_game_id()) == kGameId);
     char path[1024] = "";
     CHECK(!nds_mods_plugin_asset("manifest.toml", path, sizeof(path)));  // only inside a callback
@@ -133,9 +133,9 @@ void test_mod_runtime() {
     CHECK(start(error));
     CHECK(nds_mods_activate(error));
     CHECK(nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) != nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) != nullptr);
     CHECK(w == kW * 2 && h == kH * 2);  // the sample pack asks for hd_scale 2
-    CHECK(nds_remix::process(1, picture.data(), kW, kH, &w, &h) != nullptr);
+    CHECK(nds_remix::process(1, {picture.data(), kW, kH}, &w, &h) != nullptr);
     CHECK(w == kW * 2 && h == kH * 2);
     // A machine reset activates the same plan again; the remix stays on.
     CHECK(nds_mods_activate(error));
@@ -147,7 +147,7 @@ void test_mod_runtime() {
     CHECK(start(error));
     CHECK(nds_mods_activate(error));
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
     CHECK(stderr_text() == log_before);
 
     // A network session: the package is still accepted, the remix never runs.
@@ -156,7 +156,7 @@ void test_mod_runtime() {
     CHECK(start(error));
     CHECK(nds_mods_activate(error));
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
     std::string log = stderr_text();
     CHECK(line_count(log) == line_count(log_before) + 1);
     CHECK(count_of(log, "[nds_remix] Visual Remix is off in network sessions. Running normally.\n") == 1);
@@ -188,10 +188,9 @@ int main() {
 
     // Nothing enabled: one null check, no output, no log line, no core call.
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(1, picture.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(1, {picture.data(), kW, kH}, &w, &h) == nullptr);
     CHECK(w == 9 && h == 9);
-    nds_remix::note_gpu_presenter();  // silent when idle
     nds_remix::shutdown();            // harmless when idle
     CHECK(stderr_text().empty());
 
@@ -211,9 +210,8 @@ int main() {
                                       error, sizeof(error)) == RRMX_STATUS_CORE_ABSENT);
     CHECK(error[0] != '\0');
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(1, picture.data(), kW, kH, &w, &h) == nullptr);
-    nds_remix::note_gpu_presenter();
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(1, {picture.data(), kW, kH}, &w, &h) == nullptr);
     const std::string log = stderr_text();
     CHECK(count_of(log, "[nds_remix] ") == 1 && line_count(log) == 1);
     CHECK(count_of(log, "Running normally.") == 1);
@@ -244,7 +242,7 @@ int main() {
         CHECK(status != RRMX_STATUS_OK);
         CHECK(error[0] != '\0');
         CHECK(!nds_remix::active());
-        CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
+        CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
         ++expected_lines;
         CHECK(line_count(stderr_text()) == expected_lines);
     }
@@ -269,7 +267,7 @@ int main() {
     CHECK(nds_remix::active());
     if (nds_remix::active()) {
         for (int screen = 0; screen < nds_remix::kScreens; ++screen) {
-            const std::uint32_t* out = nds_remix::process(screen, picture.data(), kW, kH, &w, &h);
+            const std::uint32_t* out = nds_remix::process(screen, {picture.data(), kW, kH}, &w, &h);
             CHECK(out != nullptr);
             CHECK(w >= kW && h >= kH && w % kW == 0 && h % kH == 0 && w / kW == h / kH);
             CHECK(picture == original);  // the input picture is read-only
@@ -281,20 +279,20 @@ int main() {
             std::vector<std::uint32_t> first;
             if (out) first.assign(out, out + std::size_t(w) * std::size_t(h));
             int w2 = 0, h2 = 0;
-            const std::uint32_t* again = nds_remix::process(screen, picture.data(), kW, kH, &w2, &h2);
+            const std::uint32_t* again = nds_remix::process(screen, {picture.data(), kW, kH}, &w2, &h2);
             CHECK(again && w2 == w && h2 == h &&
                   std::memcmp(again, first.data(), first.size() * sizeof(std::uint32_t)) == 0);
         }
         // Other picture sizes (a widened LCD) pass through too.
         int w2 = 0, h2 = 0;
         const auto wide = test_picture(448, kH, 3);
-        CHECK(nds_remix::process(0, wide.data(), 448, kH, &w2, &h2) != nullptr);
+        CHECK(nds_remix::process(0, {wide.data(), 448, kH}, &w2, &h2) != nullptr);
         CHECK(w2 >= 448 && h2 >= kH);
         // Refused input never reaches the core.
-        CHECK(nds_remix::process(0, nullptr, kW, kH, &w2, &h2) == nullptr);
-        CHECK(nds_remix::process(0, picture.data(), 0, kH, &w2, &h2) == nullptr);
-        CHECK(nds_remix::process(0, picture.data(), kW, kH, nullptr, &h2) == nullptr);
-        CHECK(nds_remix::process(2, picture.data(), kW, kH, &w2, &h2) == nullptr);
+        CHECK(nds_remix::process(0, {nullptr, kW, kH}, &w2, &h2) == nullptr);
+        CHECK(nds_remix::process(0, {picture.data(), 0, kH}, &w2, &h2) == nullptr);
+        CHECK(nds_remix::process(0, {picture.data(), kW, kH}, nullptr, &h2) == nullptr);
+        CHECK(nds_remix::process(2, {picture.data(), kW, kH}, &w2, &h2) == nullptr);
     }
     // Activating again replaces the previous contexts; shutdown is repeatable.
     CHECK(nds_remix::activate_package(kGameId, "Example Game", kSamplePack.c_str(), nullptr, 0) ==
@@ -302,7 +300,7 @@ int main() {
     nds_remix::shutdown();
     nds_remix::shutdown();
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
     CHECK(line_count(stderr_text()) == expected_lines);
 #endif
 

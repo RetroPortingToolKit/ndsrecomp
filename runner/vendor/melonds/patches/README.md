@@ -542,3 +542,12 @@ the screen components.
   now publishes only the polygons which got an entry. A frame that needs more
   loses the last polygons binned instead of corrupting the picture.
 - `MaxWorkTiles` stops at 2^21, the number of entries a descriptor can name.
+
+## 0028-frame-depth-readers.patch
+
+2026-12-30: `GPU3D.h`, `GPU3D_Soft.{h,cpp}`, `GPU3D_OpenGL.h` and
+`GPU3D_Compute.h`. Read-only accessors for the depth of the frame a renderer
+just finished: `GetDepthLine` for the software renderer (and for NativeGL when
+it fell back to software), `GetDepthTexture` for NativeGL and `GetResultBuffer`
+for the compute renderer. Rendering is unchanged. Only the optional Visual Remix
+build calls them.

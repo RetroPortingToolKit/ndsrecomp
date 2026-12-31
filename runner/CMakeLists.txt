@@ -1090,6 +1090,7 @@ if(NDS_ENABLE_COMPUTE_RENDERER)
         src/melonds_compute/PlatformCompute.cpp
         src/melonds_compute/ComputeHost.cpp
         src/melonds_compute/CpuSurvivorHost.cpp
+        $<$<BOOL:${NDS_ENABLE_VISUAL_REMIX}>:src/melonds_compute/RemixPass.cpp>
         src/melonds_compute/D3D11InteropTarget.cpp
         vendor/melonds/OpenGLSupport.cpp
         vendor/melonds/glad/glad.c

@@ -47,7 +47,15 @@ layout(location = 14) uniform uint resolveSamples;
 uint renderXPos, bldcnt, eva, evb, evy, masterBright, priority3d;
 uvec3 backdrop;
 in vec2 uv;
-out vec4 outColor;
+layout(location = 0) out vec4 outColor;
+#ifdef NDS_REMIX_LAYERS
+// One word per pixel for runner/src/remix_layers.h: raw 3D depth, or which
+// side of the 3D layer the visible 2D pixel is on.
+layout(binding = 8) uniform usampler2D tex3dDepth;
+layout(location = 1) out uint outLayer;
+const uint LayerOverlay = 0x1000000u, LayerBehind = 0x2000000u;
+uint layerWord = LayerOverlay;
+#endif
 
 uvec3 blend16(uvec3 a, uvec3 b, uint ca, uint cb)
 {
@@ -206,6 +214,16 @@ vec4 composeAt(vec2 sampleUV, ivec2 dst)
         uvec2 topTexel = texelFetch(texHdTop, dst, 0).xy;
         Layer top = unpackLayer(topTexel);
         Layer below = unpackLayer(texelFetch(texHdBelow, dst, 0).xy);
+#ifdef NDS_REMIX_LAYERS
+        Layer slot = top;
+        slot.priority = priority3d;
+        slot.order = order3d;
+        if ((topTexel.y & 64u) == 0u && !ahead(top, slot)) {
+            layerWord = LayerBehind;
+            if (!off && round(texelFetch(tex3dHi, ivec2(sx, dstHi.y), 0).a * 31.0) != 0.0)
+                layerWord = texelFetch(tex3dDepth, ivec2(sx, dstHi.y), 0).r;
+        }
+#endif
         if (!off && (topTexel.y & 64u) == 0u) {
             vec4 hi = texelFetch(tex3dHi, ivec2(sx, dstHi.y), 0);
             uint a3 = uint(round(hi.a * 31.0));
@@ -293,6 +311,14 @@ vec4 composeAt(vec2 sampleUV, ivec2 dst)
             objectAlphaCode == 17u ? 0u : objectAlphaCode, 0u,
             objectPriority, 0u);
     }
+#ifdef NDS_REMIX_LAYERS
+    Layer slot = top;
+    slot.priority = priority3d;
+    slot.order = 1u;
+    if ((object.r & 64u) == 0u && !ahead(top, slot))
+        layerWord = alpha3d != 0u
+            ? texelFetch(tex3dDepth, ivec2(sourceX, dstHi.y), 0).r : LayerBehind;
+#endif
     if (alpha3d != 0u) {
         Layer l3 = Layer(color3d, 1u, effectsEnabled, 0u, alpha3d,
                          priority3d, 1u);
@@ -318,6 +344,9 @@ void main()
     if (resolveSamples < 2u || scale3d <= 1u ||
         (hdMode == 0u && directMode == 0u)) {
         outColor = composeAt(uv, dst);
+#ifdef NDS_REMIX_LAYERS
+        outLayer = layerWord;
+#endif
         return;
     }
     // Integrate within this output pixel's footprint, independently of window

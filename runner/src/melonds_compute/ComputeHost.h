@@ -2,6 +2,7 @@
 // GPL-3.0-or-later; see THIRD_PARTY_ATTRIBUTION.md.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include "../gpu2d.h"
 namespace nds_survivors {struct Frame;}
@@ -30,6 +31,14 @@ struct NdsComputePresentationFrame {
     uint8_t scale{1};
     bool has_direct{}, has_hd{};
 };
+
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "../nds_remix.h"
+// Called with the finished top screen at the internal resolution, or with no
+// pixels when the caller already holds it. Returns the picture to present.
+using NdsComputeRemix = std::function<nds_remix::Picture(const nds_remix::Picture&)>;
+void nds_compute_host_remix_next(NdsComputeRemix remix);
+#endif
 
 bool nds_compute_host_start(SDL_Window* presentation_window = nullptr);
 bool nds_compute_host_make_current();

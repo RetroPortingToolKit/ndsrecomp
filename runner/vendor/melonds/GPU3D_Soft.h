@@ -42,6 +42,7 @@ public:
     void RestartFrame(GPU& gpu) override;
     u32* GetLine(int line) override;
     const u32* GetAttrLine(int line) override;
+    const u32* GetDepthLine(int line) override;
     void SetRenderWidth(u32 width) override;
 
     void SetupRenderThread(GPU& gpu);

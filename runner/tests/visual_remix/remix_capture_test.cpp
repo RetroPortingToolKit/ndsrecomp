@@ -7,6 +7,7 @@
 #include "recomp_remix_api.h"
 #include "remix_test_support.h"
 
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -14,9 +15,19 @@
 using namespace remix_test;
 
 // ---- recording core -------------------------------------------------------
+// What came with one picture. `count` is the number of submits since the last
+// frame of the same context, so an old one is never mistaken for a new one.
+struct Submit {
+    int count = 0;
+    int width = 0, height = 0;
+    bool lists = false;  // draw records or matrices came along
+    std::vector<float> depth;
+    std::vector<std::uint32_t> mask;  // empty when none was submitted
+};
+
 struct RrmxContext {
     int id = 0;
-    bool sprites_submitted = false, layers_submitted = false;
+    Submit pending;
     std::vector<std::uint32_t> output;
     int out_w = 0, out_h = 0;
 };
@@ -27,8 +38,8 @@ struct Frame {
     int context = 0;
     int width = 0, height = 0;
     std::size_t stride = 0;
-    bool lists_cleared = false;  // both lists were (NULL, 0) since the last frame
     std::vector<std::uint32_t> pixels;
+    Submit submit;
 };
 
 struct Spy {
@@ -39,7 +50,7 @@ struct Spy {
     bool decline = false;          // frames are declined, the device is fine
     int scale = 1;                 // 1 = change the base frame in place
     bool translucent_output = false;
-    int nonempty_lists = 0, frames_3d = 0;
+    int lists_2d = 0;
     std::vector<RrmxCreateDesc> descs;
     std::vector<std::string> roots;
     std::vector<Frame> frames;
@@ -99,19 +110,24 @@ void rrmx_api_destroy(RrmxContext* ctx) {
     g_spy.dead.push_back(ctx->id);
     // Leaked on purpose: a later call on it is counted, not a crash.
 }
-void rrmx_api_submit_layers_2d(RrmxContext* ctx, const RrmxLayer2D* layers, size_t count) {
+void rrmx_api_submit_layers_2d(RrmxContext*, const RrmxLayer2D*, size_t) { ++g_spy.lists_2d; }
+void rrmx_api_submit_sprites_2d(RrmxContext*, const RrmxSprite2D*, size_t) { ++g_spy.lists_2d; }
+void rrmx_api_submit_frame_3d(RrmxContext* ctx, const RrmxFrame3D* frame) {
     if (is_dead(ctx)) { ++g_spy.calls_after_destroy; return; }
-    if (layers || count) ++g_spy.nonempty_lists;
-    ctx->layers_submitted = true;
-}
-void rrmx_api_submit_sprites_2d(RrmxContext* ctx, const RrmxSprite2D* sprites, size_t count) {
-    if (is_dead(ctx)) { ++g_spy.calls_after_destroy; return; }
-    if (sprites || count) ++g_spy.nonempty_lists;
-    ctx->sprites_submitted = true;
-}
-void rrmx_api_submit_frame_3d(RrmxContext* ctx, const RrmxFrame3D*) {
-    if (is_dead(ctx)) { ++g_spy.calls_after_destroy; return; }
-    ++g_spy.frames_3d;
+    Submit& submit = ctx->pending;
+    const int count = submit.count + 1;
+    submit = {};
+    submit.count = count;
+    submit.width = frame->width;
+    submit.height = frame->height;
+    submit.lists = frame->draws || frame->draw_count;
+    for (int y = 0; frame->depth_01 && y < frame->height; ++y) {
+        const float* row = frame->depth_01 + std::size_t(y) * frame->depth_stride_floats;
+        submit.depth.insert(submit.depth.end(), row, row + frame->width);
+    }
+    if (frame->hud_mask_argb)
+        submit.mask.assign(frame->hud_mask_argb,
+                           frame->hud_mask_argb + std::size_t(frame->width) * std::size_t(frame->height));
 }
 bool rrmx_api_on_frame_argb(RrmxContext* ctx, uint32_t* pixels, size_t stride, int width, int height) {
     if (is_dead(ctx)) { ++g_spy.calls_after_destroy; return false; }
@@ -120,8 +136,8 @@ bool rrmx_api_on_frame_argb(RrmxContext* ctx, uint32_t* pixels, size_t stride, i
     frame.width = width;
     frame.height = height;
     frame.stride = stride;
-    frame.lists_cleared = ctx->sprites_submitted && ctx->layers_submitted;
-    ctx->sprites_submitted = ctx->layers_submitted = false;
+    frame.submit = std::move(ctx->pending);
+    ctx->pending = {};
     frame.pixels.assign(pixels, pixels + std::size_t(width) * std::size_t(height));
     g_spy.frames.push_back(std::move(frame));
     if (g_spy.lose_device_context == ctx->id) {
@@ -169,15 +185,28 @@ namespace {
 
 constexpr int kW = 256, kH = 192;
 
+// Exactly one submit of the picture's own size came with this frame.
+bool matched(const Frame& frame) {
+    return frame.submit.count == 1 && !frame.submit.lists && frame.submit.width == frame.width &&
+           frame.submit.height == frame.height &&
+           frame.submit.depth.size() == std::size_t(frame.width) * std::size_t(frame.height);
+}
+
+bool flat(const Frame& frame) {
+    if (!matched(frame) || !frame.submit.mask.empty()) return false;
+    for (float depth : frame.submit.depth)
+        if (depth != 0.0f) return false;
+    return true;
+}
+
 void test_inactive() {
     const auto picture = test_picture(kW, kH, 1);
     const auto before = picture;
     int w = -1, h = -1;
     CHECK(!nds_remix::active());
-    CHECK(nds_remix::process(0, picture.data(), kW, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(1, picture.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {picture.data(), kW, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(1, {picture.data(), kW, kH}, &w, &h) == nullptr);
     CHECK(w == -1 && h == -1);
-    nds_remix::note_gpu_presenter();
     nds_remix::shutdown();
     CHECK(picture == before);
     CHECK(g_spy.created == 0 && g_spy.destroyed == 0 && g_spy.frames.empty());
@@ -195,7 +224,7 @@ void test_two_screens() {
     for (std::size_t i = 0; i < g_spy.descs.size(); ++i) {
         const RrmxCreateDesc& desc = g_spy.descs[i];
         CHECK(desc.api_version == RECOMP_REMIX_API_VERSION);
-        CHECK(desc.mode == RECOMP_REMIX_MODE_2D);
+        CHECK(desc.mode == RECOMP_REMIX_MODE_3D);
         CHECK(desc.preferred_backend == RRMX_BACKEND_AUTO);
         CHECK(desc.engine && std::string(desc.engine) == "ndsrecomp");
         CHECK(desc.platform && std::string(desc.platform) == "nds");
@@ -208,11 +237,11 @@ void test_two_screens() {
     const auto top = test_picture(kW, kH, 11), bottom = test_picture(kW, kH, 22);
     const auto top_before = top, bottom_before = bottom;
     int w = 0, h = 0;
-    const std::uint32_t* out_top = nds_remix::process(0, top.data(), kW, kH, &w, &h);
+    const std::uint32_t* out_top = nds_remix::process(0, {top.data(), kW, kH}, &w, &h);
     CHECK(out_top && w == kW && h == kH);
     std::vector<std::uint32_t> kept_top;
     if (out_top) kept_top.assign(out_top, out_top + std::size_t(kW) * kH);
-    const std::uint32_t* out_bottom = nds_remix::process(1, bottom.data(), kW, kH, &w, &h);
+    const std::uint32_t* out_bottom = nds_remix::process(1, {bottom.data(), kW, kH}, &w, &h);
     CHECK(out_bottom && w == kW && h == kH);
     // The input pictures are never modified.
     CHECK(top == top_before && bottom == bottom_before);
@@ -224,7 +253,7 @@ void test_two_screens() {
             const Frame& frame = g_spy.frames[screen];
             const auto& source = screen ? bottom : top;
             CHECK(frame.width == kW && frame.height == kH && frame.stride == std::size_t(kW));
-            CHECK(frame.lists_cleared);
+            CHECK(flat(frame));  // no layer words: nothing looks far away
             bool same = frame.pixels.size() == source.size();
             for (std::size_t i = 0; same && i < source.size(); ++i)
                 same = frame.pixels[i] == (0xff000000u | source[i]);
@@ -238,19 +267,18 @@ void test_two_screens() {
                    kept_top[i] == out_top[i] &&
                    out_bottom[i] == (0xff000000u | (~bottom[i] & 0x00ffffffu));
     CHECK(inverted);
-    CHECK(g_spy.nonempty_lists == 0 && g_spy.frames_3d == 0);
+    CHECK(g_spy.lists_2d == 0);
     // Bad arguments are refused before the core sees them.
-    CHECK(nds_remix::process(2, top.data(), kW, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(-1, top.data(), kW, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(0, nullptr, kW, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(0, top.data(), 0, kH, &w, &h) == nullptr);
-    CHECK(nds_remix::process(0, top.data(), kW, RECOMP_REMIX_MAX_OUTPUT_DIM + 1, &w, &h) == nullptr);
+    CHECK(nds_remix::process(2, {top.data(), kW, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(-1, {top.data(), kW, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {nullptr, kW, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {top.data(), 0, kH}, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {top.data(), kW, RECOMP_REMIX_MAX_OUTPUT_DIM + 1}, &w, &h) == nullptr);
     CHECK(g_spy.frames.size() == 2);
     CHECK(stderr_text().empty());
 }
 
-// A widened LCD or any other size is a plain frame too, and the lists are
-// cleared again so a core can never keep an old one.
+// A widened LCD or any other size is a plain frame too, with depth of its size.
 void test_other_sizes_and_scaling() {
     g_spy.frames.clear();
     const int wide = 448;
@@ -258,10 +286,10 @@ void test_other_sizes_and_scaling() {
     int w = 0, h = 0;
     g_spy.scale = 3;
     g_spy.translucent_output = true;
-    const std::uint32_t* out = nds_remix::process(0, picture.data(), wide, kH, &w, &h);
+    const std::uint32_t* out = nds_remix::process(0, {picture.data(), wide, kH}, &w, &h);
     CHECK(out && w == wide * 3 && h == kH * 3);
     CHECK(g_spy.frames.size() == 1 && g_spy.frames[0].width == wide &&
-          g_spy.frames[0].stride == std::size_t(wide) && g_spy.frames[0].lists_cleared);
+          g_spy.frames[0].stride == std::size_t(wide) && flat(g_spy.frames[0]));
     bool scaled = out != nullptr;
     for (int y = 0; scaled && y < h; ++y)
         for (int x = 0; scaled && x < w; ++x)
@@ -271,25 +299,157 @@ void test_other_sizes_and_scaling() {
     CHECK(scaled);
     // The other screen keeps its own size and its own context.
     const auto small = test_picture(kW, kH, 44);
-    out = nds_remix::process(1, small.data(), kW, kH, &w, &h);
+    out = nds_remix::process(1, {small.data(), kW, kH}, &w, &h);
     CHECK(out && w == kW * 3 && h == kH * 3);
-    CHECK(g_spy.frames.size() == 2 && g_spy.frames[1].context == 2 && g_spy.frames[1].lists_cleared);
+    CHECK(g_spy.frames.size() == 2 && g_spy.frames[1].context == 2 && flat(g_spy.frames[1]));
     g_spy.scale = 1;
-    out = nds_remix::process(0, small.data(), kW, kH, &w, &h);
+    out = nds_remix::process(0, {small.data(), kW, kH}, &w, &h);
     CHECK(out && w == kW && h == kH);
     CHECK(out && (out[0] >> 24) == 0xffu);
     g_spy.translucent_output = false;
-    CHECK(g_spy.nonempty_lists == 0 && g_spy.frames_3d == 0);
+    CHECK(g_spy.lists_2d == 0);
     CHECK(stderr_text().empty());
 }
 
-void test_gpu_presenter_notice() {
-    nds_remix::note_gpu_presenter();
-    nds_remix::note_gpu_presenter();
-    const std::string log = stderr_text();
-    CHECK(line_count(log) == 1);
-    CHECK(count_of(log, "[nds_remix] Visual Remix needs the software picture") == 1);
-    CHECK(nds_remix::active());
+// A polygon from W = w0 to W = w1 under the projection Z = p*W + q.
+nds_remix::ClipSpan span(double p, double q, int w0, int w1) {
+    return {w0, int(std::lround(p * w0 + q)), w1, int(std::lround(p * w1 + q))};
+}
+
+bool near_to(float value, float expected, float tolerance) {
+    return std::fabs(value - expected) <= tolerance;
+}
+
+void test_depth_scale() {
+    using namespace nds_remix;
+    // A projection with near 0.1 and far 20 (20.12 units), most of the scene in it,
+    // and a few polygons of another projection.
+    const double n = 409.6, f = 81920, p = (f + n) / (f - n), q = -2 * f * n / (f - n);
+    std::vector<ClipSpan> spans;
+    for (int i = 0; i < 60; ++i) spans.push_back(span(p, q, 1000 + i * 200, 3000 + i * 1300));
+    for (int i = 0; i < 9; ++i) spans.push_back(span(1.3, -90, 500 + i * 10, 900 + i * 40));
+    DepthScale z = fit_depth_scale(spans, false);
+    CHECK(z.valid && !z.w_buffer);
+    CHECK(near_to(z.near_w, 409.6f, 20.0f));
+    CHECK(near_to(z.far_w, 81920.0f, 1600.0f));  // the far plane, not twice the scene
+    // Both ways the DS stores depth give the same distance back.
+    DepthScale w = z;
+    w.w_buffer = true;
+    for (int distance : {2000, 10000, 40000, 75000}) {
+        const double ndc = (p * distance + q) / distance;
+        const auto raw = std::uint32_t((ndc * 16384.0 + 16383.0) * 512.0);
+        CHECK(near_to(depth_01(raw, z), depth_01(std::uint32_t(distance), w), 0.03f));
+    }
+    CHECK(depth_01(0, w) == 0.0f && depth_01(0xffffff, w) == 1.0f && depth_01(0xffffff, z) == 1.0f);
+
+    // No usable far plane and a sky dome far behind the world: the world keeps
+    // its contrast and the dome is at the far end.
+    spans.clear();
+    for (int i = 0; i < 90; ++i) spans.push_back(span(1.0, -512, 4000 + i * 100, 10000 + i * 3000));
+    for (int i = 0; i < 20; ++i) spans.push_back(span(1.0, -512, 6000000, 9000000 + i * 200000));
+    const DepthScale sky = fit_depth_scale(spans, true);
+    CHECK(sky.valid && near_to(sky.near_w, 256.0f, 1.0f));
+    CHECK(near_to(sky.far_w, 2.0f * (10000 + 89 * 3000), 1.0f));
+    CHECK(depth_01(9000000, sky) == 1.0f);
+    CHECK(depth_01(277000, sky) > 0.45f && depth_01(277000, sky) < 0.55f);
+
+    // The far distance follows the scene without jumps, except to a new scene.
+    DepthScale more = sky;
+    more.far_w = sky.far_w * 1.5f;
+    DepthScale held = settle(sky, more);
+    CHECK(held.far_w > sky.far_w && held.far_w < sky.far_w * 1.03f);
+    for (int i = 0; i < 200; ++i) held = settle(held, more);
+    CHECK(near_to(held.far_w, more.far_w, more.far_w * 0.001f));
+    more.far_w = sky.far_w * 9.0f;
+    CHECK(settle(sky, more).far_w == more.far_w);
+    CHECK(settle(DepthScale{}, sky).far_w == sky.far_w);
+
+    // Nothing to learn from: no scale, and the picture is submitted flat.
+    CHECK(!fit_depth_scale({}, false).valid);
+    CHECK(!fit_depth_scale({{4096, 100, 4096, 100}, {4096, 7, 4096, 7}}, false).valid);
+}
+
+// Depth and mask come from the layer words and belong to the picture they came with.
+void test_scene() {
+    using namespace nds_remix;
+    g_spy.frames.clear();
+    const auto top = test_picture(kW, kH, 51), bottom = test_picture(kW, kH, 52);
+    const DepthScale scale{true, true, 1.0f, -512.0f, 256.0f, 100256.0f};
+    std::vector<std::uint32_t> words(top.size());
+    // Rows 0..63 HUD, 64..127 the scene getting farther, the rest open sky.
+    const auto fill = [&](std::uint32_t shift) {
+        for (int y = 0; y < kH; ++y)
+            for (int x = 0; x < kW; ++x)
+                words[std::size_t(y) * kW + x] = y < 64 ? kLayerOverlay
+                    : y < 128 ? 256u + shift + std::uint32_t(x) * 100u : kLayerBehind;
+    };
+    fill(0);
+    Picture source[2]{{top.data(), kW, kH, words.data(), scale}, {bottom.data(), kW, kH}};
+    Picture shown[2];
+    process_screens(source, shown);
+    CHECK(g_spy.frames.size() == 2);
+    const auto scene = [&](const Frame& frame, std::uint32_t shift) {
+        if (!matched(frame) || frame.submit.mask.size() != frame.submit.depth.size()) return false;
+        for (int y = 0; y < kH; ++y)
+            for (int x = 0; x < kW; ++x) {
+                const std::size_t i = std::size_t(y) * kW + x;
+                const float depth = y < 64 ? 0.0f : y < 128 ? (shift + x * 100.0f) / 100000.0f : 1.0f;
+                if (!near_to(frame.submit.depth[i], depth, 0.0001f)) return false;
+                if ((frame.submit.mask[i] >> 24 != 0) != (y < 64)) return false;
+            }
+        return true;
+    };
+    if (g_spy.frames.size() == 2) {
+        CHECK(scene(g_spy.frames[0], 0));
+        CHECK(flat(g_spy.frames[1]));
+    }
+    // The remixed picture carries no words of its own.
+    CHECK(shown[0].layers == nullptr && shown[1].layers == nullptr);
+
+    // The next picture gets its own depth, and the 3D scene may change screens.
+    fill(5000);
+    Picture swapped[2]{{top.data(), kW, kH}, {bottom.data(), kW, kH, words.data(), scale}};
+    process_screens(swapped, shown);
+    CHECK(g_spy.frames.size() == 4);
+    if (g_spy.frames.size() == 4) {
+        CHECK(flat(g_spy.frames[2]));
+        CHECK(g_spy.frames[3].context == 2 && scene(g_spy.frames[3], 5000));
+    }
+
+    // An HD picture: every pixel gets its own depth, and the result is opaque.
+    {
+        const int width = 1024, height = 767;
+        const auto picture = test_picture(width, height, 53);
+        std::vector<std::uint32_t> large(picture.size());
+        for (std::size_t i = 0; i < large.size(); ++i)
+            large[i] = i % 7 == 0 ? kLayerOverlay : i % 5 == 0 ? kLayerBehind : 256u + std::uint32_t(i % 100000);
+        int w = 0, h = 0;
+        g_spy.translucent_output = true;
+        const std::uint32_t* out = process(0, {picture.data(), width, height, large.data(), scale}, &w, &h);
+        g_spy.translucent_output = false;
+        CHECK(out && w == width && h == height);
+        const Frame& frame = g_spy.frames.back();
+        bool good = out && matched(frame) && frame.submit.mask.size() == large.size();
+        for (std::size_t i = 0; good && i < large.size(); ++i) {
+            const float depth = i % 7 == 0 ? 0.0f : i % 5 == 0 ? 1.0f : float(i % 100000) / 100000.0f;
+            good = near_to(frame.submit.depth[i], depth, 0.0001f) &&
+                   (frame.submit.mask[i] != 0) == (i % 7 == 0) && (out[i] >> 24) == 0xffu;
+        }
+        CHECK(good);
+    }
+
+    // 2D only, an unknown projection or no words at all: flat, never fogged.
+    int w = 0, h = 0;
+    g_spy.frames.clear();
+    std::vector<std::uint32_t> only_2d(top.size(), kLayerBehind);
+    for (std::size_t i = 0; i < only_2d.size(); i += 3) only_2d[i] = kLayerOverlay;
+    CHECK(process(0, {top.data(), kW, kH, only_2d.data(), scale}, &w, &h) != nullptr);
+    CHECK(process(0, {top.data(), kW, kH, words.data(), DepthScale{}}, &w, &h) != nullptr);
+    CHECK(process(0, {top.data(), kW, kH, nullptr, scale}, &w, &h) != nullptr);
+    CHECK(g_spy.frames.size() == 3);
+    for (const Frame& frame : g_spy.frames) CHECK(flat(frame));
+    CHECK(g_spy.lists_2d == 0);
+    CHECK(stderr_text().empty());
 }
 
 void test_reactivation_and_version() {
@@ -318,8 +478,8 @@ void test_device_loss() {
     const auto top = test_picture(kW, kH, 55), bottom = test_picture(kW, kH, 66);
     const auto bottom_before = bottom;
     int w = 0, h = 0;
-    CHECK(nds_remix::process(0, top.data(), kW, kH, &w, &h) != nullptr);
-    CHECK(nds_remix::process(1, bottom.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {top.data(), kW, kH}, &w, &h) != nullptr);
+    CHECK(nds_remix::process(1, {bottom.data(), kW, kH}, &w, &h) == nullptr);
     CHECK(bottom == bottom_before);
     // Both screens drop together, and the contexts are really gone.
     CHECK(!nds_remix::active());
@@ -330,10 +490,9 @@ void test_device_loss() {
     // Play continues: later frames pass through untouched and reach no core.
     const std::size_t frames = g_spy.frames.size();
     for (int n = 0; n < 3; ++n) {
-        CHECK(nds_remix::process(0, top.data(), kW, kH, &w, &h) == nullptr);
-        CHECK(nds_remix::process(1, bottom.data(), kW, kH, &w, &h) == nullptr);
+        CHECK(nds_remix::process(0, {top.data(), kW, kH}, &w, &h) == nullptr);
+        CHECK(nds_remix::process(1, {bottom.data(), kW, kH}, &w, &h) == nullptr);
     }
-    nds_remix::note_gpu_presenter();
     nds_remix::shutdown();
     CHECK(g_spy.frames.size() == frames);
     CHECK(g_spy.calls_after_destroy == 0);
@@ -379,10 +538,10 @@ void test_declined_frame() {
     const auto top = test_picture(kW, kH, 77);
     int w = 0, h = 0;
     g_spy.decline = true;
-    CHECK(nds_remix::process(0, top.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {top.data(), kW, kH}, &w, &h) == nullptr);
     g_spy.decline = false;
     CHECK(nds_remix::active() && g_spy.live == 2);
-    CHECK(nds_remix::process(0, top.data(), kW, kH, &w, &h) != nullptr);
+    CHECK(nds_remix::process(0, {top.data(), kW, kH}, &w, &h) != nullptr);
     CHECK(line_count(stderr_text()) == lines);
 }
 
@@ -404,7 +563,7 @@ void test_half_failure() {
     CHECK(count_of(log, "[nds_remix] package disabled: spy refused this package\n") == 1);
     const auto top = test_picture(kW, kH, 88);
     int w = 0, h = 0;
-    CHECK(nds_remix::process(0, top.data(), kW, kH, &w, &h) == nullptr);
+    CHECK(nds_remix::process(0, {top.data(), kW, kH}, &w, &h) == nullptr);
     // No package root at all is refused without asking the core.
     CHECK(nds_remix::activate_package("ABCD", "Test Game", "", error, sizeof(error)) ==
           RRMX_STATUS_INVALID_ARGUMENT);
@@ -429,7 +588,8 @@ int main() {
     test_inactive();
     test_two_screens();
     test_other_sizes_and_scaling();
-    test_gpu_presenter_notice();
+    test_depth_scale();
+    test_scene();
     test_reactivation_and_version();
     test_device_loss();
     test_screen_pair();

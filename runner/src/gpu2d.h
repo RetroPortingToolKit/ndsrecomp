@@ -295,3 +295,18 @@ struct NdsGpu2dProfile {
 };
 void nds_gpu2d_profile(NdsGpu2dProfile* out);
 void nds_gpu2d_profile_reset();
+
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+// Layer words (remix_layers.h) of the pictures nds_gpu2d_framebuffer() and
+// nds_gpu2d_adaptive_framebuffer() last returned, for the presentation
+// adapter. Recorded only while the view is on. `words` is null for a picture
+// without a 3D scene, and for a frame that uses display capture: there the 3D
+// image reaches the screens through video memory, which has no depth.
+#include "remix_layers.h"
+struct NdsPictureLayers {
+    const uint32_t* words = nullptr;
+    nds_remix::DepthScale scale{};
+};
+void nds_gpu2d_set_layer_view(bool enabled);
+NdsPictureLayers nds_gpu2d_picture_layers(int screen, int width);
+#endif

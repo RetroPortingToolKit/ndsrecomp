@@ -86,44 +86,87 @@ file, an unsupported version or a path that leaves the package.
 
 ## What the adapter does
 
-The DS shows two pictures. The presenter keeps them apart until the last step:
-each LCD is one ARGB picture (256x192, or wider when that screen is widened),
-and SDL places the two on the window. There is no composed picture in memory,
+The DS shows two pictures. The presenter keeps them apart until the last step,
 so the adapter remixes each LCD on its own:
 
 - One remix context per screen, top and bottom. Both are created from the same
   package and the same `remix.json`. If either cannot be created, neither is.
-- Mode `RECOMP_REMIX_MODE_2D` for both. Each LCD shows the output of one DS 2D
-  engine; the 3D engine reaches a screen only as that engine's BG0.
-- **Frame only.** Each context gets the finished picture of its screen and an
-  empty sprite list and layer list every frame. No sprite, layer or 3D draw
-  data is submitted. The renderers have no read-only seam that lists sprites or
-  layers for a finished frame, and this adapter does not add one.
-- With no remix package enabled: nothing is created, logged or observed. The
-  present-time hook is one null check.
-- With a package enabled: at present time, on the software presentation path,
-  each LCD's picture is handed to its context and the core's picture is shown
-  in its place, at whatever size the core returns. The runtime menu is drawn
-  over the remixed picture. Screen layout, supersampling and the touch mapping
-  are unchanged. With frame interpolation on, the blended in-between pictures
-  pass through the remix too.
+- With no remix package enabled: nothing is created, logged or observed, and
+  the renderers record nothing. The present-time hook is one null check.
+- With a package enabled: at present time each LCD's finished picture is handed
+  to its context and the core's picture is shown in its place, at whatever size
+  the core returns. The runtime menu, the stylus and notices are drawn over the
+  remixed picture. Screen layout, supersampling and the touch mapping are
+  unchanged. With frame interpolation on, the blended in-between pictures pass
+  through the remix too.
 
-`gpu2d.cpp`, `gpu3d.cpp` and the vendored renderers are not changed, and the
-adapter does not read them: it sees only the pixels the presenter was about to
-upload.
+### The picture keeps its resolution
+
+A remix does not change the renderer or the presenter. A session that draws in
+high definition with OpenGL keeps doing so:
+
+- On the OpenGL paths each screen is first drawn into an offscreen target at
+  the internal resolution (256 x scale by 192 x scale, or the wide width),
+  without the menu, stylus and notices. That picture is read back, remixed, and
+  drawn into the same place on the window. This covers separate windows, the
+  picture-in-picture view and the single-view presenter.
+- On the SDL path the picture is the one SDL would have uploaded.
+- The readback waits for the GPU, so the picture shown is always the current
+  one and both screens belong to the same frame. That wait is the price of a
+  remix on the OpenGL paths. It grows with the internal resolution, the wide
+  width and the size the package asks for, so a wide screen at a high internal
+  resolution with an upscaling package can miss full speed. A lower internal
+  resolution helps then.
+
+### Depth and HUD mask
+
+Mode `RECOMP_REMIX_MODE_3D` for both contexts, because the 3D engine can feed
+either screen and a game may switch it at any time. Every picture comes with
+its own depth, and a mask when it has a 3D scene. Both are facts from the
+renderers, never guessed from colors:
+
+- The 2D compositor (CPU or shader) knows for each pixel whether the 3D layer,
+  a background or a sprite won. While a remix is active it records that next to
+  the picture (`runner/src/remix_layers.h`).
+- **3D layer shown:** the depth the 3D renderer stored for that pixel (software,
+  NativeGL or compute renderer), turned into distance. The projection is
+  recovered from the polygons the game submitted, for both ways the DS can
+  store depth.
+- **2D in front of the 3D layer:** depth 0, and marked in `hud_mask_argb`.
+  This is the HUD, text and menus.
+- **2D seen through an empty 3D layer:** depth 1, not marked. This is a
+  background image behind the scene.
+- **No 3D in the picture:** depth 0 everywhere and no mask, so a flat screen is
+  never treated as something far away.
+
+Depth 1 is the far plane, or twice the distance of the farthest scenery when
+that is nearer. Many games place the far plane far behind everything they draw
+or have none, which would leave the whole scene at almost 0. A sky dome that
+stands several times farther away than the rest is left out of that distance
+and lands at 1. The distance follows the scene in small steps, so the depth
+does not pump when the camera turns.
+
+No sprite, layer or 3D draw list is submitted, and no camera matrices.
 
 ## Limits and safety
 
-- Presentation only. Nothing here reads or writes guest memory, advances a
-  device, or is saved in a state. Game logic, battery saves, display capture
-  and frame digests see the unmodified picture.
-- **Software presentation only.** The OpenGL presenter (the direct top window,
-  the GPU picture-in-picture view and the single-view presenter) draws a screen
-  itself, so there is no finished CPU picture to remix. A session that starts
-  with a remix package enabled therefore uses the SDL presenter, and one line
-  says so. The renderer still draws at its internal resolution, but the picture
-  the presenter gets and shows is the native 256x192 one. Turning the package
-  off brings the chosen presenter back at the next start.
+- Presentation only. Nothing here writes guest memory, advances a device, or is
+  saved in a state. Game logic, battery saves, display capture and frame
+  digests see the unmodified picture.
+- A HUD that a game draws with 3D polygons is part of the 3D layer. It gets the
+  depth of those polygons and is not in the mask.
+- A frame that uses display capture is submitted flat on both screens. Games
+  that show 3D on both screens draw one screen per frame and show a captured
+  picture on the other, and no depth belongs to that one.
+- Darkening the 3D layer through a window, often used as the box behind text,
+  is an effect on the 3D pixel and not a layer. The text is masked, the darkened
+  box is not.
+- Where a translucent 2D layer is blended with the 3D layer, the pixel belongs
+  to the layer in front.
+- The world view of the single-screen layout is one picture made of both
+  screens and is submitted flat.
+- The in-between pictures of frame interpolation use the depth of the current
+  frame.
 - A pack cannot tell the two screens apart. The interface has no screen field,
   so the same `remix.json` drives both contexts.
 - Network sessions: the engine keeps mods on in network play and puts the mod
@@ -149,9 +192,10 @@ upload.
 `runner/tests/visual_remix` builds with the option and runs under `ctest`:
 
 - `visual_remix_capture_test`: a recording core. One context per screen, what
-  each receives, empty lists every frame, other picture sizes, a core that
-  returns a larger or translucent picture, device loss, a half-failed
-  activation, and shutdown. It links the adapter with no renderer at all.
+  each receives, depth and mask from the layer words, depth that belongs to the
+  picture it came with, flat pictures, the distance scale for both depth
+  formats, other picture sizes, a core that returns a larger or translucent
+  picture, device loss, a half-failed activation, and shutdown. It links the adapter with no renderer at all.
 - `visual_remix_stub_test`: the default link. Notice path and untouched version
   text.
 - `visual_remix_sample_test`: the public sample core, malformed and mismatched

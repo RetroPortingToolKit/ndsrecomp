@@ -13,9 +13,12 @@
 //
 // The DS shows two pictures. Each LCD is remixed on its own: one remix context
 // per screen, both created from the same package. Each context receives the
-// finished picture of its screen as a plain frame. No sprite, layer or 3D draw
-// list is submitted; see docs/VISUAL_REMIX.md.
+// finished picture of its screen with the depth and the HUD mask of that same
+// picture. No sprite, layer or 3D draw list is submitted; see
+// docs/VISUAL_REMIX.md.
 #pragma once
+
+#include "remix_layers.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -39,20 +42,23 @@ int activate_package(const char* game_id, const char* display_name,
 
 bool active() noexcept;
 
-// Process the finished ARGB8888 picture of one screen (row stride = width).
-// The input is never modified. Returns the remixed picture and its size, or
-// nullptr when inactive or when the core produced nothing, so ordinary
-// presentation continues. The pointer stays valid until the next call for the
-// same screen. Every returned pixel is opaque.
-const std::uint32_t* process(int screen, const std::uint32_t* argb, int width, int height,
-                             int* out_width, int* out_height);
-
 // One LCD's picture: ARGB8888, row stride = width.
 struct Picture {
     const std::uint32_t* pixels = nullptr;
     int width = 0;
     int height = 0;
+    // What each of these pixels shows (remix_layers.h), same size and stride.
+    // Null for a picture without a 3D scene.
+    const std::uint32_t* layers = nullptr;
+    DepthScale scale{};
 };
+
+// Process the finished picture of one screen. The input is never modified.
+// Returns the remixed picture and its size, or nullptr when inactive or when
+// the core produced nothing, so ordinary presentation continues. The pointer
+// stays valid until the next call for the same screen or until the remix ends.
+// Every returned pixel is opaque.
+const std::uint32_t* process(int screen, const Picture& source, int* out_width, int* out_height);
 
 // Process both LCDs for one present. `shown` always ends up holding what to
 // present for each screen: the remixed picture, or the source picture itself
@@ -60,11 +66,6 @@ struct Picture {
 // is processed, both come back as their source, so the two screens change
 // back together.
 void process_screens(const Picture source[kScreens], Picture shown[kScreens]);
-
-// A presenter that draws a screen on the GPU has no finished CPU picture to
-// hand over, so the frontend uses the SDL presenter while a remix is active.
-// Says so once per activation.
-void note_gpu_presenter();
 
 // Build version text. With no core linked this returns `base` itself (the
 // same pointer, null included) and leaves `out` untouched.

@@ -36,6 +36,10 @@ bool nds_survivor_host_requested(){
 #include "../savestate.h"
 #include "glad/glad.h"
 #include "PipBlendState.h"
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+#include "../nds_remix.h"
+#include "RemixPass.h"
+#endif
 #if defined(NDS_HAVE_SDL3)
 #include <SDL3/SDL.h>
 #else
@@ -51,7 +55,11 @@ void nds_compute_host_note_presented_width(uint16_t width);
 
 namespace {
 using nds_survivors::Frame;
-struct Source {GLuint native{},hi{};int width{},height{},hiWidth{},hiHeight{};unsigned scale{};uint64_t identity{},epoch{};uint32_t buffer{};};
+struct Source {GLuint native{},hi{};int width{},height{},hiWidth{},hiHeight{};unsigned scale{};uint64_t identity{},epoch{};uint32_t buffer{};
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    GLuint depth{};bool hasDepth{};nds_remix::DepthScale depthScale{};
+#endif
+};
 std::array<Source,2> sources;
 Source scratch;
 std::atomic<uint64_t> generation{1};
@@ -86,14 +94,18 @@ GLuint compile(GLenum type,const char* text){
     GLuint s=glCreateShader(type);glShaderSource(s,1,&text,nullptr);glCompileShader(s);GLint ok{};glGetShaderiv(s,GL_COMPILE_STATUS,&ok);
     if(!ok){char log[4096]{};glGetShaderInfoLog(s,sizeof(log),nullptr,log);std::fprintf(stderr,"survivor shader: %s\n",log);glDeleteShader(s);return 0;}return s;
 }
-GLuint link(const char* vertex){
-    GLuint v=compile(GL_VERTEX_SHADER,vertex),f=compile(GL_FRAGMENT_SHADER,nds_survivor_present::kFragment);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}
+GLuint link(const char* vertex,const char* fragment=nds_survivor_present::kFragment){
+    GLuint v=compile(GL_VERTEX_SHADER,vertex),f=compile(GL_FRAGMENT_SHADER,fragment);if(!v||!f){if(v)glDeleteShader(v);if(f)glDeleteShader(f);return 0;}
     GLuint p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);glLinkProgram(p);glDeleteShader(v);glDeleteShader(f);GLint ok{};glGetProgramiv(p,GL_LINK_STATUS,&ok);
     if(!ok){char log[4096]{};glGetProgramInfoLog(p,sizeof(log),nullptr,log);std::fprintf(stderr,"survivor link: %s\n",log);glDeleteProgram(p);return 0;}return p;
 }
 void bind(unsigned unit,GLuint tex){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,tex);}
 void parameters(){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
-void release(Source& s){if(s.native)glDeleteTextures(1,&s.native);if(s.hi)glDeleteTextures(1,&s.hi);s={};}
+void release(Source& s){if(s.native)glDeleteTextures(1,&s.native);if(s.hi)glDeleteTextures(1,&s.hi);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if(s.depth)glDeleteTextures(1,&s.depth);
+#endif
+    s={};}
 bool cloneTexture(GLuint from,GLuint& to,int& oldWidth,int& oldHeight,GLenum format,int& width,int& height){
     if(!from)return false;
     bind(7,from);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&width);glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&height);if(width<=0||height<=0)return false;
@@ -108,6 +120,15 @@ bool captureSource(Source& s,const Frame& frame){
     if(!cloneTexture(nds_gpu3d_compute_output_texture(),s.native,s.width,s.height,GL_RGBA8UI,width,height))return false;
     GLuint hi=nds_gpu3d_compute_output_texture_hires();s.scale=0;
     if(hi){int hw{},hh{};if(!cloneTexture(hi,s.hi,s.hiWidth,s.hiHeight,GL_RGBA8,hw,hh))return false;s.scale=hw/width;}
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    s.hasDepth=false;
+    if(nds_remix::active()){
+        // The depth of the image just copied, before the next one replaces it.
+        int dw{},dh{};s.depthScale=nds_gpu3d_depth_scale();
+        s.hasDepth=s.depthScale.valid&&nds_gpu3d_export_depth(&s.depth,&dw,&dh)&&
+            dw==(s.scale?s.hiWidth:s.width)&&dh==(s.scale?s.hiHeight:s.height);
+    }
+#endif
     s.identity=frame.identity;s.buffer=frame.buffer;s.epoch=generation.load();glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);return glGetError()==GL_NO_ERROR;
 }
 Source* findSource(const Frame& f){Source& s=sources[f.buffer&1u];return s.identity==f.identity&&s.buffer==f.buffer&&s.epoch==generation.load()?&s:nullptr;}
@@ -133,15 +154,20 @@ bool upload(const Frame& f,bool native){
     glBindBuffer(GL_SHADER_STORAGE_BUFFER,rowsBuffer);glBufferData(GL_SHADER_STORAGE_BUFFER,sizeof(f.rows),f.rows.data(),GL_STREAM_DRAW);
     uploadedId=f.identity;uploadedBuffer=f.buffer;uploadedEpoch=epoch;uploadedNative=native;return true;
 }
-bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuint fbo,int vw,int vh,bool noFlip,const uint32_t* black,const uint32_t* white,unsigned aa,int vx=0,int vy=0,uint8_t opacity=255){
+bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuint fbo,int vw,int vh,bool noFlip,const uint32_t* black,const uint32_t* white,unsigned aa,int vx=0,int vy=0,uint8_t opacity=255,GLuint layerProgram=0){
     if(screen<0||screen>1||vw<=0||vh<=0)return false;
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if(!native&&!lowres&&!layerProgram&&nds_remix_pass::has_picture(screen))
+        return nds_remix_pass::draw_picture(screen,{fbo,vx,vy,vw,vh,noFlip,float(opacity)/255.0f,black,white,
+            std::clamp<int>(f.widths[screen],256,kNdsMaxAdaptiveWidth)});
+#endif
     bool gpu=!f.capture&&f.needs_gpu[screen];if(gpu&&!source)return false;
     const unsigned width=native?256:std::clamp<unsigned>(f.widths[screen],256,kNdsMaxAdaptiveWidth);
     if(!f.native_base[screen]||!upload(f,native))return false;
     bind(0,layerTexture);bind(6,objectTexture);bind(1,fallbackTexture);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,192,0,GL_BGRA,GL_UNSIGNED_BYTE,f.native_base[screen]);parameters();
     if(black&&white)for(unsigned i=0;i<2;++i){bind(2+i,overlayTextures[i]);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,192,0,GL_BGRA,GL_UNSIGNED_BYTE,i?white:black);parameters();}
     bind(4,source?source->native:0);bind(5,source?source->hi:0);glBindBufferBase(GL_SHADER_STORAGE_BUFFER,2,rowsBuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(vx,vy,vw,vh);if(opacity==255)glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_SCISSOR_TEST);glDisable(GL_DITHER);glUseProgram(programs[noFlip?1:0]);glBindVertexArray(vao);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);glViewport(vx,vy,vw,vh);if(opacity==255)glDisable(GL_BLEND);glDisable(GL_DEPTH_TEST);glDisable(GL_SCISSOR_TEST);glDisable(GL_DITHER);glUseProgram(layerProgram?layerProgram:programs[noFlip?1:0]);glBindVertexArray(vao);
     nds_survivor_present::PipBlendState blend(opacity!=255);
     glUniform1ui(0,screen);glUniform1ui(1,width);glUniform1ui(2,gpu);glUniform1ui(3,black&&white);glUniform1ui(4,aa);glUniform1ui(5,source?source->width:0);glUniform1ui(6,!lowres&&source?source->scale:0);glUniform1ui(7,native);glUniform1ui(8,f.lines<192?f.lines:0);
     glUniform1f(9,float(opacity)/255.0f);
@@ -166,6 +192,54 @@ const uint32_t* readFrame(const Frame* f,int screen,bool adaptive,uint16_t* widt
 }
 }
 
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+namespace {
+GLuint layerProgram{};
+std::vector<uint32_t> remixPixels[2],remixLayers[2];
+
+// One finished screen without overlays, at the internal resolution.
+bool readScreen(const Frame& f,int screen,nds_remix::Picture& out){
+    Source* source=findSource(f);if(!source)return false;
+    if(!layerProgram){
+        const auto text=nds_remix_pass::layer_shader(nds_survivor_present::kFragment);
+        layerProgram=link(nds_survivor_present::kNoFlipVertex,text.c_str());
+        if(!layerProgram)return false;
+    }
+    const int scale=std::max(1u,source->scale),width=std::clamp<int>(f.widths[screen],256,kNdsMaxAdaptiveWidth);
+    State state;
+    if(!nds_remix_pass::begin_screen(width*scale,192*scale))return false;
+    GLint target{};glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&target);
+    bind(8,source->hasDepth?source->depth:0);
+    if(!draw(f,screen,false,false,source,GLuint(target),width*scale,192*scale,true,nullptr,nullptr,1,0,0,255,layerProgram)||
+       !nds_remix_pass::end_screen(remixPixels[screen],remixLayers[screen]))return false;
+    out={remixPixels[screen].data(),width*scale,192*scale};
+    if(source->hasDepth){out.layers=remixLayers[screen].data();out.scale=source->depthScale;}
+    return true;
+}
+}
+bool nds_survivor_host_remixed(int screen){return nds_remix_pass::has_picture(screen);}
+void nds_survivor_host_remix(const Frame* f){
+    nds_remix_pass::clear_pictures();
+    if(!active||!f||!nds_remix::active()||!nds_compute_host_make_current())return;
+    nds_remix::Picture source[2],shown[2];
+    for(int screen=0;screen<2;++screen){
+        if(!f->native_base[screen])return;
+        if(f->needs_gpu[screen]&&!f->capture){if(!readScreen(*f,screen,source[screen]))return;continue;}
+        // A 2D screen is finished on the CPU, at native size.
+        const int width=std::clamp<int>(f->widths[screen],256,kNdsMaxAdaptiveWidth);
+        remixPixels[screen].assign(size_t(width)*192,0xFF000000u);
+        for(int y=0;y<192;++y)
+            std::copy_n(f->native_base[screen]+y*256,256,remixPixels[screen].data()+y*width+(width-256)/2);
+        source[screen]={remixPixels[screen].data(),width,192};
+    }
+    nds_remix::process_screens(source,shown);
+    for(int screen=0;screen<2;++screen)
+        if(shown[screen].pixels!=source[screen].pixels&&
+           !nds_remix_pass::set_picture(screen,shown[screen].pixels,shown[screen].width,shown[screen].height)){
+            nds_remix_pass::clear_pictures();return;
+        }
+}
+#endif
 bool nds_survivor_host_enabled(){return active;}
 bool nds_survivor_host_start(SDL_Renderer* renderer){
     if(active)return renderer==bottomRenderer;
@@ -183,6 +257,10 @@ void nds_survivor_host_stop(){
         if(!releaseBottomTargets())return;
         for(auto& s:sources)release(s);
         release(scratch);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+        if(layerProgram)glDeleteProgram(layerProgram);
+        layerProgram=0;
+#endif
         glDeleteProgram(programs[0]);glDeleteProgram(programs[1]);glDeleteVertexArrays(1,&vao);glDeleteBuffers(1,&rowsBuffer);glDeleteTextures(1,&layerTexture);glDeleteTextures(1,&objectTexture);glDeleteTextures(1,&fallbackTexture);glDeleteTextures(2,overlayTextures);glDeleteTextures(1,&readTexture);glDeleteFramebuffers(1,&readFbo);
     }
     programs[0]=programs[1]=vao=rowsBuffer=layerTexture=objectTexture=fallbackTexture=readTexture=readFbo=0;overlayTextures[0]=overlayTextures[1]=0;bottomRenderer=nullptr;bottomWidth=bottomHeight=0;bottomIndex=0;uploadedId=uploadedEpoch=0;for(auto& screens:caches)for(auto& cache:screens)cache={};generation.fetch_add(1);
@@ -264,7 +342,7 @@ void blitSurface(const Surface& image,const NdsPresentationLayout& fit,int h) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER,readFbo);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,readTexture,0);
     glBlitFramebuffer(0,0,image.w,image.h,fit.x,h-fit.y,fit.x+fit.width,h-fit.y-fit.height,
-                      GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                      GL_COLOR_BUFFER_BIT,image.h>384 ? GL_LINEAR : GL_NEAREST);
 }
 }
 
@@ -303,6 +381,16 @@ bool nds_survivor_host_present_single(SDL_Window* window,const Frame* f,int widt
     glViewport(0,0,w,h);
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT);
+#if defined(NDS_ENABLE_VISUAL_REMIX)
+    if (mode==Mode::World && nds_remix::active()) {
+        // The title composes this view itself and keeps no layer order, so it
+        // is submitted flat. The other screen is not shown.
+        int pw{},ph{};
+        if (const auto* p=nds_remix::process(0,{surface.pixels.data(),surface.w,surface.h},&pw,&ph)) {
+            surface.w=pw;surface.h=ph;surface.pixels.assign(p,p+size_t(pw)*ph);
+        }
+    }
+#endif
     if (mode==Mode::World) {
         if (overlay) overlay(surface.pixels.data(),surface.w,surface.h);
         blitSurface(surface,area,h);
