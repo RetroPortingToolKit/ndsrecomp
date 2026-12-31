@@ -52,7 +52,7 @@ void nds_compute_host_note_presented_width(uint16_t width);
 
 namespace {
 using nds_survivors::Frame;
-struct Source {GLuint native{},hi{};int width{},height{},hiWidth{},hiHeight{};unsigned scale{};uint64_t identity{},epoch{};uint32_t buffer{};};
+struct Source {GLuint native{},hi{};int width{},height{},hiWidth{},hiHeight{};unsigned scale{};int columns{};uint64_t identity{},epoch{};uint32_t buffer{};};
 std::array<Source,2> sources;
 Source scratch;
 std::atomic<uint64_t> generation{1};
@@ -109,7 +109,7 @@ bool captureSource(Source& s,const Frame& frame){
     if(!cloneTexture(nds_gpu3d_compute_output_texture(),s.native,s.width,s.height,GL_RGBA8UI,width,height))return false;
     GLuint hi=nds_gpu3d_compute_output_texture_hires();s.scale=0;
     if(hi){int hw{},hh{};if(!cloneTexture(hi,s.hi,s.hiWidth,s.hiHeight,GL_RGBA8,hw,hh))return false;s.scale=hw/width;}
-    s.identity=frame.identity;s.buffer=frame.buffer;s.epoch=generation.load();glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);return glGetError()==GL_NO_ERROR;
+    s.columns=nds_gpu3d_projected_width();s.identity=frame.identity;s.buffer=frame.buffer;s.epoch=generation.load();glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);return glGetError()==GL_NO_ERROR;
 }
 Source* findSource(const Frame& f){Source& s=sources[f.buffer&1u];return s.identity==f.identity&&s.buffer==f.buffer&&s.epoch==generation.load()?&s:nullptr;}
 bool upload(const Frame& f,bool native){
@@ -154,7 +154,7 @@ bool draw(const Frame& f,int screen,bool native,bool lowres,Source* source,GLuin
     glUniform1f(9,float(opacity)/255.0f);
 #ifdef NDS_SINGLE_SCREEN
     const auto tile=single_view::backdrop();
-    glUniform2f(10,(!native && screen==1) ? tile.period : 0.f,float(tile.polygon));
+    glUniform3f(10,(!native && screen==1) ? tile.period : 0.f,float(tile.polygon),float(source?source->columns:0));
 #endif
     glDrawArrays(GL_TRIANGLES,0,3);glDisable(GL_SCISSOR_TEST);return glGetError()==GL_NO_ERROR;
 }

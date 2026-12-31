@@ -164,6 +164,9 @@ void nds_gpu3d_sync_display_frame();
 // compositor; wide_line exposes the complete enhanced surface.
 bool nds_gpu3d_set_output_width(uint16_t width);
 uint16_t nds_gpu3d_output_width();
+// Centred columns the displayed frame has geometry for. Narrower than the
+// output width only while a frame saved at a narrower width is on screen.
+uint16_t nds_gpu3d_projected_width();
 // Asserted every frame by the title-patch layer (title_patches.cpp) once it
 // has verified its guest-side wide-frustum words are resident. While set, the
 // engine stops rescaling clip X and maps every guest viewport linearly across

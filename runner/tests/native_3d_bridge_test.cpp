@@ -243,6 +243,7 @@ void state_from_another_raster_width(uint16_t stored, uint16_t running) {
     load(displayed);
     expect(nds_gpu3d_output_width() == running, "loading keeps the running raster width");
     expect_scene(visible, "first picture after a load is in proportion");
+    expect(nds_gpu3d_projected_width() == visible, "the displayed frame names its own columns");
     expect(captured() == picture, "display capture reads the same 256 columns after a load");
     // The render thread may be reading the device when a state replaces it.
     start(running); nds_gpu3d_use_soft_renderer(true);
@@ -278,6 +279,7 @@ void state_from_another_raster_width(uint16_t stored, uint16_t running) {
     expect(captured() == last_picture, "a begun frame keeps its 256 columns");
     scene(); op(0x50, {0}); render_pending();
     expect_scene(running, "frames after the load fill the running width");
+    expect(nds_gpu3d_projected_width() == running, "a new frame has every column");
     const auto later = presented();
     const auto settled = save();
     start(running);

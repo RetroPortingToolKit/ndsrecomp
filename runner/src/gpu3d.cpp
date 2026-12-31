@@ -1681,6 +1681,15 @@ uint16_t nds_gpu3d_output_width() {
     return static_cast<uint16_t>(g_nds.GPU.GPU3D.GetRenderWidth());
 }
 
+uint16_t nds_gpu3d_projected_width() {
+#if defined(NDS_NATIVE_3D)
+    return static_cast<uint16_t>(std::min<uint32_t>(
+        g_native_3d.Display().width, g_nds.GPU.GPU3D.GetRenderWidth()));
+#else
+    return nds_gpu3d_output_width();
+#endif
+}
+
 void nds_gpu3d_set_guest_wide_projection(bool enabled) {
     g_nds.GPU.GPU3D.SetGuestWideProjection(enabled);
 #if defined(NDS_NATIVE_3D)
