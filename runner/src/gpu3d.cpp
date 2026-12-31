@@ -72,6 +72,28 @@ void native_3d_latch() {
     nds_native_3d_raster(g_native_3d.Display(), g, g.GetGuestWideProjection());
     nds_native_3d_latch_registers(g);
 }
+// The raster width belongs to the running host, never to a loaded state. The
+// wide-projection flag follows the state: it describes the guest code restored
+// with it, and the title patch derives it again at the next frame start.
+void native_3d_resume_presentation() {
+    auto& g = g_nds.GPU.GPU3D;
+    const bool guest_wide = g_native_3d.GuestWideProjection();
+    g.SetGuestWideProjection(guest_wide);
+    const auto width = static_cast<uint16_t>(g.GetRenderWidth());
+    if (g_native_3d.OutputWidth() == width) return;
+    g_native_3d.SetPresentation(width, guest_wide);
+    if (!g.RenderNumPolygons) return;
+    // The device holds the displayed frame at the columns of the stored width.
+    // Place it again with no render thread reading it. The latched registers
+    // and the abort flag are part of the restored display and stay.
+    auto* soft = dynamic_cast<melonDS::SoftRenderer*>(&g.GetCurrentRenderer());
+    const bool threaded = soft && soft->IsThreaded();
+    if (threaded) soft->SetThreaded(false, g_nds.GPU);
+    const bool abort = g.AbortFrame;
+    nds_native_3d_raster(g_native_3d.Display(), g, guest_wide);
+    g.AbortFrame = abort;
+    if (threaded) soft->SetThreaded(true, g_nds.GPU);
+}
 #endif
 #if defined(NDS_USE_NATIVE_GL)
 // Survives host renderer/HD-scale reconstruction; only guest reset/load or a
@@ -1174,6 +1196,7 @@ bool gpu3d_savestate_import(const NdsGpu3dSaveState& in,
     g_nds.ARM9Timestamp = in.arm9_timestamp;
 #if defined(NDS_NATIVE_3D)
     if (!g_native_3d.Load(in.native_geometry, error)) return false;
+    native_3d_resume_presentation();
 #endif
 
     // Flat VRAM, texture cache entries, framebuffers and every GL object are

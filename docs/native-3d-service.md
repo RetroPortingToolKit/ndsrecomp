@@ -26,6 +26,14 @@ banks. Load validates the stream before replacing live state; host command/mesh
 caches are cleared rather than serialized. States from different geometry
 implementations are intentionally incompatible.
 
+The raster width belongs to the running host, not to a state. Each frame keeps
+the width it was projected for, and the raster hand-off centres it in the running
+width, so the middle 256 columns, geometry counts and test results of a frame
+begun before a save do not change. A frame saved at a narrower width has no
+geometry outside that view; the next frame the guest begins fills the running
+width. The guest-wide projection flag is restored with the guest code it
+describes.
+
 Windows SDL3 Native/Performance builds automatically select GPU-resident display
 when the renderer supports Direct3D/OpenGL sharing. CPU scanline work produces
 compact OBJ/window metadata or general 2D survivors independently for each row;

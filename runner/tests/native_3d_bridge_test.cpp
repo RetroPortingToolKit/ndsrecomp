@@ -5,11 +5,13 @@
 #include "savestate.h"
 #include "vram.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // The production batch entry point links the normal Main-RAM window. These
 // focused checks use register/native-operation ingress and need no guest RAM.
@@ -151,12 +153,171 @@ void rendered_capture_and_pending_swap_roundtrip() {
     expect(nds_gpu3d_capture_line(96)[128] == red,
            "loading a displayed native frame immediately rebuilds its raster capture");
 }
+
+constexpr uint32_t kRed = 0x001Fu, kGreen = 0x03E0u, kBlue = 0x7C00u;
+void quad(uint32_t color, int left, int right) {
+    op(0x10, {0}); op(0x15); op(0x10, {2}); op(0x15);
+    op(0x60, {0xBFFF0000u});
+    op(0x29, {(31u << 16) | (1u << 6) | (1u << 7)});
+    op(0x20, {color}); op(0x40, {1});
+    for (auto [x, y] : {std::pair{left, -1024}, {right, -1024}, {right, 1024}, {left, 1024}})
+        op(0x23, {xy(int16_t(x), int16_t(y)), 0});
+}
+// Columns of one colour on the middle line, relative to the raster's centre.
+struct Extent {
+    int first{}, last{};
+    bool near(int a, int b) const { return std::abs(first - a) <= 1 && std::abs(last - b) <= 1; }
+};
+Extent extent(uint32_t color) {
+    const int width = nds_gpu3d_output_width();
+    const uint32_t wanted = ((color & 31u) ? 0x3Fu : 0u) | ((color & 0x3E0u) ? 0x3F00u : 0u) |
+        ((color & 0x7C00u) ? 0x3F0000u : 0u);
+    const auto* line = nds_gpu3d_wide_line(96);
+    Extent out{width, -width};
+    for (int x = 0; x < width; ++x) if ((line[x] >> 24) && (line[x] & 0x3F3F3Fu) == wanted) {
+        out.first = std::min(out.first, x - width / 2); out.last = std::max(out.last, x - width / 2);
+    }
+    return out;
+}
+std::vector<uint32_t> captured() {
+    std::vector<uint32_t> out;
+    for (int y = 0; y < 192; ++y) {
+        const auto* line = nds_gpu3d_capture_line(y);
+        out.insert(out.end(), line, line + 256);
+    }
+    return out;
+}
+std::vector<uint32_t> presented() {
+    std::vector<uint32_t> out;
+    for (int y = 0; y < 192; ++y) {
+        const auto* line = nds_gpu3d_wide_line(y);
+        out.insert(out.end(), line, line + nds_gpu3d_output_width());
+    }
+    return out;
+}
+void start(uint16_t width) {
+    nds_gpu3d_reset();
+    nds_gpu3d_use_soft_renderer(false);
+    nds_gpu3d_set_guest_wide_projection(false);
+    expect(nds_gpu3d_set_output_width(width), "test raster width is accepted");
+    nds_gpu3d_reset();
+    nds_gpu3d_set_power((1u << 2) | (1u << 3));
+}
+// 1024 units of x are 32 columns at every width. Red is centred, green lies
+// between the 256 and 288 column views, blue reaches past the 288 column view.
+void scene() { quad(kRed, -1024, 1024); quad(kGreen, 4160, 4480); quad(kBlue, -6400, -4352); }
+void expect_scene(int width, const char* message) {
+    expect(extent(kRed).near(-32, 31), message);
+    expect(extent(kGreen).near(130, 139), message);
+    expect(extent(kBlue).near(std::max(-200, -width / 2), -137), message);
+}
+
+void state_from_another_raster_width(uint16_t stored, uint16_t running) {
+    const int visible = std::min(stored, running);
+    start(stored);
+    scene(); op(0x50, {0}); render_pending();
+    expect_scene(stored, "the stored width draws its own scene");
+    const auto picture = captured();
+    const auto displayed = save();
+    // A submitted frame, and behind it one the guest has only begun.
+    quad(kGreen, -1024, 1024); quad(kBlue, -4480, -4160); op(0x50, {0});
+    const auto pending = save();
+    render_pending();
+    const auto next_picture = captured();
+    scene();
+    op(0x40, {3}); op(0x20, {kGreen});  // half of a quad strip
+    op(0x23, {xy(-2048, -1024), 0}); op(0x23, {xy(-2048, 1024), 0});
+    op(0x70, {xy(4300, -100), xy(-100, 100), xy(200, 200)});
+    const auto begun_counts = nds_gpu3d_read(0x04000604u, 4);
+    const auto begun_status = nds_gpu3d_read(0x04000600u, 4);
+    const auto begun = save();
+    auto finish = [] {
+        op(0x23, {xy(-1536, -1024), 0}); op(0x23, {xy(-1536, 1024), 0});
+    };
+    finish();
+    const auto finished_counts = nds_gpu3d_read(0x04000604u, 4);
+    op(0x50, {0}); render_pending();
+    const auto last_picture = captured();
+
+    start(running);
+    load(displayed);
+    expect(nds_gpu3d_output_width() == running, "loading keeps the running raster width");
+    expect_scene(visible, "first picture after a load is in proportion");
+    expect(captured() == picture, "display capture reads the same 256 columns after a load");
+    // The render thread may be reading the device when a state replaces it.
+    start(running); nds_gpu3d_use_soft_renderer(true);
+    load(displayed);
+    nds_gpu3d_use_soft_renderer(false); nds_gpu3d_vcount215();
+    expect_scene(visible, "a load under the threaded raster is in proportion");
+    expect(captured() == picture, "a load under the threaded raster keeps its 256 columns");
+    const auto resaved = save();
+    const auto first = presented();
+    nds_gpu3d_reset(); load(resaved);
+    expect(presented() == first, "a state saved right after a load draws the same picture");
+    start(stored); load(resaved);
+    expect_scene(stored, "a resaved frame is whole again at its first width");
+    expect(captured() == picture, "a resaved frame keeps its 256 columns");
+
+    start(running);
+    load(pending);
+    expect_scene(visible, "displayed frame of a state with a pending swap is in proportion");
+    render_pending();
+    expect(extent(kGreen).near(-32, 31) && extent(kBlue).near(-140, -131),
+           "a frame submitted before the save is in proportion after it");
+    expect(captured() == next_picture, "a submitted frame keeps its 256 columns");
+
+    start(running);
+    load(begun);
+    expect(nds_gpu3d_read(0x04000604u, 4) == begun_counts, "geometry counts of a begun frame survive");
+    expect((nds_gpu3d_read(0x04000600u, 4) & 2u) == (begun_status & 2u), "box test result survives");
+    finish();
+    expect(nds_gpu3d_read(0x04000604u, 4) == finished_counts, "a begun frame continues with equal counts");
+    op(0x50, {0}); render_pending();
+    expect(extent(kRed).near(-32, 31) && extent(kGreen).near(-64, 139),
+           "a begun frame is in proportion after the load");
+    expect(captured() == last_picture, "a begun frame keeps its 256 columns");
+    scene(); op(0x50, {0}); render_pending();
+    expect_scene(running, "frames after the load fill the running width");
+    const auto later = presented();
+    const auto settled = save();
+    start(running);
+    scene(); op(0x50, {0}); render_pending();
+    expect(presented() == later, "later frames equal a run that never loaded a state");
+    load(settled);
+    expect(presented() == later && save().native_geometry == settled.native_geometry &&
+               save().device == settled.device,
+           "a state of the running width loads bit-identically");
+}
+
+void wide_projection_follows_the_restored_guest() {
+    for (const bool wide : {true, false}) {
+        start(448);
+        nds_gpu3d_set_guest_wide_projection(wide);
+        triangle(0x001Fu); render_pending();
+        const auto state = save();
+        for (const uint16_t width : {uint16_t(448), uint16_t(320)}) {
+            start(width);
+            nds_gpu3d_set_guest_wide_projection(!wide);
+            load(state);
+            expect(nds_gpu3d_guest_wide_projection() == wide,
+                   "the flag matches the restored guest code until the title derives it again");
+            expect(nds_gpu3d_output_width() == width, "the width stays with the host");
+            expect(save().native_geometry == state.native_geometry || width != 448,
+                   "an equal width restores the same geometry state");
+        }
+    }
+    start(256);
+}
 }  // namespace
 
 int main() {
     try {
         poll_irq_and_partial_command_roundtrip();
         rendered_capture_and_pending_swap_roundtrip();
+        state_from_another_raster_width(288, 684);
+        state_from_another_raster_width(684, 288);
+        state_from_another_raster_width(288, 288);
+        wide_projection_follows_the_restored_guest();
         nds_gpu2d_shutdown_workers();
         std::puts("native production capture, polling/IRQ and current-build bridge savestate passed");
         return 0;
