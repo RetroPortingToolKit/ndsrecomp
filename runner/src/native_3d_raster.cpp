@@ -25,7 +25,10 @@ void nds_native_3d_raster(const nds_native_3d::Frame& submitted,
     auto* vertices = g.VertexRAM + 6144;
     auto* polygons = g.PolygonRAM + 2048;
     // A frame projected for another raster width keeps its own scale and is
-    // centred in this one, so its middle 256 columns hold the same pixels.
+    // centred in this one. In a wider raster its middle 256 columns hold the
+    // same pixels. In a narrower one Crop cuts polygons at the new edges: the
+    // new vertices are rounded, so a polygon that crosses an edge can differ
+    // slightly inside those columns, and one cut to more than 10 points is dropped.
     const int width = static_cast<int>(g.GetRenderWidth());
     const int projected = static_cast<int>(submitted.width);
     nds_native_3d::Frame cropped;
