@@ -1,11 +1,10 @@
 """Common portable release payload checks and verified ZIP writing."""
 import hashlib
 import re
-import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 import zipfile
-from .platform_core import write_mapped_zip
+from .platform_core import imports, stage_runtime_files, write_mapped_zip
 
 
 def sha256(path):
@@ -91,8 +90,7 @@ def stage_runtime_dlls(stage, runtime_bin, backends):
     for name in files:
         if (stage / name).exists() or (stage / name).is_symlink():
             raise ValueError(f"Runtime stage already contains {name}")
-    for name, source in files.items():
-        shutil.copy2(source, stage / name)
+    stage_runtime_files(stage, files)
     return list(files)
 
 
@@ -124,8 +122,7 @@ def check_pe_dependencies(files, objdump, embedded_python=False):
     for name, path in files.items():
         if Path(name).suffix.lower() not in {".exe", ".dll", ".pyd"}:
             continue
-        report = subprocess.check_output([str(objdump), "-p", str(path)], text=True, stderr=subprocess.STDOUT)
-        for dependency in re.findall(r"DLL Name:\s*(\S+)", report, re.IGNORECASE):
+        for dependency in imports(path, objdump, stderr=subprocess.STDOUT):
             lower = dependency.casefold()
             if lower in WINDOWS_SYSTEM_DLLS or lower.startswith(("api-ms-win-", "ext-ms-win-")):
                 continue
