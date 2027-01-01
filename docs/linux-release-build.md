@@ -71,7 +71,8 @@ short list of system libraries (`tools/nds_tools/elf.py`), run paths stay
 inside the package, and symbol versions do not pass the floor. It then
 extracts the finished file and compares every byte with the stage. The
 AppImage runtime and appimagetool are fixed releases with known digests
-(`tools/nds_tools/appimage/__init__.py`).
+in `tools/nds_tools/appimage/__init__.py` and the pinned platform core's
+`linux/appimage.py` respectively.
 
 Notices follow the actual owner of each file. Files installed by the
 distribution are looked up with `dpkg`; SDL3, built from source, must have its

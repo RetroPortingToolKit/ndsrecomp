@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+from .platform_core import prepend_path
 
 WINDOWS = os.name == 'nt'
 
@@ -34,7 +35,7 @@ def tool(compiler, name):
         return Path(compiler)/executable(name)
     path = os.environ.get('PATH', os.defpath)
     if str(compiler) not in path.split(os.pathsep):
-        path = str(compiler)+os.pathsep+path
+        path = prepend_path({'PATH': path}, compiler)['PATH']
     found = shutil.which(name, path=path)
     if not found:
         raise ValueError(f'The Linux build needs {name} beside the compiler or on PATH')

@@ -65,8 +65,8 @@ relative payload names, excludes private images/saves/generated material, and
 checks archived content hashes. Supply `--objdump <path>` to check Windows
 DLL dependency closure. Title-specific bank, license, dependency and overlay
 cache checks run before it. On Linux `tools/nds.py package` writes an AppImage
-instead: `nds_tools/appimage` checks and lays out the stage, and
-`tools/package_appimage.sh` is its final write primitive. See
+instead. The engine checks and lays out the stage in `nds_tools/appimage`.
+The pinned platform core writes the AppImage. See
 [linux-release-build.md](linux-release-build.md).
 
 Run `python tools/test_shared_title_tools.py` and
