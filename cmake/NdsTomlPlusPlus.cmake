@@ -17,10 +17,6 @@ set(NDSRECOMP_TOMLPP_DIR "${CMAKE_CURRENT_LIST_DIR}/../recompiler/third_party"
     CACHE INTERNAL "Directory holding the staged toml++ single header")
 
 function(_ndsrecomp_stage_tomlpp destination)
-    if(EXISTS "${destination}")
-        return()
-    endif()
-
     if(NDSRECOMP_TOMLPP_HEADER)
         if(NOT EXISTS "${NDSRECOMP_TOMLPP_HEADER}")
             message(FATAL_ERROR
@@ -31,6 +27,13 @@ function(_ndsrecomp_stage_tomlpp destination)
         message(STATUS "ndsrecomp: staged toml++ from "
                        "${NDSRECOMP_TOMLPP_HEADER}")
         return()
+    endif()
+
+    if(EXISTS "${destination}")
+        file(SHA256 "${destination}" digest)
+        if(digest STREQUAL NDSRECOMP_TOMLPP_SHA256)
+            return()
+        endif()
     endif()
 
     message(STATUS
