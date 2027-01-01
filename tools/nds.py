@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nds_tools import title, application, dependencies, host, pgo, shards
-from nds_tools.platform_core import cmake_compilers
+from nds_tools.platform_core import build_command, cmake_compilers, configure_command
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -78,7 +78,7 @@ def build_once(args):
         raise ValueError(f'A {"MinGW" if host.WINDOWS else "GCC"} toolchain is required; supply --toolchain-bin')
     compiler = compiler.resolve()
     cmake, ninja = host.tool(compiler, 'cmake'), host.tool(compiler, 'ninja')
-    flags = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={ninja}',
+    flags = [f'-DCMAKE_MAKE_PROGRAM={ninja}',
              *cmake_compilers(bin_dir=compiler, cc=host.executable('gcc'), cxx=host.executable('g++')),
              f'-DNDS_BUILD_PROFILE={args.profile}',
              f'-DPython3_EXECUTABLE={sys.executable}', f'-DNDSRECOMP_COMPILE_JOBS={args.jobs}', '-DNDSRECOMP_LINK_JOBS=1',
@@ -91,9 +91,9 @@ def build_once(args):
     maps=' '.join(f'"-ffile-prefix-map={p}=."' for p in [ENGINE, manifest.parent, out])
     flags += [f'-DCMAKE_C_FLAGS={maps}', f'-DCMAKE_CXX_FLAGS={maps}']
     generation = out/'generation'; banks = out/'banks'
-    run([cmake,'-S',ENGINE/'tools'/'title-build','-B',generation,*flags,
-         f'-DNDS_TITLE_MANIFEST={manifest}',f'-DNDS_TITLE_ROM={args.rom.resolve()}',f'-DNDS_TITLE_OUTPUT={banks}'])
-    run([cmake,'--build',generation,'--target','nds_generate_banks','--parallel',str(args.jobs)])
+    run(configure_command(cmake, ENGINE/'tools'/'title-build', generation, [*flags,
+         f'-DNDS_TITLE_MANIFEST={manifest}',f'-DNDS_TITLE_ROM={args.rom.resolve()}',f'-DNDS_TITLE_OUTPUT={banks}']))
+    run(build_command(cmake, generation, 'nds_generate_banks', jobs=args.jobs))
     recompiler = generation/'recompiler'/host.executable('nds_recompile')
     bios=out/'bios-code'; bios.mkdir(exist_ok=True)
     for bank, config, image in [('freebios_arm9','freebios9.toml','drastic_bios_arm9.bin'),
@@ -154,17 +154,17 @@ def build_once(args):
         runtime_flags += ['-DNDS_ARM9_DYNARMIC_ROOT=','-DNDS_NATIVE_CPU=OFF','-DNDS_ARM7_NATIVE=OFF',
                           '-DNDS_NATIVE_CONTROL=OFF','-DNDS_ARM9_OBSERVATION_SERVICE=OFF',
                           '-DNDS_OFFLINE_ARM7=OFF','-DNDS_WHOLE_ASSETS=OFF']
-    run([cmake,'-S',ENGINE/'runner','-B',runner,*flags,f'-DNDS_GENERATED_DIR={bios}',
+    run(configure_command(cmake, ENGINE/'runner', runner, [*flags,f'-DNDS_GENERATED_DIR={bios}',
          '-DNDS_BOOTSTRAP_FIRMWARE=ON',f'-DNDS_TITLE_BANK_DIR={"" if firmware else banks/"recomp"}',
          f'-DNDS_FUNCTION_NATIVE_DIR={functions}',
          f'-DNDS_FUNCTION_NATIVE_NO_MAP={"ON" if no_functions == "no usable function map" else "OFF"}',
          f'-DNDS_RETAIL_BIOS_BANKS={"ON" if args.bios_dir and not firmware else "OFF"}',
-         f'-DNDS_TITLE_ROM_SHA1={data["game"]["sha1"]}','-DNDS_SDL_BACKEND=SDL3',*runtime_flags])
-    run([cmake,'--build',runner,'--target','nds_runner','--parallel',str(args.jobs)])
+         f'-DNDS_TITLE_ROM_SHA1={data["game"]["sha1"]}','-DNDS_SDL_BACKEND=SDL3',*runtime_flags]))
+    run(build_command(cmake, runner, 'nds_runner', jobs=args.jobs))
     app=out/'app'; boxart=data.get('launcher',{}).get('boxart')
     app_flags=[f'-DNDS_TITLE_BOXART={title.relative(manifest.parent,boxart)}'] if boxart else []
-    run([cmake,'-S',ENGINE/'launcher'/'app','-B',app,*flags,f'-DNDS_TITLE_MANIFEST={manifest}',*app_flags])
-    run([cmake,'--build',app,'--target','nds-recomp','--parallel',str(args.jobs)])
+    run(configure_command(cmake, ENGINE/'launcher'/'app', app, [*flags,f'-DNDS_TITLE_MANIFEST={manifest}',*app_flags]))
+    run(build_command(cmake, app, 'nds-recomp', jobs=args.jobs))
     identity={'profile':args.profile,'ipo':ipo,'pgo':mode,'title_sha1':data['game']['sha1'],
               'local_main':audit_main,'declared_engine_pin':audit_pin,'manifest_sha256':audit_manifest,
               'engine':subprocess.check_output(['git','-C',str(ENGINE),'rev-parse','HEAD'],text=True).strip(),
