@@ -542,3 +542,12 @@ the screen components.
   now publishes only the polygons which got an entry. A frame that needs more
   loses the last polygons binned instead of corrupting the picture.
 - `MaxWorkTiles` stops at 2^21, the number of entries a descriptor can name.
+
+## 0028-native-gl-display-ownership.patch
+
+2027-01-01. The OpenGL renderer keeps the native and scaled output textures
+together with their framebuffers. Each LCD frame can retain the pair it
+observed while later draws use a free pair. Rotation happens on the same GL
+context before either a normal draw or a software clear-bitmap upload. A
+resize leaves previously published images intact. CPU readback still uses
+the current native texture and guest capture still uses its integer renderer.

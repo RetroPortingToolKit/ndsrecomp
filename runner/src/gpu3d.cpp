@@ -815,6 +815,17 @@ bool nds_gpu3d_compute_runtime_failed() {
 #endif
 }
 
+#if defined(NDS_USE_NATIVE_GL)
+NdsRetainedDisplay nds_gpu3d_retain_output() {
+    auto& gpu = g_nds.GPU.GPU3D;
+    auto* renderer = dynamic_cast<NdsAcceleratedRenderer*>(&gpu.GetCurrentRenderer());
+    if (!renderer) return {};
+    const uint32_t hi = renderer->GetHiResTexture();
+    return {renderer->RetainOutput(), renderer->GetLowResTexture(), hi,
+            static_cast<int>(gpu.GetRenderWidth()), hi ? unsigned(renderer->GetScaleFactor()) : 0u};
+}
+#endif
+
 uint32_t nds_gpu3d_compute_output_texture() {
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     auto* renderer = dynamic_cast<NdsAcceleratedRenderer*>(

@@ -33,11 +33,7 @@ std::string hex(uint32_t value) {
     return text;
 }
 
-#if defined(NDS_OFFLINE_ARM7)
-constexpr bool kInlineStores = false;
-#else
-constexpr bool kInlineStores = true;
-#endif
+bool offline_selected = false;
 constexpr NdsCpu kCpus[] = {NDS_ARM9, NDS_ARM7};
 int bus_cpu(NdsCpu cpu) { return cpu == NDS_ARM7 ? 7 : 9; }
 bool active_is(NdsCpu cpu) { return g_nds_active == cpu; }
@@ -161,7 +157,7 @@ void sweep(NdsCpu cpu, bool stores = true, uint32_t end = 1u << 20) {
         check(mem[index].read == host, "read entry " + hex(address));
         const NdsWritePage* page = NDS_WRITE_PAGES(mem)[index];
         check(mem[index].write == (page ? host : 0u), "write entry and its duties " + hex(address));
-        const bool expected = kInlineStores && ram && address != 0x027E0000u &&
+        const bool expected = !offline_selected && ram && address != 0x027E0000u &&
             !nds_page_protected(bus_page_cell(bus_cpu(cpu), address));
         check((page != nullptr) == expected, "write entry " + hex(address));
         if (ram) {
@@ -180,7 +176,8 @@ void sweep(NdsCpu cpu, bool stores = true, uint32_t end = 1u << 20) {
             else write_hit<uint8_t>(mem, *page, address, 0x001u, 0u);
         }
     }
-    check(reads > 4000u && (writes > 4000u) == kInlineStores, "tables are in use");
+    check(reads > 4000u && (offline_selected ? writes == 0u : writes > 4000u), "tables are in use");
+    if (end == NDS_GUEST_PAGES) check(writes == nds_inline_store_pages(cpu), "write page count");
 }
 void refresh_and_sweep(NdsCpu cpu) {
     nds_page_tables_refresh(cpu);
@@ -196,9 +193,9 @@ bool any_entry(NdsCpu cpu) {
 }  // namespace
 
 #if defined(NDS_OFFLINE_ARM7)
-// The services themselves stay off; only the build differs.
+// During bootstrap the service may be selected but not active yet.
 bool nds_offline_arm7_active() { return false; }
-bool nds_offline_arm7_selected() { return false; }
+bool nds_offline_arm7_selected() { return offline_selected; }
 bool nds_offline_arm7_try_takeover(uint64_t, std::string*) { return false; }
 void nds_offline_arm7_advance(uint64_t) {}
 uint64_t nds_offline_arm7_next_event(uint64_t) { return UINT64_MAX; }
@@ -261,14 +258,14 @@ int main() {
         }
         return entries;
     };
-    const int aliases = kInlineStores ? int(0x01000000u / kNdsMainRamBytes) : 0;
+    const int aliases = int(0x01000000u / kNdsMainRamBytes);
     check(written_by(NDS_ARM9) == aliases && written_by(NDS_ARM7) == aliases, "entries at first");
     nds_protect_page(cell);   // as the ARM7 JIT does, with the ARM9's tables in use
     check(written_by(NDS_ARM9) == 0 && written_by(NDS_ARM7) == 0, "gone at once for both CPUs");
     place(kTcm[2]);
     for (NdsCpu cpu : kCpus) refresh_and_sweep(cpu);
     check(written_by(NDS_ARM9) == 0 && written_by(NDS_ARM7) == 0, "and after a remap");
-    check(kInlineStores == (nds_page_table(NDS_ARM9)[0x02006000u >> 12].write != 0u),
+    check(nds_page_table(NDS_ARM9)[0x02006000u >> 12].write != 0u,
           "the next page keeps its entry");
 
     context = "new backing";
@@ -279,6 +276,13 @@ int main() {
         refresh_and_sweep(cpu);
         check(first[cpu] == nds_page_table(cpu), "tables never move");
     }
+
+#if defined(NDS_OFFLINE_ARM7)
+    context = "offline sound selected before takeover";
+    offline_selected = true;
+    bus_init();
+    for (NdsCpu cpu : kCpus) refresh_and_sweep(cpu);
+#endif
 
     if (failures) { std::fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     std::puts("guest_pages_test: all checks passed");

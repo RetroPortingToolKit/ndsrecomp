@@ -1,6 +1,8 @@
 #include "../../src/display_limits.h"
 /*
     Copyright 2016-2024 melonDS team
+    Modified 2027-01-01 by ndsrecomp: retained display textures.
+    See patches/0028-native-gl-display-ownership.patch.
     Modified 2026-11-12 by ndsrecomp: depth-equality reference resources and
     optional texture-barrier entry point. See patches/0025-native-gl-depth-equality.patch.
     Modified 2026-10-18 by ndsrecomp: common renderer interface, adaptive
@@ -33,6 +35,19 @@ namespace melonDS
 {
 class GPU;
 
+// A completed pair can be held by both LCDs while a new frame is drawn.
+// All ownership changes, including final release, run on the GL thread.
+struct GLDisplayOutput
+{
+    GLDisplayOutput(int width, int scale);
+    ~GLDisplayOutput();
+    GLDisplayOutput(const GLDisplayOutput&) = delete;
+    GLDisplayOutput& operator=(const GLDisplayOutput&) = delete;
+
+    GLuint NativeTexture {}, NativeFramebuffer {};
+    GLuint HiResTexture {}, HiResFramebuffer {};
+};
+
 class GLRenderer : public Renderer3D
 {
 public:
@@ -47,8 +62,9 @@ public:
     void SetScaleFactor(int scale) noexcept;
     [[nodiscard]] bool GetBetterPolygons() const noexcept { return BetterPolygons; }
     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
-    [[nodiscard]] GLuint GetLowResTexture() const noexcept { return DownScaleBufferTex; }
-    [[nodiscard]] GLuint GetHiResTexture() const noexcept { return SoftwareFrame ? 0 : HiResOutputTex; }
+    [[nodiscard]] GLuint GetLowResTexture() const noexcept { return Outputs[0] ? Outputs[0]->NativeTexture : 0; }
+    [[nodiscard]] GLuint GetHiResTexture() const noexcept { return !SoftwareFrame && Outputs[0] ? Outputs[0]->HiResTexture : 0; }
+    [[nodiscard]] std::shared_ptr<const GLDisplayOutput> RetainOutput() const noexcept { return Outputs[0]; }
 
     void VCount144(GPU& gpu) override {};
     void RenderFrame(GPU& gpu) override;
@@ -172,11 +188,13 @@ private:
     GLuint ColorBufferTex {}, DepthBufferTex {}, AttrBufferTex {};
     GLuint EqualDepthTex {};
     TextureBarrierProc TextureBarrier = nullptr;
-    GLuint DownScaleBufferTex {};
+    void AcquireOutput();
+    // The active target and at most two frames of CPU scanlines.
+    std::array<std::shared_ptr<GLDisplayOutput>, 3> Outputs {};
     GLuint PixelbufferID {};
 
-    GLuint MainFramebuffer {}, DownscaleFramebuffer {};
-    GLuint PackShader {}, HiResShader {}, HiResOutputTex {}, HiResFramebuffer {};
+    GLuint MainFramebuffer {};
+    GLuint PackShader {}, HiResShader {};
     bool UploadsInitialized = false, SoftwareFrame = false;
     std::unique_ptr<SoftRenderer> CaptureRenderer;
     u32 Framebuffer[kNdsMaxAdaptiveWidth*192] {};
