@@ -4,39 +4,29 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import urllib.request
 
 from .. import elf, release
+from ..platform_core import appimage as packer
 
 # Fixed release tags, never "continuous": those files are rebuilt in place.
 # The runtime is pinned too, so appimagetool never fetches one itself.
-TOOLS = {
-    'appimagetool-x86_64.AppImage': (
-        'https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage',
-        'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'),
-    'runtime-x86_64': (
-        'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64',
-        '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d'),
-}
+RUNTIME = (
+    'runtime-x86_64',
+    'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64',
+    '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d',
+)
+TOOLS = {name: (url, digest) for name, url, digest in (packer.APPIMAGETOOL, RUNTIME)}
 PROGRAMS = ('nds-recomp', 'nds_runner')
 
 
 def tools(build):
+    """Refuse modified cached tools before the shared packer can replace them."""
     folder = Path(build)/'downloads'
-    folder.mkdir(parents=True, exist_ok=True)
-    result = {}
-    for name, (url, digest) in TOOLS.items():
+    for name, (_, digest) in TOOLS.items():
         path = folder/name
-        if not path.is_file():
-            print(f'[package] fetching pinned {name}', flush=True)
-            partial = folder/(name+'.part')
-            urllib.request.urlretrieve(url, partial)
-            partial.replace(path)
-        if release.sha256(path) != digest:
+        if path.is_file() and release.sha256(path) != digest:
             raise ValueError(f'Dependency digest mismatch: {name}')
-        path.chmod(0o755)
-        result[name] = path
-    return result
+    return folder
 
 
 def icon(artwork, destination):
@@ -133,12 +123,6 @@ def write(engine, build, stage, archive, data, objdump, artwork=None):
           + ', '.join(f'{family} {version}' for family, version in floor.items()), flush=True)
     work = build/'appimage'
     folder = app_dir(stage, work/'AppDir', data, artwork)
-    selected = tools(build)
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    environment = {**os.environ, 'APPDIR': str(folder),
-                   'APPIMAGETOOL_BIN': str(selected['appimagetool-x86_64.AppImage'])}
-    subprocess.run(['bash', '-euo', 'pipefail', '-c', 'source "$1"; nds_package_appimage "$2" --runtime-file "$3"',
-                    'package', str(Path(engine)/'tools/package_appimage.sh'), str(archive.resolve()),
-                    str(selected['runtime-x86_64'])], env=environment, check=True)
+    packer.package(tools(build), folder, archive, runtime=RUNTIME)
     verify(archive, folder, work/'verify')
     return release.sha256(archive)

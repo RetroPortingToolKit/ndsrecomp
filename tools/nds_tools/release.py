@@ -5,6 +5,7 @@ import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
 import zipfile
+from .platform_core import write_mapped_zip
 
 
 def sha256(path):
@@ -56,11 +57,7 @@ def write_archive(out, files, extra=None):
             raise ValueError(f"Missing release input: {path}")
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(out, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for name, path in sorted(files.items()):
-            archive.write(path, name)
-        for name, data in sorted(extra.items()):
-            archive.writestr(name, data)
+    write_mapped_zip(out, sorted(files.items()), sorted(extra.items()))
     with zipfile.ZipFile(out) as archive:
         if archive.testzip() is not None or set(archive.namelist()) != set(names):
             raise ValueError("Package integrity check failed")

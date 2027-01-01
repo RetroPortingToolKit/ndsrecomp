@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nds_tools import title, application, dependencies, host, pgo, shards
+from nds_tools.platform_core import cmake_compilers
 
 ENGINE = Path(__file__).resolve().parents[1]
 
@@ -77,8 +78,9 @@ def build_once(args):
         raise ValueError(f'A {"MinGW" if host.WINDOWS else "GCC"} toolchain is required; supply --toolchain-bin')
     compiler = compiler.resolve()
     cmake, ninja = host.tool(compiler, 'cmake'), host.tool(compiler, 'ninja')
-    flags = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={ninja}', f'-DCMAKE_C_COMPILER={compiler/host.executable("gcc")}',
-             f'-DCMAKE_CXX_COMPILER={compiler/host.executable("g++")}', f'-DNDS_BUILD_PROFILE={args.profile}',
+    flags = ['-G', 'Ninja', f'-DCMAKE_MAKE_PROGRAM={ninja}',
+             *cmake_compilers(bin_dir=compiler, cc=host.executable('gcc'), cxx=host.executable('g++')),
+             f'-DNDS_BUILD_PROFILE={args.profile}',
              f'-DPython3_EXECUTABLE={sys.executable}', f'-DNDSRECOMP_COMPILE_JOBS={args.jobs}', '-DNDSRECOMP_LINK_JOBS=1',
              '-DCMAKE_POLICY_VERSION_MINIMUM=3.5','-DCMAKE_C_FLAGS_DEBUG=-O0 -g0','-DCMAKE_CXX_FLAGS_DEBUG=-O0 -g0']
     flags.append(f'-DNDS_RECOMP_UI_ROOT={(args.ui_root or ENGINE/"third_party/recomp-ui").resolve()}')
