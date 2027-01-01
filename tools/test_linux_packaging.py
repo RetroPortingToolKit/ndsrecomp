@@ -52,7 +52,10 @@ class HostTests(Linux):
         with patch.object(host, 'WINDOWS', True):
             self.assertEqual((host.executable('gcc'), host.library_suffix()), ('gcc.exe', '.dll'))
             self.assertEqual(host.cmake_flags(), [])
-            self.assertEqual(host.tool('bin', 'cmake'), Path('bin/cmake.exe'))
+            with self.assertRaisesRegex(ValueError, 'cmake'):
+                host.tool(self.root, 'cmake')
+            (self.root / 'cmake.exe').touch()
+            self.assertEqual(host.tool(self.root, 'cmake'), self.root / 'cmake.exe')
             self.assertEqual(host.hidden_environment('x'), {'APPDATA': 'x'})
 
     def test_path_order_finds_tools_after_an_unlisted_toolchain(self):

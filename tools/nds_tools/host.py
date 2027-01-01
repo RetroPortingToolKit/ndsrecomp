@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 import shutil
-from .platform_core import prepend_path
+from .platform_core import prepend_path, resolve_tool
 
 WINDOWS = os.name == 'nt'
 
@@ -32,14 +32,11 @@ def tool(compiler, name):
     directory that is not on PATH comes before it.
     """
     if WINDOWS:
-        return Path(compiler)/executable(name)
+        return resolve_tool(executable(name), bin_dir=compiler)
     path = os.environ.get('PATH', os.defpath)
     if str(compiler) not in path.split(os.pathsep):
         path = prepend_path({'PATH': path}, compiler)['PATH']
-    found = shutil.which(name, path=path)
-    if not found:
-        raise ValueError(f'The Linux build needs {name} beside the compiler or on PATH')
-    return Path(found)
+    return resolve_tool(name, path=path)
 
 
 def cmake_flags():
