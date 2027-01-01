@@ -9,8 +9,8 @@ import shlex
 import shutil
 import subprocess
 import sys
-import urllib.request
-import zipfile
+import tempfile
+from .platform_core import extract_pinned, fetch_pinned
 from . import appimage, elf, host, notices, release, title
 
 TOOLS = (
@@ -110,21 +110,16 @@ def developer_toolchain(engine, build, compiler):
     """Source-build tools only; this directory is never a player payload."""
     if not host.WINDOWS:return linux_developer_toolchain(engine,build)
     tools=build/'developer-toolchain'/'overlay_toolchain'
-    cache=build/'downloads';cache.mkdir(parents=True,exist_ok=True)
+    cache=build/'downloads'
     for filename,url,digest in TOOLS:
-        archive=cache/filename
-        if not archive.is_file():
-            print(f'[package] fetching pinned {filename}',flush=True)
-            urllib.request.urlretrieve(url,archive)
-        if release.sha256(archive)!=digest:raise ValueError(f'Dependency digest mismatch: {filename}')
-        target=tools/'python' if filename.startswith('python') else tools
-        target.mkdir(parents=True,exist_ok=True)
-        with zipfile.ZipFile(archive) as package:
-            for member in package.infolist():
-                relative=Path(member.filename)
-                if relative.is_absolute() or '..' in relative.parts or ':' in member.filename:
-                    raise ValueError('Unsafe toolchain archive member')
-            package.extractall(target)
+        archive=fetch_pinned(url,digest,cache/filename)
+        python=filename.startswith('python')
+        target=tools/'python' if python else tools
+        required=('python.exe','LICENSE.txt') if python else ('tcc/tcc.exe',)
+        # Both distributions share the overlay with locally compiled tools.
+        with tempfile.TemporaryDirectory(dir=cache) as folder:
+            staged=extract_pinned(archive,digest,Path(folder)/'tools',required=required)
+            shutil.copytree(staged,target,dirs_exist_ok=True)
     copy(build/'generation/recompiler/nds_recompile.exe',tools/'nds_recompile.exe')
     copy(engine/'tools/compile_live_shards.py',tools/'compile_live_shards.py')
     copy(engine/'recompiler/armv4t/runtime_arm.h',tools/'include/runtime_arm.h')

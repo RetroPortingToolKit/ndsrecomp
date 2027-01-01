@@ -7,4 +7,5 @@ from linux import appimage
 from recomp_archive import payload, sha256, write_entries, write_mapped_zip
 from recomp_windows import imports, stage_runtime_files
 from recomp_build import build_command, configure_command
-from recomp_toolchain import cmake_compilers, executable as resolve_tool, prepend_path
+from recomp_toolchain import (cmake_compilers, executable as resolve_tool, extract_pinned,
+                              fetch_pinned, prepend_path)

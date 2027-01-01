@@ -1,8 +1,8 @@
 """Pinned build-only prerequisites; no installation or machine-wide changes."""
 from pathlib import Path, PurePosixPath
-import tarfile
-import urllib.request
-from .release import sha256
+import tempfile
+import shutil
+from .platform_core import extract_pinned, fetch_pinned
 
 # Official release metadata:
 # https://archives.boost.io/release/1.85.0/source/boost_1_85_0.tar.gz.json
@@ -14,23 +14,19 @@ def boost_headers(build):
     root=Path(build)/'dependencies';destination=root/'boost_1_85_0'
     if (destination/'boost/version.hpp').is_file() and (destination/'source.sha256').is_file():
         if (destination/'source.sha256').read_text()==BOOST_SHA256:return destination
-    root.mkdir(parents=True,exist_ok=True)
-    archive=root/BOOST_ARCHIVE
-    if not archive.is_file():
-        print('[build] fetching pinned Boost headers',flush=True)
-        urllib.request.urlretrieve(f'https://archives.boost.io/release/{BOOST_VERSION}/source/{BOOST_ARCHIVE}',archive)
-    if sha256(archive)!=BOOST_SHA256:raise ValueError('Boost source checksum mismatch')
-    # Dynarmic uses Boost::boost, so no Boost libraries, tools or tests are built.
-    # Extract headers and their notice only, with normal files and containment.
-    with tarfile.open(archive,'r:gz') as package:
-        for member in package:
-            name=PurePosixPath(member.name)
-            if name.parts[:2]!=('boost_1_85_0','boost') and name.as_posix()!='boost_1_85_0/LICENSE_1_0.txt':continue
-            if '..' in name.parts or name.is_absolute() or not member.isfile():continue
-            target=root/Path(*name.parts);target.resolve().relative_to(root.resolve())
-            target.parent.mkdir(parents=True,exist_ok=True)
-            with package.extractfile(member) as source,target.open('wb') as output:
-                import shutil
-                shutil.copyfileobj(source,output)
+    url=f'https://archives.boost.io/release/{BOOST_VERSION}/source/{BOOST_ARCHIVE}'
+    archive=fetch_pinned(url,BOOST_SHA256,root/BOOST_ARCHIVE)
+    # Dynarmic uses Boost::boost. Select headers and the license only.
+    def skip(member):
+        name=PurePosixPath(member.name)
+        return not member.isfile() or (name.parts[:2]!=('boost_1_85_0','boost') and
+                                       name.as_posix()!='boost_1_85_0/LICENSE_1_0.txt')
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        staged=extract_pinned(archive,BOOST_SHA256,Path(folder)/'headers',skip=skip,strip_components=1,
+                              required=('boost/version.hpp','LICENSE_1_0.txt'))
+        if destination.exists():
+            shutil.copytree(staged,destination,dirs_exist_ok=True)
+        else:
+            staged.rename(destination)
     (destination/'source.sha256').write_text(BOOST_SHA256,encoding='ascii')
     return destination
