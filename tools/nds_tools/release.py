@@ -1,18 +1,10 @@
 """Common portable release payload checks and verified ZIP writing."""
 import hashlib
+import json
 import re
 import subprocess
 from pathlib import Path, PurePosixPath
-import zipfile
-from .platform_core import imports, stage_runtime_files, write_mapped_zip
-
-
-def sha256(path):
-    with Path(path).open("rb") as source:
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-        return digest.hexdigest()
+from .platform_core import imports, payload, sha256, stage_runtime_files, write_entries
 
 
 def digest(path, algorithm):
@@ -56,13 +48,13 @@ def write_archive(out, files, extra=None):
             raise ValueError(f"Missing release input: {path}")
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    write_mapped_zip(out, sorted(files.items()), sorted(extra.items()))
-    with zipfile.ZipFile(out) as archive:
-        if archive.testzip() is not None or set(archive.namelist()) != set(names):
-            raise ValueError("Package integrity check failed")
-        for name, path in files.items():
-            if hashlib.sha256(archive.read(name)).hexdigest() != sha256(path):
-                raise ValueError(f"Package content mismatch: {name}")
+    entries = [(name, Path(path)) for name, path in sorted(files.items())]
+    entries.extend((name, value.encode('utf-8') if isinstance(value, str) else value)
+                   for name, value in sorted(extra.items()))
+    identity = (json.loads(Path(files['build-identity.json']).read_text(encoding='utf-8'))
+                if 'build-identity.json' in files else {})
+    data = payload(entries, sources=identity, notices=[name for name in names if name.startswith('licenses/')])
+    write_entries(out, data)
     return sha256(out)
 
 
