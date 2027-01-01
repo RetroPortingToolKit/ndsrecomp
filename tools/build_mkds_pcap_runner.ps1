@@ -42,16 +42,15 @@ if ($RomSha1 -notmatch '^[0-9a-f]{40}$') {
 }
 
 Write-Host "configuring pcap-enabled MKDS runner..." -ForegroundColor Cyan
-& $CMakeExe -G Ninja -S $runnerSource -B $buildPath `
-    -DCMAKE_BUILD_TYPE=Release `
-    -DNDS_BOOTSTRAP_FIRMWARE=ON `
-    -DNDS_ENABLE_PCAP_BACKEND=ON `
-    -DNDS_TITLE_BANK_DIR="$titleBanks" `
-    -DNDS_TITLE_ROM_SHA1="$RomSha1"
+. (Join-Path $PSScriptRoot '../external/shared-cores/recomp-platform-core/windows/Build.ps1')
+$flags = @('-DCMAKE_BUILD_TYPE=Release', '-DNDS_BOOTSTRAP_FIRMWARE=ON',
+           '-DNDS_ENABLE_PCAP_BACKEND=ON', "-DNDS_TITLE_BANK_DIR=$titleBanks", "-DNDS_TITLE_ROM_SHA1=$RomSha1")
+$plan = Get-RecompBuildPlan -Source $runnerSource -Build $buildPath -Generator Ninja -Jobs $Jobs -ConfigureArgs $flags
+& $CMakeExe $plan.Configure
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "building pcap-enabled MKDS runner..." -ForegroundColor Cyan
-& $CMakeExe --build $buildPath -j $Jobs
+& $CMakeExe $plan.Build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not $SkipTests) {
