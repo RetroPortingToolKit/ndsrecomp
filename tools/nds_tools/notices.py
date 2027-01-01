@@ -43,14 +43,19 @@ def collect(engine, build, stage, compiler, manifest, data, bundles, recorded=No
 
     project = [text(engine/name, name) for name in
                ('LICENSE', 'LICENSE-MIT', 'LICENSE-GPL', 'THIRD_PARTY_ATTRIBUTION.md')]
-    for dependency in sorted((engine/'external').iterdir()):
-        if not dependency.is_dir():
-            continue
+    external = engine/'external'
+    # shared-cores groups independent projects. Keep each one's licence,
+    # including the nested toolchain used by the platform helpers.
+    shared = external/'shared-cores'
+    dependencies = [p for p in external.iterdir() if p.is_dir() and p != shared]
+    dependencies.extend(p for p in shared.iterdir() if p.is_dir())
+    dependencies.append(shared/'recomp-platform-core'/'toolchains')
+    for dependency in sorted(dependencies):
         candidates = [dependency/name for name in ('LICENSE', 'LICENSE.txt')]
         licence = next((p for p in candidates if p.is_file()), None)
         if licence is None:
             raise ValueError(f'Dependency has no licence: {dependency.name}')
-        project.append(text(licence, dependency.name+'/'+licence.name))
+        project.append(text(licence, licence.relative_to(external).as_posix()))
     required = {
         'freebios.txt': engine/'third_party/freebios/LICENSE.txt',
         'recomp-ui.txt': engine/'third_party/recomp-ui/LICENSE',

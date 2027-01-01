@@ -39,8 +39,8 @@ struct NdsProtectedPages {
 // the data (FN_STORED in function_consumer.h) is in a second table behind it.
 //
 // Write entries also leave out protected pages and the virtual page at
-// 0x027E0000, whose first bytes have a live-write observer. There are none in
-// builds with the offline ARM7 services, which observe RAM before it changes.
+// 0x027E0000, whose first bytes have a live-write observer. Selecting the
+// offline ARM7 services excludes all write entries for their prewrite observer.
 //
 // The table stays at this address for the life of the process.
 const FnPage* nds_page_table(NdsCpu cpu);
@@ -49,6 +49,9 @@ const FnPage* nds_page_table(NdsCpu cpu);
 // rebuilt at the next boundary of its own CPU, before guest code goes on.
 bool nds_page_tables_stale(NdsCpu cpu);
 void nds_page_tables_refresh(NdsCpu cpu);
+// Distinct virtual pages with a live inline-store entry. A protected alias
+// disappears from this count immediately, without waiting for a refresh.
+uint32_t nds_inline_store_pages(NdsCpu cpu);
 
 // ── Notices about code ──────────────────────────────────────────────────
 // A provider that binds host functions to guest bytes marks the pages those

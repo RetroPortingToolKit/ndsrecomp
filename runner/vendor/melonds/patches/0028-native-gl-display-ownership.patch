@@ -1,0 +1,251 @@
+diff --git a/src/GPU3D_OpenGL.cpp b/src/GPU3D_OpenGL.cpp
+index 0bacc9c..d361543 100644
+--- a/src/GPU3D_OpenGL.cpp
++++ b/src/GPU3D_OpenGL.cpp
+@@ -1,5 +1,7 @@
+ /*
+     Copyright 2016-2024 melonDS team
++    Modified 2027-01-01 by ndsrecomp: retained display textures.
++    See patches/0028-native-gl-display-ownership.patch.
+     Modified 2026-10-18 by ndsrecomp: flat VRAM, adaptive width, integer
+     presentation transport, HD output and portable clear-bitmap fallback.
+     See patches/0022-native-gl-runner-adapter.patch for the applied changes.
+@@ -94,6 +96,73 @@ void SetupDefaultTexParams(GLuint tex)
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+ }
+
++GLDisplayOutput::GLDisplayOutput(int width, int scale)
++{
++    // Allocate on first use. The presenter can have an unpack buffer bound.
++    GLint unpack, texture, draw;
++    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++
++    glGenTextures(1, &NativeTexture);
++    SetupDefaultTexParams(NativeTexture);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, width, 192, 0,
++        GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, nullptr);
++    glGenFramebuffers(1, &NativeFramebuffer);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, NativeFramebuffer);
++    glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, NativeTexture, 0);
++
++    if (scale > 1)
++    {
++        glGenTextures(1, &HiResTexture);
++        SetupDefaultTexParams(HiResTexture);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width * scale, 192 * scale, 0,
++            GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glGenFramebuffers(1, &HiResFramebuffer);
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, HiResFramebuffer);
++        glFramebufferTexture(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HiResTexture, 0);
++    }
++
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack);
++}
++
++GLDisplayOutput::~GLDisplayOutput()
++{
++    glDeleteFramebuffers(1, &NativeFramebuffer);
++    glDeleteFramebuffers(1, &HiResFramebuffer);
++    glDeleteTextures(1, &NativeTexture);
++    glDeleteTextures(1, &HiResTexture);
++}
++
++void GLRenderer::AcquireOutput()
++{
++    // A reference outside the renderer means a CPU frame still needs the
++    // image. Once it lets go, the same GL command stream orders reads before
++    // the next writes, without a fence or a copy. No rotation for direct use.
++    for (auto& output : Outputs)
++    {
++        if (output.use_count() == 1)
++        {
++            Outputs[0].swap(output);
++            return;
++        }
++    }
++    // Prefer an unused slot. Even an extra long-lived observer cannot cause
++    // us to overwrite an image it holds.
++    for (auto& output : Outputs)
++    {
++        if (!output)
++        {
++            Outputs[0].swap(output);
++            break;
++        }
++    }
++    Outputs[0] = std::make_shared<GLDisplayOutput>(BaseWidth, ScaleFactor);
++}
++
+ GLRenderer::GLRenderer(GLCompositor&& compositor) noexcept :
+     Renderer3D(true),
+     CurGLCompositor(std::move(compositor))
+@@ -249,11 +318,6 @@ std::unique_ptr<GLRenderer> GLRenderer::New() noexcept
+     glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(IndexBuffer), nullptr, GL_DYNAMIC_DRAW);
+
+     glGenFramebuffers(1, &result->MainFramebuffer);
+-    glGenFramebuffers(1, &result->DownscaleFramebuffer);
+-    glGenFramebuffers(1, &result->HiResFramebuffer);
+-    glGenTextures(1, &result->HiResOutputTex);
+-    glBindTexture(GL_TEXTURE_2D, result->HiResOutputTex);
+-    SetupDefaultTexParams(result->HiResOutputTex);
+
+     // color buffers
+     glGenTextures(1, &result->ColorBufferTex);
+@@ -272,11 +336,6 @@ std::unique_ptr<GLRenderer> GLRenderer::New() noexcept
+     glGenTextures(1, &result->AttrBufferTex);
+     SetupDefaultTexParams(result->AttrBufferTex);
+
+-    // downscale framebuffer for display capture (always 256x192)
+-    glGenTextures(1, &result->DownScaleBufferTex);
+-    SetupDefaultTexParams(result->DownScaleBufferTex);
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, 256, 192, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, NULL);
+-
+     glEnable(GL_BLEND);
+     glBlendEquationSeparate(GL_FUNC_ADD, GL_MAX);
+
+@@ -313,14 +372,10 @@ GLRenderer::~GLRenderer()
+     glDeleteTextures(1, &TexPalMemID);
+
+     glDeleteFramebuffers(1, &MainFramebuffer);
+-    glDeleteFramebuffers(1, &DownscaleFramebuffer);
+     glDeleteTextures(1, &ColorBufferTex);
+     glDeleteTextures(1, &DepthBufferTex);
+     glDeleteTextures(1, &EqualDepthTex);
+     glDeleteTextures(1, &AttrBufferTex);
+-    glDeleteTextures(1, &DownScaleBufferTex);
+-    glDeleteTextures(1, &HiResOutputTex);
+-    glDeleteFramebuffers(1, &HiResFramebuffer);
+     glDeleteBuffers(1, &PixelbufferID);
+     glDeleteBuffers(1, &IndexBufferID);
+     glDeleteProgram(PackShader);
+@@ -399,16 +454,9 @@ void GLRenderer::SetRenderSettings(int scale, bool betterpolygons) noexcept
+     glBindTexture(GL_TEXTURE_2D, AttrBufferTex);
+     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, ScreenW, ScreenH, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+
+-    glBindFramebuffer(GL_FRAMEBUFFER, DownscaleFramebuffer);
+-    glBindTexture(GL_TEXTURE_2D, DownScaleBufferTex);
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, BaseWidth, 192, 0,
+-        GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, nullptr);
+-    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, DownScaleBufferTex, 0);
+-    glBindTexture(GL_TEXTURE_2D, HiResOutputTex);
+-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ScreenW, ScreenH, 0,
+-        GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+-    glBindFramebuffer(GL_FRAMEBUFFER, HiResFramebuffer);
+-    glFramebufferTexture(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HiResOutputTex, 0);
++    // Previous images keep their original size until their final consumer.
++    Outputs = {};
++    AcquireOutput();
+
+     GLenum fbassign[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
+
+@@ -1241,6 +1289,7 @@ void GLRenderer::RenderSceneChunk(const GPU3D& gpu3d, int y, int h)
+
+ void GLRenderer::RenderFrame(GPU& gpu)
+ {
++    AcquireOutput();
+     // Upstream's native renderer has no clear-bitmap implementation. Preserve
+     // that guest-visible mode through the maintained portable renderer.
+     if (gpu.GPU3D.RenderDispCnt & (1u << 14)) { RenderSoftwareFrame(gpu); return; }
+@@ -1413,7 +1462,7 @@ void GLRenderer::ConvertOutput()
+     glBindVertexArray(ClearVertexArrayID);
+     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, ColorBufferTex);
+     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, AttrBufferTex);
+-    glBindFramebuffer(GL_FRAMEBUFFER, DownscaleFramebuffer);
++    glBindFramebuffer(GL_FRAMEBUFFER, Outputs[0]->NativeFramebuffer);
+     glDrawBuffer(GL_COLOR_ATTACHMENT0);
+     glViewport(0, 0, BaseWidth, 192);
+     glUseProgram(PackShader);
+@@ -1422,7 +1471,7 @@ void GLRenderer::ConvertOutput()
+     glUniform1i(glGetUniformLocation(PackShader, "SourceScale"), ScaleFactor);
+     glDrawArrays(GL_TRIANGLES, 0, 6);
+     if (ScaleFactor > 1) {
+-        glBindFramebuffer(GL_FRAMEBUFFER, HiResFramebuffer);
++        glBindFramebuffer(GL_FRAMEBUFFER, Outputs[0]->HiResFramebuffer);
+         glDrawBuffer(GL_COLOR_ATTACHMENT0);
+         glViewport(0, 0, ScreenW, ScreenH);
+         glUseProgram(HiResShader);
+@@ -1453,7 +1502,7 @@ void GLRenderer::RenderSoftwareFrame(GPU& gpu)
+         }
+     }
+     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+-    glBindTexture(GL_TEXTURE_2D, DownScaleBufferTex);
++    glBindTexture(GL_TEXTURE_2D, GetLowResTexture());
+     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, BaseWidth, 192,
+         GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, Framebuffer);
+     UploadsInitialized = false; SoftwareFrame = true;
+@@ -1467,7 +1516,7 @@ void GLRenderer::Stop(const GPU& gpu)
+ void GLRenderer::PrepareCaptureFrame()
+ {
+     glBindBuffer(GL_PIXEL_PACK_BUFFER, PixelbufferID);
+-    glBindTexture(GL_TEXTURE_2D, DownScaleBufferTex);
++    glBindTexture(GL_TEXTURE_2D, GetLowResTexture());
+     glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, nullptr);
+ }
+
+diff --git a/src/GPU3D_OpenGL.h b/src/GPU3D_OpenGL.h
+index ce648eb..1c0238c 100644
+--- a/src/GPU3D_OpenGL.h
++++ b/src/GPU3D_OpenGL.h
+@@ -1,6 +1,8 @@
+ #include "../../src/display_limits.h"
+ /*
+     Copyright 2016-2024 melonDS team
++    Modified 2027-01-01 by ndsrecomp: retained display textures.
++    See patches/0028-native-gl-display-ownership.patch.
+     Modified 2026-11-12 by ndsrecomp: depth-equality reference resources and
+     optional texture-barrier entry point. See patches/0025-native-gl-depth-equality.patch.
+     Modified 2026-10-18 by ndsrecomp: common renderer interface, adaptive
+@@ -33,6 +35,19 @@ namespace melonDS
+ {
+ class GPU;
+
++// A completed pair can be held by both LCDs while a new frame is drawn.
++// All ownership changes, including final release, run on the GL thread.
++struct GLDisplayOutput
++{
++    GLDisplayOutput(int width, int scale);
++    ~GLDisplayOutput();
++    GLDisplayOutput(const GLDisplayOutput&) = delete;
++    GLDisplayOutput& operator=(const GLDisplayOutput&) = delete;
++
++    GLuint NativeTexture {}, NativeFramebuffer {};
++    GLuint HiResTexture {}, HiResFramebuffer {};
++};
++
+ class GLRenderer : public Renderer3D
+ {
+ public:
+@@ -47,8 +62,9 @@ public:
+     void SetScaleFactor(int scale) noexcept;
+     [[nodiscard]] bool GetBetterPolygons() const noexcept { return BetterPolygons; }
+     [[nodiscard]] int GetScaleFactor() const noexcept { return ScaleFactor; }
+-    [[nodiscard]] GLuint GetLowResTexture() const noexcept { return DownScaleBufferTex; }
+-    [[nodiscard]] GLuint GetHiResTexture() const noexcept { return SoftwareFrame ? 0 : HiResOutputTex; }
++    [[nodiscard]] GLuint GetLowResTexture() const noexcept { return Outputs[0] ? Outputs[0]->NativeTexture : 0; }
++    [[nodiscard]] GLuint GetHiResTexture() const noexcept { return !SoftwareFrame && Outputs[0] ? Outputs[0]->HiResTexture : 0; }
++    [[nodiscard]] std::shared_ptr<const GLDisplayOutput> RetainOutput() const noexcept { return Outputs[0]; }
+
+     void VCount144(GPU& gpu) override {};
+     void RenderFrame(GPU& gpu) override;
+@@ -172,11 +188,13 @@ private:
+     GLuint ColorBufferTex {}, DepthBufferTex {}, AttrBufferTex {};
+     GLuint EqualDepthTex {};
+     TextureBarrierProc TextureBarrier = nullptr;
+-    GLuint DownScaleBufferTex {};
++    void AcquireOutput();
++    // The active target and at most two frames of CPU scanlines.
++    std::array<std::shared_ptr<GLDisplayOutput>, 3> Outputs {};
+     GLuint PixelbufferID {};
+
+-    GLuint MainFramebuffer {}, DownscaleFramebuffer {};
+-    GLuint PackShader {}, HiResShader {}, HiResOutputTex {}, HiResFramebuffer {};
++    GLuint MainFramebuffer {};
++    GLuint PackShader {}, HiResShader {};
+     bool UploadsInitialized = false, SoftwareFrame = false;
+     std::unique_ptr<SoftRenderer> CaptureRenderer;
+     u32 Framebuffer[kNdsMaxAdaptiveWidth*192] {};

@@ -2,6 +2,19 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#if defined(NDS_USE_NATIVE_GL)
+#include <memory>
+namespace melonDS { struct GLDisplayOutput; }
+// Keep the packed native and scaled surfaces alive together. Only the GL
+// thread may acquire or release them, including during state export.
+struct NdsRetainedDisplay {
+    std::shared_ptr<const melonDS::GLDisplayOutput> owner;
+    uint32_t native{},hi{};
+    int width{};
+    unsigned scale{};
+};
+NdsRetainedDisplay nds_gpu3d_retain_output();
+#endif
 struct SDL_Renderer;
 struct SDL_Texture;
 struct SDL_Window;

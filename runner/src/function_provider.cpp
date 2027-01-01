@@ -177,9 +177,12 @@ private:
     uint8_t read8(uint32_t a) override { return load<uint8_t>(a, [](uint32_t at) { return bus_read_u8(at); }); }
     uint16_t read16(uint32_t a) override { return load<uint16_t>(a, [](uint32_t at) { return bus_read_u16(at); }); }
     uint32_t read32(uint32_t a) override { return load<uint32_t>(a, [](uint32_t at) { return bus_read_u32(at); }); }
-    void write8(uint32_t a, uint8_t v) override { const Access access(*this); bus_write_u8(a, v); }
-    void write16(uint32_t a, uint16_t v) override { const Access access(*this); bus_write_u16(a, v); }
-    void write32(uint32_t a, uint32_t v) override { const Access access(*this); bus_write_u32(a, v); }
+    // Count transfers through the host, including interpreted and device
+    // writes. A multiple-register store contributes one per register.
+    uint64_t stores8_ = 0, stores16_ = 0, stores32_ = 0;
+    void write8(uint32_t a, uint8_t v) override { const Access access(*this); ++stores8_; bus_write_u8(a, v); }
+    void write16(uint32_t a, uint16_t v) override { const Access access(*this); ++stores16_; bus_write_u16(a, v); }
+    void write32(uint32_t a, uint32_t v) override { const Access access(*this); ++stores32_; bus_write_u32(a, v); }
     void coproc_write(uint32_t cp, uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2, uint32_t v) override {
         const Access access(*this);
         runtime_coproc_write(cp, op1, crn, crm, op2, v);
@@ -265,9 +268,14 @@ private:
         if (done) {
             ++counters.native_services;
             next = g_cpu.R[15] | (g_cpu.cpsr & CPSR_T_BIT ? 1u : 0u);
+            // A device access inside the service can shorten the slice, then
+            // publish a nonzero deadline again. Our old fuel no longer owns
+            // the clock. Settle at the returned PC before retrying a polling
+            // service or resuming its caller, even if the old fuel is positive.
+            runner_.context.attention = 1u;
         }
         later();
-        ask();
+        if (!done) ask();
         return done;
     }
     void missing(uint32_t pc, Missing why) override {
@@ -440,6 +448,9 @@ std::string Provider::json(bool events) const {
         ",\"leave_every_round\":" + (options_.leave_every_round ? "true" : "false");
     const auto number = [&](const char* name, uint64_t value) { out += std::string(",\"") + name + "\":" + text(value); };
     number("services", c.services);
+    number("inline_store_pages", nds_inline_store_pages(NDS_ARM9));
+    number("callback_store_transfers", stores8_ + stores16_ + stores32_);
+    number("callback_store_bytes", stores8_ + 2u * stores16_ + 4u * stores32_);
     named(out, "attention", kCauseNames, c.attention);
     named(out, "left", kExitNames, c.left + size_t(FnLeave::limit_reached));
     const char* const core_leaves[] = {"code_changed", "thread_switch", "depth", "asked"};

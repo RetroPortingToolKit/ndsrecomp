@@ -5,6 +5,9 @@
 #if defined(NDS_ARM9_DYNARMIC)
 #include "arm9_native.h"
 #endif
+#if defined(NDS_OFFLINE_ARM7)
+#include "offline_arm7.h"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -14,17 +17,13 @@
 #include <vector>
 
 namespace {
-#if defined(NDS_OFFLINE_ARM7)
-constexpr bool kInlineStores = false;   // runtime_before_ram_write comes first
-#else
-constexpr bool kInlineStores = true;
-#endif
 constexpr uint32_t kObservedPage = 0x027E0000u;
 
 struct Tables {
     FnPage* const pages;
     const NdsWritePage** const stores;       // NDS_WRITE_PAGES(pages)
     std::vector<uint32_t> filled;            // indices with a read entry
+    uint32_t writable = 0;
     uint64_t mapping = ~uint64_t{0};         // g_busf_mapping_generation
 
     Tables() : Tables(allocate()) {}
@@ -34,6 +33,7 @@ struct Tables {
             stores[index] = nullptr;
         }
         filled.clear();
+        writable = 0;
         mapping = ~uint64_t{0};
     }
 
@@ -102,6 +102,7 @@ void nds_protect_page(const uint32_t* cell) {
                 if (t->stores[index] == page) {
                     t->stores[index] = nullptr;
                     t->pages[index].write = 0u;
+                    --t->writable;
                 }
         }
     }
@@ -117,6 +118,10 @@ bool nds_page_protected(const uint32_t* cell) {
 
 const FnPage* nds_page_table(NdsCpu cpu) { return tables(cpu).pages; }
 
+uint32_t nds_inline_store_pages(NdsCpu cpu) {
+    return g_tables[cpu] ? g_tables[cpu]->writable : 0u;
+}
+
 bool nds_page_tables_stale(NdsCpu cpu) {
     return !g_tables[cpu] || g_tables[cpu]->mapping != g_busf_mapping_generation;
 }
@@ -124,6 +129,14 @@ bool nds_page_tables_stale(NdsCpu cpu) {
 void nds_page_tables_refresh(NdsCpu cpu) {
     Tables& t = tables(cpu);
     t.clear();
+#if defined(NDS_OFFLINE_ARM7)
+    // Only the offline sound service needs runtime_before_ram_write. Selection
+    // is fixed before boot. Takeover and reset can change its active state
+    // without changing the memory map, so keep callbacks throughout selection.
+    const bool inline_stores = !nds_offline_arm7_selected();
+#else
+    constexpr bool inline_stores = true;
+#endif
     if (g_write_pages.empty()) g_write_pages.resize(bus_physical_page_count());
     struct View {                            // NdsNativeRam maps for the active CPU
         const NdsCpu old = g_nds_active;
@@ -140,9 +153,11 @@ void nds_page_tables_refresh(NdsCpu cpu) {
             const uintptr_t host = reinterpret_cast<uintptr_t>(ram.window->data + ram.offset) - address;
             t.pages[index].read = host;
             uint32_t* cell = ram.window->gen + (ram.offset >> 12);
-            if (!kInlineStores || address == kObservedPage || nds_page_protected(cell)) continue;
+            if (!inline_stores || address == kObservedPage || nds_page_protected(cell)) continue;
             NdsWritePage& page = g_write_pages[static_cast<uint32_t>(bus_physical_page(cell))];
             page = {ram.window->data + ram.offset, ram.window->written + ram.offset, cell};
+            // An overlapping TCM window can visit the same address twice.
+            if (!t.stores[index]) ++t.writable;
             t.stores[index] = &page;
             t.pages[index].write = host;
         }

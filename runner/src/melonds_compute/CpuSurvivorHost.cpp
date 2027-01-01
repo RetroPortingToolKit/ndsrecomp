@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #if defined(_WIN32) && defined(NDS_HAVE_COMPUTE_RENDERER) && defined(NDS_HAVE_SDL3)
 #include "../execution_model.h"
@@ -52,16 +53,28 @@ void nds_compute_host_note_presented_width(uint16_t width);
 
 namespace {
 using nds_survivors::Frame;
-struct Source {GLuint native{},hi{};int width{},height{},hiWidth{},hiHeight{};unsigned scale{};int columns{};uint64_t identity{},epoch{};uint32_t buffer{};};
+struct Source {
+    GLuint native{},hi{};
+    int width{},height{},hiWidth{},hiHeight{};
+    unsigned scale{};
+    int columns{};
+    uint64_t identity{},epoch{};
+    uint32_t buffer{};
+#if defined(NDS_USE_NATIVE_GL)
+    std::shared_ptr<const melonDS::GLDisplayOutput> output;
+#endif
+};
 std::array<Source,2> sources;
+#if !defined(NDS_USE_NATIVE_GL)
 Source scratch;
+#endif
 std::atomic<uint64_t> generation{1};
 bool active=false,interop=false;
 SDL_Renderer* bottomRenderer{};
 std::array<D3D11InteropTarget,2> bottomTargets;
 int bottomWidth{},bottomHeight{};unsigned bottomIndex{};
 GLuint programs[2]{},vao{},rowsBuffer{},layerTexture{},objectTexture{},fallbackTexture{},overlayTextures[2]{},readTexture{},readFbo{};
-uint64_t frames{},copies{},observerReads{},uploadedId{},uploadedEpoch{};
+uint64_t frames{},copies{},retentions{},observerReads{},uploadedId{},uploadedEpoch{};
 uint32_t uploadedBuffer{};bool uploadedNative{};
 struct Cache {uint64_t id{},epoch{};uint32_t buffer{};int screen{-1};bool adaptive{};uint16_t width{};std::vector<uint32_t> pixels;};
 Cache caches[2][2];
@@ -94,6 +107,29 @@ GLuint link(const char* vertex){
 }
 void bind(unsigned unit,GLuint tex){glActiveTexture(GL_TEXTURE0+unit);glBindTexture(GL_TEXTURE_2D,tex);}
 void parameters(){glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
+#if defined(NDS_USE_NATIVE_GL)
+bool captureSource(Source& s,const Frame& frame){
+    if(!nds_compute_host_make_current())return false;
+    // The native renderer writes framebuffer attachments on this same GL
+    // context. Its next render cannot overwrite either retained attachment.
+    auto output=nds_gpu3d_retain_output();
+    if(!output.owner||!output.native||glGetError()!=GL_NO_ERROR)return false;
+    s.output=std::move(output.owner);
+    s.native=output.native;
+    s.hi=output.hi;
+    s.width=output.width;
+    s.height=192;
+    s.scale=output.scale;
+    s.hiWidth=s.width*s.scale;
+    s.hiHeight=s.height*s.scale;
+    s.columns=nds_gpu3d_projected_width();
+    s.identity=frame.identity;
+    s.buffer=frame.buffer;
+    s.epoch=generation.load();
+    ++retentions;
+    return true;
+}
+#else
 void release(Source& s){if(s.native)glDeleteTextures(1,&s.native);if(s.hi)glDeleteTextures(1,&s.hi);s={};}
 bool cloneTexture(GLuint from,GLuint& to,int& oldWidth,int& oldHeight,GLenum format,int& width,int& height){
     if(!from)return false;
@@ -111,6 +147,7 @@ bool captureSource(Source& s,const Frame& frame){
     if(hi){int hw{},hh{};if(!cloneTexture(hi,s.hi,s.hiWidth,s.hiHeight,GL_RGBA8,hw,hh))return false;s.scale=hw/width;}
     s.columns=nds_gpu3d_projected_width();s.identity=frame.identity;s.buffer=frame.buffer;s.epoch=generation.load();glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);return glGetError()==GL_NO_ERROR;
 }
+#endif
 Source* findSource(const Frame& f){Source& s=sources[f.buffer&1u];return s.identity==f.identity&&s.buffer==f.buffer&&s.epoch==generation.load()?&s:nullptr;}
 bool upload(const Frame& f,bool native){
     const uint64_t epoch=generation.load();
@@ -181,15 +218,19 @@ bool nds_survivor_host_start(SDL_Renderer* renderer){
     glGenVertexArrays(1,&vao);glGenBuffers(1,&rowsBuffer);glGenTextures(1,&layerTexture);glGenTextures(1,&objectTexture);glGenTextures(1,&fallbackTexture);glGenTextures(2,overlayTextures);glGenTextures(1,&readTexture);glGenFramebuffers(1,&readFbo);
     bottomRenderer=renderer;interop=false;
     if(renderer){std::string error;if(!bottomTargets[0].create(renderer,256,192,&error)||!bottomTargets[0].lock(&error)||!bottomTargets[0].unlock(&error)){std::fprintf(stderr,"survivor interop unavailable: %s\n",error.c_str());nds_survivor_host_stop();return false;}bottomWidth=256;bottomHeight=192;interop=true;}
-    active=true;frames=copies=observerReads=0;nds_gpu2d_set_hd_emit(false);nds_gpu2d_set_direct_present(false);nds_gpu2d_set_survivors(true);return true;
+    active=true;frames=copies=retentions=observerReads=0;nds_gpu2d_set_hd_emit(false);nds_gpu2d_set_direct_present(false);nds_gpu2d_set_survivors(true);return true;
 }
 void nds_survivor_host_stop(){
     if(active)nds_gpu2d_set_survivors(false);
     active=false;interop=false;
     if(nds_compute_host_active()&&nds_compute_host_make_current()){
-        if(!releaseBottomTargets())return;
+#if defined(NDS_USE_NATIVE_GL)
+        sources={};
+#else
         for(auto& s:sources)release(s);
         release(scratch);
+#endif
+        if(!releaseBottomTargets())return;
         glDeleteProgram(programs[0]);glDeleteProgram(programs[1]);glDeleteVertexArrays(1,&vao);glDeleteBuffers(1,&rowsBuffer);glDeleteTextures(1,&layerTexture);glDeleteTextures(1,&objectTexture);glDeleteTextures(1,&fallbackTexture);glDeleteTextures(2,overlayTextures);glDeleteTextures(1,&readTexture);glDeleteFramebuffers(1,&readFbo);
     }
     programs[0]=programs[1]=vao=rowsBuffer=layerTexture=objectTexture=fallbackTexture=readTexture=readFbo=0;overlayTextures[0]=overlayTextures[1]=0;bottomRenderer=nullptr;bottomWidth=bottomHeight=0;bottomIndex=0;uploadedId=uploadedEpoch=0;for(auto& screens:caches)for(auto& cache:screens)cache={};generation.fetch_add(1);
@@ -354,6 +395,10 @@ bool nds_survivor_host_snapshot(NdsGpu2dSaveState* out){
     if(!active)return true;
     if(!out||out->framebuffers.size()!=4u*256u*192u)return false;
     if(nds_cpu_render_on_worker()){bool ok{};nds_cpu_render_main([&]{ok=nds_survivor_host_snapshot(out);});return ok;}
+#if defined(NDS_USE_NATIVE_GL)
+    // A partial frame needs its image only until this synchronous export ends.
+    Source scratch;
+#endif
     const Frame* list[]={nds_gpu2d_survivor_current(),nds_gpu2d_survivor_pending(),nds_gpu2d_survivor_building()};
     for(unsigned i=0;i<3;++i){const Frame* f=list[i];if(!f||!f->lines)continue;Source* s=nullptr;
         if(i==2&&!f->capture){if(!captureSource(scratch,*f))return false;s=&scratch;uploadedId=0;for(auto& screens:caches)for(auto& cache:screens)cache.id=0;}
@@ -424,7 +469,14 @@ SDL_Texture* nds_survivor_host_present_bottom(const Frame* f,int w,int h,const u
     auto& target=bottomTargets[bottomIndex++&1u];if(!target.texture()&&!target.create(bottomRenderer,w,h,&error))return nullptr;if(!target.lock(&error))return nullptr;
     bool ok=draw(*f,1,false,false,findSource(*f),target.framebuffer(),w,h,true,black,white,aa);if(!target.unlock(&error))ok=false;if(ticks)ticks->draw+=SDL_GetPerformanceCounter()-begin;return ok?target.texture():nullptr;
 }
-std::string nds_survivor_host_json(){return std::string("{\"enabled\":")+(active?"true":"false")+",\"interop_available\":"+(interop?"true":"false")+",\"frames\":"+std::to_string(frames)+",\"source_copies\":"+std::to_string(copies)+",\"observer_readbacks\":"+std::to_string(observerReads)+"}";}
+std::string nds_survivor_host_json(){
+    return std::string("{\"enabled\":")+(active?"true":"false")+
+        ",\"interop_available\":"+(interop?"true":"false")+
+        ",\"frames\":"+std::to_string(frames)+
+        ",\"source_copies\":"+std::to_string(copies)+
+        ",\"source_retentions\":"+std::to_string(retentions)+
+        ",\"observer_readbacks\":"+std::to_string(observerReads)+"}";
+}
 
 #else
 bool nds_survivor_host_start(SDL_Renderer*){return false;}
