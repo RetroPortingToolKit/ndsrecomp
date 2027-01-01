@@ -6,18 +6,22 @@ import json
 from pathlib import Path
 import re
 import subprocess
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10, as in the Ubuntu 22.04 release image
-    import tomli as tomllib
-
+import sys
+from .platform_core import read_manifest
 from .cartridge import (executable_images, extract_overlay, write_bytes_if_changed, write_overlay_config,
                         write_seed_config, write_text_if_changed)
 
 
+def read_toml(path):
+    if sys.version_info < (3, 11):  # Ubuntu 22.04 release image
+        import tomli
+        return tomli.loads(path.read_text(encoding='utf-8-sig'))
+    return read_manifest(path, format='toml')
+
+
 def load(path):
     path = Path(path).resolve()
-    data = tomllib.loads(path.read_text(encoding='utf-8-sig'))
+    data = read_toml(path)
     game = data['game']
     if game.get('kind', 'cartridge') not in {'cartridge', 'firmware'}:
         raise ValueError('Unknown title input kind')
@@ -228,7 +232,7 @@ def prepare(manifest, rom_path, build, profile):
             changed = True
         if 'config' in bank:
             config = relative(path.parent, bank['config'])
-            spec = tomllib.loads(config.read_text(encoding='utf-8-sig'))
+            spec = read_toml(config)
             if spec.get('identity', {}).get('sha1') != hashlib.sha1(binary).hexdigest():
                 raise ValueError(f'Original-image recipe identity mismatch for {name}')
             additional = []
@@ -256,7 +260,7 @@ def prepare(manifest, rom_path, build, profile):
                 coverage += source.get('entry_points', {})[seed['key']]
             cpu = bank['cpu']; base = bank.get('load_address', addresses.get(bank.get('image'), int(rom.arm9RamAddress if cpu == 'arm9' else rom.arm7RamAddress)))
             for source in bank.get('entry_configs', []):
-                spec = tomllib.loads(relative(path.parent, source).read_text(encoding='utf-8-sig'))
+                spec = read_toml(relative(path.parent, source))
                 coverage += spec.get('entry_point', [])
             # Roots are addresses/modes only; each bank derives its immutable
             # expected code from the original executable unit at this address.
