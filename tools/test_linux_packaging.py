@@ -3,8 +3,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -131,6 +133,44 @@ class ElfTests(Linux):
         with patch.object(elf.subprocess, 'check_output', side_effect=output), \
                 self.assertRaisesRegex(ValueError, 'Required runtime library missing: libSDL3.so.0'):
             elf.runtime_libraries(build, 'objdump')
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('cmake') and shutil.which('cc'),
+                     'needs Linux with CMake and a compiler')
+class OpenGlLinkTests(Linux):
+    def link(self, legacy):
+        """Link with the launcher's own rule against a host that has, or lacks, the libGL link."""
+        source = (Path(__file__).resolve().parents[1]/'launcher/app/CMakeLists.txt').read_text()
+        rule = re.search(r'^if\(UNIX [^\n]*OpenGL_GL_PREFERENCE\)\n.*?^endif\(\)\n', source, re.MULTILINE | re.DOTALL)[0]
+        root = self.root/('legacy' if legacy else 'glvnd')
+        libraries, headers = root/'host/usr/lib', root/'host/usr/include/GL'
+        libraries.mkdir(parents=True)
+        headers.mkdir(parents=True)
+        for header in ('gl.h', 'glx.h'):
+            (headers/header).write_text('')
+        code = root/'main.c'
+        code.write_text('void glClear(unsigned mask) { (void)mask; }\n')
+        for name, soname in (('libGL', 'libGL.so.1'), ('libOpenGL', 'libOpenGL.so.0'), ('libGLX', 'libGLX.so.0')):
+            if legacy or name != 'libGL':
+                subprocess.run(['cc', '-shared', '-fPIC', f'-Wl,-soname,{soname}', code, '-o', libraries/f'{name}.so',
+                                *(['-DglClear=glXStub'] if name == 'libGLX' else [])], check=True)
+        code.write_text('void glClear(unsigned); int main(int c, char **v) { (void)v; if (c > 5) glClear(0); return 0; }\n')
+        (root/'CMakeLists.txt').write_text('cmake_minimum_required(VERSION 3.24)\nproject(t C)\n'+rule
+                                           +'find_package(OpenGL REQUIRED)\nadd_executable(Game main.c)\n'
+                                           'target_link_libraries(Game OpenGL::GL)\n')
+        subprocess.run(['cmake', '-S', root, '-B', root/'build', f'-DCMAKE_FIND_ROOT_PATH={root/"host"}',
+                        '-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY', '-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY'],
+                       check=True, capture_output=True)
+        subprocess.run(['cmake', '--build', root/'build'], check=True, capture_output=True)
+        return elf.dynamic(root/'build/Game', 'objdump')[0]
+
+    def test_the_launcher_links_libgl(self):
+        needed = self.link(legacy=True)
+        self.assertIn('libGL.so.1', needed)
+        self.assertNotIn('libOpenGL.so.0', needed)
+
+    def test_a_host_without_the_libgl_link_still_builds(self):
+        self.assertIn('libOpenGL.so.0', self.link(legacy=False))
 
 
 class NoticeTests(Linux):
