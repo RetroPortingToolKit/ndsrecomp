@@ -25,10 +25,23 @@ constexpr uint32_t nds_gpu2d_pack_direct_pixel(uint32_t color, uint8_t priority,
 // the frame art while the guest sways its HUD layers through HOFS, so the
 // invented pixels cannot change colour as different art scrolls past the
 // seam. Vertical scroll stays live so filler rows track the anchored bands.
+// sway is how far from that scroll the guest moves the HUD: a layer further
+// away shows something else, such as a dialog on another part of the map, and
+// its gap continues the column that is on screen.
 struct NdsGpu2dHudGap {
     int16_t source[2] = {-1, -1};
     int16_t scroll_x[4] = {-1, -1, -1, -1};
+    int16_t sway = 8;
 };
+
+// Whether a text layer at BGxHOFS live is the swaying HUD authored at
+// reference (-1 = none declared). The 9-bit scroll wraps.
+constexpr bool nds_gpu2d_adaptive_hud_gap_at_rest(int reference, int live,
+                                                  int sway) {
+    if (reference < 0) return false;
+    const int distance = (live - reference) & 0x1FF;
+    return distance <= sway || distance >= 0x200 - sway;
+}
 
 // Which invented gap of an anchored adaptive HUD a wide column lies in:
 // 0 = between the left band and the centered band, 1 = between the centered

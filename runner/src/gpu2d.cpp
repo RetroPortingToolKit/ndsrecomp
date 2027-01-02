@@ -866,8 +866,8 @@ void decode_bg_line(const Unit& u, int engine, int bg, int y,
 // `flat`: the whole gap row is that column's raw colour (bit 15 = opaque).
 // A declared reference scroll samples the column at the scroll the HUD was
 // authored at, so guest HOFS sway cannot slide different frame art under the
-// flat filler; without one (or for non-text layers, which have no HOFS) the
-// live decoded line supplies it. A side without a declared column is not
+// flat filler; without one, for a layer scrolled away from it, or for non-text
+// layers, which have no HOFS, the live decoded line supplies it. A side without a declared column is not
 // flat and keeps the per-pixel two-column seam stretch from
 // nds_gpu2d_adaptive_hud_x.
 struct HudGapLine {
@@ -882,7 +882,8 @@ HudGapLine adaptive_hud_gap_line(const Unit& u, int engine, int bg, int y,
                                  const NdsGpu2dHudGap& gap) {
     HudGapLine out{};
     const int scroll = bg >= 0 && bg < 4 ? gap.scroll_x[bg] : -1;
-    const bool reference = scroll >= 0 && bg_kind(u, bg) == BgKind::Text;
+    const bool reference = bg_kind(u, bg) == BgKind::Text &&
+        nds_gpu2d_adaptive_hud_gap_at_rest(scroll, u.bgx[bg], gap.sway);
     for (int side = 0; side < 2; ++side) {
         const int x = gap.source[side];
         if (!nds_gpu2d_adaptive_hud_gap_source_valid(side, x, center_width))
@@ -3007,6 +3008,7 @@ void nds_gpu2d_set_adaptive_hud_gap(const NdsGpu2dHudGap& gap) {
     for (int bg = 0; bg < 4; ++bg)
         if (gap.scroll_x[bg] >= 0 && gap.scroll_x[bg] < 512)
             g_adaptive_hud_gap.scroll_x[bg] = gap.scroll_x[bg];
+    g_adaptive_hud_gap.sway = std::clamp<int16_t>(gap.sway, 0, 255);
 }
 
 void nds_gpu2d_set_adaptive_center_native(bool enabled) {

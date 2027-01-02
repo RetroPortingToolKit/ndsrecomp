@@ -267,9 +267,11 @@ struct NdsFrontendOptions {
     // column per side inside the outer anchored band, flat-stretched across
     // that gap (-1 = stretch the two seam-adjacent columns), and per BG0..BG3
     // the horizontal scroll the column is sampled at (-1 = live HOFS) so HUD
-    // sway cannot change the invented filler.
+    // sway cannot change the invented filler. A layer more than gap_sway
+    // pixels away from that scroll is not the swaying HUD and is sampled live.
     int16_t adaptive_hud_gap_source[2] = {-1, -1};
     int16_t adaptive_hud_gap_scroll_x[4] = {-1, -1, -1, -1};
+    int16_t adaptive_hud_gap_sway = 8;
     // Keep adaptive-capable output at the requested host width while centering
     // the native composite. Intended for titles with unaudited widened 3D
     // projection/culling edge cases.

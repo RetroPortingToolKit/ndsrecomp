@@ -168,6 +168,7 @@ int main() {
                 "adaptive_hud_center_width = 128\n"
                 "adaptive_hud_gap_source = [62, 193]\n"
                 "adaptive_hud_gap_scroll_x = [-1, 0, 128, 128]\n"
+                "adaptive_hud_gap_sway = 12\n"
                 "supersampling = 3\n"
                 "antialiasing = 4\n"
                 "[cartridge]\n"
@@ -221,6 +222,7 @@ int main() {
                  options.adaptive_hud_gap_scroll_x[1] == 0 &&
                  options.adaptive_hud_gap_scroll_x[2] == 128 &&
                  options.adaptive_hud_gap_scroll_x[3] == 128) ||
+        !require(options.adaptive_hud_gap_sway == 12) ||
         !require(options.supersampling == 3) ||
         !require(options.antialiasing == 4) ||
         !require(options.cartridge_save.type ==
@@ -444,6 +446,11 @@ int main() {
         "adaptive_hud_gap_source = [10, 250]\nadaptive_hud_gap_scroll_x = [0, 128, 128]\n",
         "adaptive_hud_anchor = true\nadaptive_hud_gap_fill = true\n"
         "adaptive_hud_gap_source = [10, 250]\nadaptive_hud_gap_scroll_x = [0, 0, 512, 0]\n",
+        "adaptive_hud_anchor = true\nadaptive_hud_gap_fill = true\n"
+        "adaptive_hud_gap_source = [10, 250]\nadaptive_hud_gap_sway = 8\n",
+        "adaptive_hud_anchor = true\nadaptive_hud_gap_fill = true\n"
+        "adaptive_hud_gap_source = [10, 250]\nadaptive_hud_gap_scroll_x = [0, 0, 0, 0]\n"
+        "adaptive_hud_gap_sway = 256\n",
     };
     for (const char* body : bad_gap) {
         {
