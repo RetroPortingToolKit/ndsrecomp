@@ -14,8 +14,6 @@ if __name__ == "__main__":
     archive = commands.add_parser("archive")
     archive.add_argument("--stage", type=Path, required=True)
     archive.add_argument("--out", type=Path, required=True)
-    archive.add_argument("--objdump", type=Path)
-    archive.add_argument("--embedded-python", action="store_true")
     review = commands.add_parser("private-review", help="Archive existing optimized review binaries; never release eligible")
     review.add_argument("--title", type=Path, required=True)
     review.add_argument("--build-dir", type=Path, required=True)
@@ -28,7 +26,7 @@ if __name__ == "__main__":
     if args.command == "stage-runtime":
         print("Staged:", ", ".join(stage_runtime_dlls(args.stage, args.runtime_bin, args.sdl_backend)))
     elif args.command == "archive":
-        print(archive_stage(args.stage, args.out, args.objdump, args.embedded_python), args.out)
+        print(archive_stage(args.stage, args.out), args.out)
     else:
         args.toolchain_bin = host.toolchain_bin(args.toolchain_bin)
         if not args.toolchain_bin:

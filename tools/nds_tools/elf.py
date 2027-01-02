@@ -3,17 +3,15 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 
+from .platform_core import recomp_closure
+
 MAGIC = b'\x7fELF'
 
 # Player packages run on the oldest supported distribution release, Ubuntu 22.04.
 FLOOR = {'GLIBC': (2, 35), 'GLIBCXX': (3, 4, 30), 'CXXABI': (1, 3, 13), 'GCC': (12, 0, 0)}
 
-# Provided by every desktop Linux system. The C++ and GCC runtimes stay with the
-# system: a graphics driver loaded into the game may need a newer one than ours.
-SYSTEM_LIBRARIES = {
-    'ld-linux-x86-64.so.2', 'libc.so.6', 'libm.so.6', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1',
-    'libgcc_s.so.1', 'libstdc++.so.6', 'libGL.so.1', 'libOpenGL.so.0', 'libEGL.so.1', 'libGLX.so.0',
-}
+# Provided by every desktop Linux system; linux/RuntimePolicy.json names its source.
+SYSTEM_LIBRARIES = set(recomp_closure.LINUX['system'])
 
 RUNPATH = '$ORIGIN/lib'
 

@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import socket
+import struct
 import tempfile
 import threading
 import types
@@ -158,18 +159,6 @@ segments = [{{ source = "arm9", offset = 8, at = 0, size = 8 }}]
         with self.assertRaisesRegex(RuntimeError, 'remains running'):
             debug.finish_owned(Process(), TimeoutError())
 
-    def test_nested_pe_dependencies_require_packaged_files(self):
-        files = {"Runtime/player.exe": Path("player.exe"), "Runtime/SDL3.dll": Path("SDL3.dll")}
-        with patch("nds_tools.release.subprocess.check_output", return_value="DLL Name: KERNEL32.dll\nDLL Name: SDL3.dll\n"):
-            release.check_pe_dependencies(files, "objdump")
-        with patch("nds_tools.release.subprocess.check_output", return_value="DLL Name: missing.dll\n"):
-            with self.assertRaisesRegex(ValueError, "missing.dll"):
-                release.check_pe_dependencies(files, "objdump")
-        with patch("nds_tools.release.subprocess.check_output", return_value="DLL Name: python313.dll\n"):
-            with self.assertRaisesRegex(ValueError, "python313.dll"):
-                release.check_pe_dependencies(files, "objdump")
-            release.check_pe_dependencies(files, "objdump", embedded_python=True)
-
     def test_runtime_dll_staging_is_complete_before_copy(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -197,6 +186,23 @@ segments = [{{ source = "arm9", offset = 8, at = 0, size = 8 }}]
             (stage / 'README.txt').write_text('fixture')
             digest = release.archive_stage(stage, out / 'fixture.zip')
             self.assertEqual(digest, release.sha256(out / 'fixture.zip'))
+            # A Windows program that loads missing.dll at start.
+            program = bytearray(1024)
+            program[:2], program[0x80:0x84] = b'MZ', b'PE\0\0'
+            struct.pack_into('<I', program, 0x3c, 0x80)
+            struct.pack_into('<HH', program, 0x84, 0x8664, 1)
+            struct.pack_into('<H', program, 0x94, 240)
+            struct.pack_into('<H', program, 0x98, 0x20b)
+            struct.pack_into('<H', program, 0x98 + 68, 3)
+            struct.pack_into('<III', program, 0x98 + 108, 16, 0, 0)
+            struct.pack_into('<II', program, 0x98 + 120, 0x1000, 40)
+            struct.pack_into('<IIII', program, 0x188 + 8, 512, 0x1000, 512, 512)
+            struct.pack_into('<I', program, 512 + 12, 0x1064)
+            program[612:624] = b'missing.dll\0'
+            (stage / 'player.exe').write_bytes(program)
+            with self.assertRaisesRegex(ValueError, 'missing.dll'):
+                release.archive_stage(stage, out / 'broken.zip')
+            self.assertFalse((out / 'broken.zip').exists())
 
 
 if __name__ == '__main__':
