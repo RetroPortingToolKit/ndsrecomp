@@ -2,9 +2,8 @@
 import hashlib
 import json
 import re
-import subprocess
 from pathlib import Path, PurePosixPath
-from .platform_core import imports, payload, sha256, stage_runtime_files, write_entries
+from .platform_core import payload, sha256, stage_runtime_files, write_entries
 
 
 def digest(path, algorithm):
@@ -86,7 +85,8 @@ def stage_runtime_dlls(stage, runtime_bin, backends):
     return list(files)
 
 
-def archive_stage(stage, out, objdump=None, embedded_python=False):
+def archive_stage(stage, out):
+    """Archive a player stage. The shared writer checks that no library is missing."""
     stage = Path(stage).resolve()
     files = {}
     for path in stage.rglob("*"):
@@ -95,33 +95,4 @@ def archive_stage(stage, out, objdump=None, embedded_python=False):
         if path.is_file():
             path.resolve().relative_to(stage)
             files[path.relative_to(stage).as_posix()] = path
-    if objdump is not None:
-        check_pe_dependencies(files, objdump, embedded_python)
     return write_archive(out, files)
-
-
-WINDOWS_SYSTEM_DLLS = {'userenv.dll', 'setupapi.dll', 'oleaut32.dll', 'dwrite.dll', 'opengl32.dll', 'msvcrt.dll', 'shlwapi.dll', 'psapi.dll', 'netapi32.dll', 'shell32.dll', 'normaliz.dll', 'ole32.dll', 'winmm.dll', 'version.dll', 'propsys.dll', 'ncrypt.dll', 'ws2_32.dll', 'rpcrt4.dll', 'imm32.dll', 'gdi32.dll', 'dbghelp.dll', 'wsock32.dll', 'secur32.dll', 'iphlpapi.dll', 'kernel32.dll', 'advapi32.dll', 'winhttp.dll', 'bcrypt.dll', 'wldap32.dll', 'd2d1.dll', 'user32.dll', 'crypt32.dll', 'comdlg32.dll'}
-
-
-def check_pe_dependencies(files, objdump, embedded_python=False):
-    """Check the existing Windows loader contract against staged paths only.
-
-    A title with a separately validated embedded Python toolchain may opt into
-    that payload's import exemption. Other releases must stage Python too.
-    """
-    available = {name.casefold() for name in files}
-    unresolved = []
-    for name, path in files.items():
-        if Path(name).suffix.lower() not in {".exe", ".dll", ".pyd"}:
-            continue
-        for dependency in imports(path, objdump, stderr=subprocess.STDOUT):
-            lower = dependency.casefold()
-            if lower in WINDOWS_SYSTEM_DLLS or lower.startswith(("api-ms-win-", "ext-ms-win-")):
-                continue
-            if embedded_python and lower.startswith("python3"):
-                continue
-            beside = (PurePosixPath(name).parent / lower).as_posix().casefold()
-            if lower not in available and beside not in available:
-                unresolved.append(f"{name} needs {dependency}")
-    if unresolved:
-        raise ValueError("DLL import closure is broken: " + "; ".join(sorted(set(unresolved))))

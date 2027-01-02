@@ -62,8 +62,8 @@ operation before any copy.
 
 `tools/package_release.py archive --stage <directory> --out <archive.zip>` validates
 relative payload names, excludes private images/saves/generated material, and
-checks archived content hashes. Supply `--objdump <path>` to check Windows
-DLL dependency closure. Title-specific bank, license, dependency and overlay
+checks archived content hashes. The pinned platform core refuses a program that
+needs a library the package does not have. Title-specific bank, license, dependency and overlay
 cache checks run before it. On Linux `tools/nds.py package` writes an AppImage
 instead. The engine checks and lays out the stage in `nds_tools/appimage`.
 The pinned platform core writes the AppImage. See

@@ -274,8 +274,8 @@ def package(engine,args):
 def write_package(engine, args, destination):
     """Archive one complete stage as this host's player package."""
     if host.WINDOWS:
-        # The existing archive validator checks names/private payload and DLL closure.
-        return release.archive_stage(destination,args.archive,args.toolchain_bin/'objdump.exe')
+        # The existing archive validator checks names, private payload and missing libraries.
+        return release.archive_stage(destination,args.archive)
     manifest,data=title.load(args.title)
     artwork=data['launcher'].get('boxart')
     return appimage.write(engine,args.build_dir.resolve(),destination,args.archive,data,

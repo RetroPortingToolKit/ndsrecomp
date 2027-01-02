@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'external/shared-cores/recomp-platform-core'))
+import recomp_closure
 from linux import appimage
 from recomp_archive import payload, sha256, write_entries, write_mapped_zip
 from recomp_windows import imports, stage_runtime_files

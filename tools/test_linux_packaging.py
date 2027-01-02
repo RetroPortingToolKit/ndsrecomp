@@ -107,6 +107,7 @@ class ElfTests(Linux):
 
     def test_unknown_library_newer_glibc_and_build_run_path_are_refused(self):
         for bad, message in ((report(['libdbus-1.so.3']), 'needs libdbus-1.so.3'),
+                             (report(['libOpenGL.so.0']), 'needs libOpenGL.so.0'),
                              (report(versions=['GLIBC_2.38']), 'GLIBC_2.38, newer than .* GLIBC_2.35'),
                              (report(versions=['GLIBCXX_3.4.32']), 'GLIBCXX_3.4.32'),
                              (report(run_path='/usr/local/lib'), 'run path outside the package'),
