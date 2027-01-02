@@ -35,6 +35,8 @@ std::array<uint32_t, kExecPageCount> g_vram_generation{};
 std::array<uint8_t, 0x800> g_palette{};
 std::array<NdsPaletteChange, NDS_PALETTE_CHANGE_RING> g_palette_changes{};
 uint64_t g_palette_change_total = 0;
+std::array<NdsVramRemap, NDS_VRAM_REMAP_RING> g_remaps{};
+uint64_t g_remap_total = 0;
 std::array<uint8_t, 0x800> g_oam{};
 std::array<uint8_t, 9> g_cnt{};
 uint16_t g_lcdc = 0;
@@ -396,6 +398,11 @@ void nds_vram_map(unsigned bank, uint8_t value) {
     if (bank >= 9) return;
     const uint8_t next = sanitize(bank, value);
     if (next == g_cnt[bank]) return;
+    if (NDS_DIAGNOSTIC_RINGS) {
+        NdsVramRemap& event = g_remaps[g_remap_total % NDS_VRAM_REMAP_RING];
+        event = {g_remap_total++, nds_io_display_frame(), nds_io_vcount(),
+                 static_cast<uint8_t>(bank), g_cnt[bank], next};
+    }
     // A remap rebuilds the flattened renderer views a worker dereferences.
     nds_gpu2d_memory_fence(NDS_GPU2D_FENCE_VRAMCNT);
     apply_map(bank, g_cnt[bank], false);
@@ -560,6 +567,19 @@ void nds_video_write(int cpu, uint32_t addr, uint32_t value, uint32_t width) {
         if (power & ((addr & 0x400u) ? 0x0200u : 0x0002u))
             store(&g_oam[addr & 0x7FFu], value, width);
     }
+}
+
+uint64_t nds_vram_remap_total() { return g_remap_total; }
+
+uint32_t nds_vram_remaps(uint64_t from_seq, uint32_t max, NdsVramRemap* out) {
+    if (!out || max == 0u) return 0u;
+    const uint64_t oldest = g_remap_total > NDS_VRAM_REMAP_RING
+        ? g_remap_total - NDS_VRAM_REMAP_RING : 0u;
+    uint32_t count = 0;
+    for (uint64_t seq = std::max(from_seq, oldest);
+         seq < g_remap_total && count < max; ++seq)
+        out[count++] = g_remaps[seq % NDS_VRAM_REMAP_RING];
+    return count;
 }
 
 uint64_t nds_vram_palette_change_total() { return g_palette_change_total; }

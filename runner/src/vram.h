@@ -49,6 +49,22 @@ uint64_t nds_vram_palette_change_total();
 uint32_t nds_vram_palette_changes(uint64_t from_seq, uint32_t max,
                                   NdsPaletteChange* out);
 
+// Always-on history of every VRAMCNT remap, with the display frame and
+// scanline it landed on: it shows which 3D frames an upload overlapped.
+// Recorded in builds with diagnostic rings.
+struct NdsVramRemap {
+    uint64_t seq;
+    uint64_t frame;
+    uint16_t line;
+    uint8_t bank;
+    uint8_t old_value;
+    uint8_t new_value;
+};
+constexpr uint32_t NDS_VRAM_REMAP_RING = 16384u;
+uint64_t nds_vram_remap_total();
+// Copy up to max retained events with seq >= from_seq, oldest first.
+uint32_t nds_vram_remaps(uint64_t from_seq, uint32_t max, NdsVramRemap* out);
+
 // Renderer-facing mapped views. Addresses are offsets within the named engine
 // space and widths are 1/2/4 bytes.
 uint32_t nds_vram_read_bg(int engine, uint32_t addr, uint32_t width);

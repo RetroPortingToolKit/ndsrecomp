@@ -2105,6 +2105,32 @@ std::string handle(const std::string& line) {
         out += "]}";
         return out;
     }
+    // Always-on VRAMCNT remap ring (vram.cpp). Each event is
+    // [seq, frame, line, bank, old value, new value].
+    if (cmd == "vram_remaps") {
+        const uint64_t from = json_u64(line, "from", 0);
+        uint32_t max = static_cast<uint32_t>(json_u64(line, "count", 1024));
+        if (max > 8192u) max = 8192u;
+        std::vector<NdsVramRemap> ev(max);
+        const uint32_t got = nds_vram_remaps(from, max, ev.data());
+        const uint64_t total = nds_vram_remap_total();
+        const uint64_t oldest = total > NDS_VRAM_REMAP_RING
+            ? total - NDS_VRAM_REMAP_RING : 0u;
+        std::string out = "{\"total\":" + std::to_string(total) +
+            ",\"oldest\":" + std::to_string(oldest) +
+            ",\"frame\":" + std::to_string(nds_io_display_frame()) +
+            ",\"events\":[";
+        for (uint32_t i = 0; i < got; ++i) {
+            char b[96];
+            std::snprintf(b, sizeof(b), "%s[%llu,%llu,%u,%u,%u,%u]",
+                i ? "," : "", (unsigned long long)ev[i].seq,
+                (unsigned long long)ev[i].frame, ev[i].line, ev[i].bank,
+                ev[i].old_value, ev[i].new_value);
+            out += b;
+        }
+        out += "]}";
+        return out;
+    }
     // Always-on 2D register change ring (gpu2d.cpp). Each event is
     // [seq, frame, line, engine, offset, width, value].
     if (cmd == "gpu2d_reg_changes") {
