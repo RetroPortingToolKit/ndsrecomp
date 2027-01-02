@@ -149,6 +149,15 @@ void nds_gpu3d_vblank();
 void nds_gpu3d_vcount215();
 void nds_gpu3d_start_frame();
 
+// VRAMCNT remaps, as seen by the 3D engine. Hardware draws line by line from
+// line 214, at most 48 lines ahead of the display. An upload that gives its
+// banks back a little after that line costs it at most the first lines. The
+// renderer draws the whole frame at once, so a frame whose textures are away
+// at line 215 is drawn when they return, and at the latest at line 0.
+void nds_gpu3d_texture_bank_leaving();   // before a texture bank is unmapped
+void nds_gpu3d_texture_banks_changed();  // after any remap
+void nds_gpu3d_end_texture_wait();       // line 0, before anything reads it
+
 // Rasterized 3D scanline for the 2D compositor (GPU3D::GetLine: applies the
 // RenderXPos horizontal scroll; zero-filled while AbortFrame is set). The
 // returned 256-entry buffer is valid until the next call.

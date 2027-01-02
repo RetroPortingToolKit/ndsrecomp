@@ -243,6 +243,7 @@ adaptive_hud_center_width = 64     # centered source band; multiple of 8
 adaptive_hud_gap_fill = false      # extend BG frame art across the gaps
 # adaptive_hud_gap_source = [L, R]       # one seam column per outer band
 # adaptive_hud_gap_scroll_x = [-1, ...]  # BG0..BG3 rest HOFS; -1 = live
+# adaptive_hud_gap_sway = 8              # farthest the HUD moves from it
 
 [system]
 startup_mode = "preserve"          # preserve | manual | automatic
@@ -287,6 +288,8 @@ frame art; by default it stretches the two columns beside each seam.
 band and fills that whole gap row with its colour, and
 `adaptive_hud_gap_scroll_x` samples that column at each BG's rest horizontal
 scroll, so a title that sways its HUD through BGxHOFS keeps a static filler.
+A layer more than `adaptive_hud_gap_sway` pixels away from that scroll (8 unless
+given) shows something else, such as a dialog, and is sampled where it is.
 Malformed or inconsistent gap declarations fail config loading. The
 equivalent one-run
 overrides are

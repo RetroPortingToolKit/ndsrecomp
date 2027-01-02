@@ -888,6 +888,18 @@ bool nds_load_frontend_config(const std::string& path,
             }
             std::copy_n(scroll, 4, options->adaptive_hud_gap_scroll_x);
         }
+        if (const toml::node* node = display->get("adaptive_hud_gap_sway")) {
+            const auto value = node->value<int64_t>();
+            if (!value || *value < 0 || *value > 255 || !gap_scroll) {
+                if (error) {
+                    *error =
+                        "display.adaptive_hud_gap_sway must be from 0 through "
+                        "255 and needs display.adaptive_hud_gap_scroll_x";
+                }
+                return false;
+            }
+            options->adaptive_hud_gap_sway = static_cast<int16_t>(*value);
+        }
         if (options->adaptive_supported != NDS_ADAPTIVE_NONE &&
             options->expected_rom_sha1.empty()) {
             if (error) {

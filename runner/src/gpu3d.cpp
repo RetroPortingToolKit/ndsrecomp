@@ -10,6 +10,7 @@
 #include "host_profile.h"
 #include "cpu_render_handoff.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -110,6 +111,8 @@ void latch_capture_reference() {
 melonDS::CommandBatch::Cache g_command_cache;
 #endif
 
+void draw_latched_frame();
+
 std::atomic<int> g_log_budget{64};
 bool g_soft_threaded = false;
 
@@ -117,6 +120,55 @@ bool g_soft_threaded = false;
 // refreshed; the live counter starts at 1).
 uint64_t g_texture_flat_gen = 0;
 uint64_t g_texpal_flat_gen = 0;
+
+// Texture and palette slots that had a bank at any time since the last frame
+// was drawn, and whether the latched frame is waiting for one of them. A slot
+// that nothing was mapped to is open bus and never worth waiting for.
+// Waiting changes nothing but the textures: geometry and registers are latched
+// at VBlank, and the one write that clears the latch (POWCNT1) ends the wait.
+uint16_t g_texture_slots_seen = 0;
+bool g_textures_awaited = false;
+
+// Slots (nds_vram_texture_slots bits) the latched frame reads. Sizes round up
+// where the texel data decides, so a palette is never counted short.
+uint16_t frame_texture_slots() {
+    const auto& g = g_nds.GPU.GPU3D;
+    uint32_t slots = 0;
+    const auto span = [&slots](uint32_t address, uint32_t bytes,
+                               uint32_t slot_size, uint32_t count,
+                               uint32_t first_bit) {
+        const uint32_t first = address / slot_size;
+        const uint32_t last = std::min(
+            (address + bytes - 1u) / slot_size, first + count - 1u);
+        for (uint32_t slot = first; slot <= last; ++slot)
+            slots |= 1u << (first_bit + slot % count);
+    };
+    if (g.RenderDispCnt & (1u << 14)) slots |= 0xCu;  // clear-image bitmap
+    if (!(g.RenderDispCnt & 1u)) return static_cast<uint16_t>(slots);
+    // Bits per texel and palette bytes by texture format.
+    static constexpr uint8_t bits[8] = {0, 8, 2, 4, 8, 2, 8, 16};
+    static constexpr uint32_t colours[8] = {0, 64, 8, 32, 512, 0x10000, 16, 0};
+    for (uint32_t i = 0; i < g.RenderNumPolygons; ++i) {
+        const auto& polygon = *g.RenderPolygonRAM[i];
+        const uint32_t format = (polygon.TexParam >> 26) & 7u;
+        if (!format) continue;
+        const uint32_t address = (polygon.TexParam & 0xFFFFu) << 3;
+        const uint32_t texels = (8u << ((polygon.TexParam >> 20) & 7u)) *
+                                (8u << ((polygon.TexParam >> 23) & 7u));
+        span(address, texels * bits[format] / 8u, 0x20000u, 4u, 0u);
+        if (format == 5u) slots |= 2u;  // compressed: block palettes
+        if (colours[format])
+            span((polygon.TexPalette & 0x1FFFu) << (format == 2u ? 3 : 4),
+                 colours[format], 0x4000u, 8u, 4u);
+    }
+    return static_cast<uint16_t>(slots);
+}
+
+bool frame_textures_away() {
+    const uint16_t away = static_cast<uint16_t>(
+        g_texture_slots_seen & ~nds_vram_texture_slots());
+    return away && (frame_texture_slots() & away) != 0u;
+}
 
 // ~7 frames of scheduler rounds at the 64-cycle rendezvous grid.
 constexpr uint32_t kGxRunTraceSize = 65536;
@@ -1250,10 +1302,17 @@ bool gpu3d_savestate_import(const NdsGpu3dSaveState& in,
         }
 #endif
     }
+    // Saved while the frame was waiting for its textures: keep waiting. The
+    // picture drawn above is then only the one shown until they return.
+    g_texture_slots_seen = 0xFFFu;
+    g_textures_awaited = nds_io_vcount() >= 215u && !gpu.AbortFrame &&
+        frame_textures_away();
     return true;
 }
 
 void nds_gpu3d_reset() {
+    g_texture_slots_seen = 0;
+    g_textures_awaited = false;
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     nds_survivor_host_invalidate();
 #endif
@@ -1461,6 +1520,8 @@ void nds_gpu3d_set_power(uint16_t powcnt1) {
     if (nds_cpu_render_on_worker()) {
         nds_cpu_render_main([=] { nds_gpu3d_set_power(powcnt1); }); return;
     }
+    // Switching the renderer off clears the latched registers and polygons.
+    if (g_textures_awaited && !(powcnt1 & (1u << 2))) draw_latched_frame();
     g_nds.GPU.GPU3D.SetEnabled((powcnt1 & (1u << 3)) != 0,
                                (powcnt1 & (1u << 2)) != 0);
 }
@@ -1564,10 +1625,14 @@ void nds_gpu3d_vblank() {
 #endif
 }
 
-void nds_gpu3d_vcount215() {
+namespace {
+// Rasterizes the latched frame with the textures that are mapped now.
+void draw_latched_frame() {
     if (nds_cpu_render_on_worker()) {
-        nds_cpu_render_main([] { nds_gpu3d_vcount215(); }); return;
+        nds_cpu_render_main([] { draw_latched_frame(); }); return;
     }
+    g_textures_awaited = false;
+    g_texture_slots_seen = nds_vram_texture_slots();
     NdsHeadroomScope headroom_scope(NDS_HEADROOM_3D_KICK);
     // See nds_gpu3d_vcount144. The compute submit/sync/map buckets in
     // NdsGpu3dProfile are a breakdown of this region, not an addend to it.
@@ -1610,6 +1675,26 @@ void nds_gpu3d_vcount215() {
 #if defined(NDS_HAVE_COMPUTE_RENDERER)
     compute_publish_display_frame();
 #endif
+}
+}  // namespace
+
+void nds_gpu3d_vcount215() {
+    if (frame_textures_away()) g_textures_awaited = true;
+    else draw_latched_frame();
+}
+
+void nds_gpu3d_texture_bank_leaving() {
+    // The frame will not become more complete than it is now.
+    if (g_textures_awaited) draw_latched_frame();
+}
+
+void nds_gpu3d_end_texture_wait() {
+    if (g_textures_awaited) draw_latched_frame();
+}
+
+void nds_gpu3d_texture_banks_changed() {
+    g_texture_slots_seen |= nds_vram_texture_slots();
+    if (g_textures_awaited && !frame_textures_away()) draw_latched_frame();
 }
 
 void nds_gpu3d_sync_display_frame() {

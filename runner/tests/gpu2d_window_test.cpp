@@ -796,6 +796,28 @@ bool test_adaptive_hud_gap_ignores_hud_sway() {
         if (hofs != 128 && !require(swayed.cpu.hd_top[at(60) * 2u] != rest.cpu.hd_top[at(60) * 2u]))
             return false;
     }
+    // beads-lqa.71: a layer scrolled away from its rest position shows other
+    // art (MPH's dialogs use the helmet layer at HOFS 0). Its gaps continue
+    // the column on screen, not the one at the rest scroll.
+    if (!require(nds_gpu2d_adaptive_hud_gap_at_rest(0, 508, 8)) ||
+        !require(!nds_gpu2d_adaptive_hud_gap_at_rest(0, 503, 8)) ||
+        !require(!nds_gpu2d_adaptive_hud_gap_at_rest(128, 137, 8)) ||
+        !require(!nds_gpu2d_adaptive_hud_gap_at_rest(-1, 511, 8)))
+        return false;
+    for (uint16_t hofs : {0, 145, 264}) {
+        SwayRun away{};
+        run_sway_frame(away, hofs, pinned, true);
+        for (int x = 0; x < width; ++x) {
+            const int side = nds_gpu2d_adaptive_hud_gap_side(x, width, true, 128);
+            if (side < 0) continue;
+            const uint32_t expected = palette_rgb6(
+                1 + (((side ? 193 : 62) + hofs) & 0x1FF) / 8 % 15);
+            if (!require(expected != (side ? right : left))) return false;
+            if (!require(away.cpu.hd_top[at(x) * 2u] == expected)) return false;
+            if (!require(away.survivor[(static_cast<size_t>(y) * nds_survivors::MaxWidth + x) * 4u] == expected))
+                return false;
+        }
+    }
     // Old behaviour (live scroll): the filler colour follows the sway.
     SwayRun live_rest{}, live_swayed{};
     run_sway_frame(live_rest, 128, live, true);

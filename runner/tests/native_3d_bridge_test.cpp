@@ -291,6 +291,63 @@ void state_from_another_raster_width(uint16_t stored, uint16_t running) {
            "a state of the running width loads bit-identically");
 }
 
+// beads-lqa.71, in the production geometry and at a wide raster: a frame whose
+// texture bank stays with the CPU is drawn at line 0, and equals the one drawn
+// at line 215 whatever the game writes in between.
+void late_frame_equals_frame_at_215() {
+    bool waited = true;
+    auto textured = [](uint32_t slot, int left, int right) {
+        op(0x10, {0}); op(0x15); op(0x10, {2}); op(0x15);
+        op(0x60, {0xBFFF0000u});
+        op(0x2A, {(7u << 26) | (3u << 16) | (slot * 0x4000u)});
+        op(0x29, {(31u << 16) | (3u << 6) | (1u << 15)});
+        op(0x20, {slot ? 0x03FFu : 0x7FFFu}); op(0x40, {1});
+        int corner = 0;
+        for (auto [x, y] : {std::pair{left, -1024}, {right, -1024}, {right, 1024}, {left, 1024}}) {
+            op(0x22, {xy(corner == 1 || corner == 2 ? 128 : 0, corner > 1 ? 128 : 0)}); ++corner;
+            op(0x23, {xy(int16_t(x), int16_t(y)), 0});
+        }
+    };
+    auto frame = [&](bool late, bool power_off) {
+        start(448);
+        nds_vram_reset();
+        nds_vram_map(0, 0x80u);
+        for (uint32_t i = 0; i < 64; ++i)
+            nds_video_write(9, 0x06800000u + i * 2, 0x8000u | (i * 0x0421u & 0x7FFFu), 2);
+        nds_vram_map(0, 0x83u);
+        // Only a slot that had its bank since the last frame is awaited.
+        if (late) nds_vram_map(1, 0x8Bu);
+        nds_vram_map(1, 0x80u);
+        nds_gpu3d_write(0x04000060u, 0x89u, 2);
+        nds_gpu3d_write(0x04000350u, 0x001F2108u, 4);
+        textured(0, -1600, -200); textured(1, 200, 1600); op(0x50, {0});
+        nds_gpu3d_vblank();
+        const auto before = presented();
+        nds_gpu3d_vcount215();
+        if (late) {
+            waited = waited && presented() == before;
+            nds_gpu3d_write(0x04000060u, 0, 2);
+            nds_gpu3d_write(0x04000340u, 0x1Fu, 2);
+            nds_gpu3d_write(0x04000350u, 0x00007FFFu, 4);
+            nds_gpu3d_write(0x04000358u, 0x1Fu, 4);
+            for (uint32_t i = 0; i < 64; i += 4) nds_gpu3d_write(0x04000380u + i, 0x1234567Fu, 4);
+            scene(); op(0x50, {0});
+            if (power_off) nds_gpu3d_set_power(0);
+        }
+        nds_gpu3d_end_texture_wait();
+        nds_gpu3d_start_frame();
+        return presented();
+    };
+    const auto at_215 = frame(false, false);
+    expect(std::count(at_215.begin(), at_215.end(), at_215[0]) < int(at_215.size()) - 1000,
+           "the reference frame shows its textured quad");
+    expect(frame(true, false) == at_215, "a frame drawn at line 0 equals the one drawn at line 215");
+    expect(frame(true, true) == at_215, "switching 3D off while waiting does not change the frame");
+    expect(waited, "the late frame is not drawn at line 215");
+    nds_vram_reset();
+    start(256);
+}
+
 void wide_projection_follows_the_restored_guest() {
     for (const bool wide : {true, false}) {
         start(448);
@@ -320,6 +377,7 @@ int main() {
         state_from_another_raster_width(684, 288);
         state_from_another_raster_width(288, 288);
         wide_projection_follows_the_restored_guest();
+        late_frame_equals_frame_at_215();
         nds_gpu2d_shutdown_workers();
         std::puts("native production capture, polling/IRQ and current-build bridge savestate passed");
         return 0;

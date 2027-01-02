@@ -2276,6 +2276,7 @@ int main(int argc, char** argv) {
                     hud_gap.source);
         std::copy_n(frontend_options.adaptive_hud_gap_scroll_x, 4,
                     hud_gap.scroll_x);
+        hud_gap.sway = frontend_options.adaptive_hud_gap_sway;
         nds_gpu2d_set_adaptive_hud_gap(hud_gap);
     }
     nds_gpu2d_set_adaptive_center_native(

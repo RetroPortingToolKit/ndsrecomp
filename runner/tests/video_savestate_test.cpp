@@ -12,6 +12,9 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
+
+extern uint16_t nds_video_test_vcount;
 
 namespace {
 
@@ -332,6 +335,192 @@ bool gpu3d_rendered_projection_flag_follows_submitted_geometry() {
     return ok;
 }
 
+// beads-lqa.71: an upload in VBlank maps the texture banks to the CPU and can
+// give them back just after line 215. The whole frame must not be drawn
+// without them: hardware draws line by line and loses a few lines at most.
+bool gpu3d_frame_waits_for_textures() {
+    constexpr uint32_t kRed = 0x801Fu, kGreen = 0x83E0u;
+    constexpr uint8_t kTexture = 0x83u, kCpu = 0x80u;
+    constexpr int32_t identity[16] = {
+        0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000};
+    auto fill = [](uint32_t colour) {
+        for (uint32_t i = 0; i < 64u; ++i)
+            nds_video_write(9, 0x06800000u + i * 2u, colour, 2u);
+    };
+    // One triangle with an 8x8 direct-colour texture at address 0.
+    uint64_t cycles = 0;
+    auto submit = [&] {
+        gpu3d_cmd(0x60u, 0xBFFF0000u, cycles);
+        gpu3d_load_projection(identity, cycles);
+        gpu3d_cmd(0x2Au, 7u << 26u, cycles);
+        gpu3d_cmd(0x20u, 0x7FFFu, cycles);
+        gpu3d_submit_triangle(cycles);
+        gpu3d_cmd(0x50u, 0u, cycles);
+        gpu3d_run_for(cycles, 32768u);
+        nds_gpu3d_vblank();
+    };
+    auto centre = [] { return nds_gpu3d_line(96)[128] & 0x3F3F3Fu; };
+    nds_vram_reset();
+    nds_gpu3d_reset();
+    nds_gpu3d_set_threaded(false);
+    nds_gpu3d_set_power((1u << 2u) | (1u << 3u));
+    nds_gpu3d_write(0x04000060u, 1u, 2u);  // textures on
+    gpu3d_run_for(cycles);
+    nds_vram_map(0, kCpu);
+    fill(kRed);
+    submit();
+    nds_vram_map(0, kTexture);
+    nds_gpu3d_vcount215();
+    nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+    bool ok = expect(centre() == 0x00003Fu, "a mapped texture is drawn");
+
+    // The upload ends inside line 215.
+    submit();
+    nds_vram_map(0, kCpu);
+    nds_gpu3d_vcount215();
+    fill(kGreen);
+    ok &= expect(centre() == 0x00003Fu,
+                 "the frame waits while its texture is away");
+    nds_vram_map(0, kTexture);
+    ok &= expect(centre() == 0x003F00u,
+                 "the frame is drawn when its texture returns");
+    nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+
+    // Saved while waiting: the loaded frame still gets its texture.
+    submit();
+    nds_vram_map(0, kCpu);
+    nds_gpu3d_vcount215();
+    nds_video_test_vcount = 215u;
+    NdsGpu3dSaveState saved{};
+    std::string error;
+    ok &= expect(gpu3d_savestate_export(&saved, &error), error.c_str());
+    nds_vram_map(0, kTexture);
+    nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+    nds_vram_map(0, kCpu);
+    fill(kRed);
+    ok &= expect(gpu3d_savestate_import(saved, &error), error.c_str());
+    nds_vram_map(0, kTexture);
+    ok &= expect(centre() == 0x00003Fu,
+                 "a frame saved while waiting is drawn when its texture returns");
+    nds_video_test_vcount = 0u;
+    nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+
+    // A texture that stays away is missing from the frame, which is drawn at
+    // line 0 at the latest. After that its slot is open bus: no more waiting.
+    submit();
+    nds_vram_map(0, kCpu);
+    nds_gpu3d_vcount215();
+    nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+    ok &= expect(centre() == 0u, "the frame is drawn at line 0 at the latest");
+    nds_gpu3d_write(0x04000350u, 0x001F7C00u, 4u);  // blue clear colour
+    submit();
+    nds_gpu3d_vcount215();
+    ok &= expect(centre() == 0x3F0000u,
+                 "a slot that had no bank since the last frame is not awaited");
+    nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+    nds_gpu3d_reset();
+    nds_vram_reset();
+    return ok;
+}
+
+// A bank that stays with the CPU gives the picture that was drawn at line 215
+// before, whatever the game writes until the frame is drawn at line 0.
+bool gpu3d_late_frame_equals_frame_at_215() {
+    constexpr int32_t identity[16] = {
+        0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000};
+    enum class Late { no, draw, power_off };
+    bool waited = true;
+    auto frame = [&](Late late) {
+        uint64_t cycles = 0;
+        nds_vram_reset();
+        nds_gpu3d_reset();
+        nds_gpu3d_use_soft_renderer(false);
+        nds_gpu3d_set_power((1u << 2u) | (1u << 3u));
+        gpu3d_run_for(cycles);
+        nds_vram_map(0, 0x80u);
+        for (uint32_t i = 0; i < 64u; ++i)
+            nds_video_write(9, 0x06800000u + i * 2u, 0x801Fu, 2u);
+        nds_vram_map(0, 0x83u);
+        // Only a slot that had its bank since the last frame is awaited.
+        if (late != Late::no) nds_vram_map(1, 0x8Bu);
+        nds_vram_map(1, 0x80u);
+        nds_gpu3d_write(0x04000060u, 0x89u, 2u);  // textures, blend, fog
+        nds_gpu3d_write(0x04000350u, 0x001F2108u, 4u);
+        nds_gpu3d_write(0x04000358u, 0x001F03E0u, 4u);
+        auto submit = [&](int16_t depth) {
+            gpu3d_cmd(0x60u, 0xBFFF0000u, cycles);
+            gpu3d_load_projection(identity, cycles);
+            for (uint32_t slot = 0; slot < 2u; ++slot) {
+                gpu3d_cmd(0x2Au, (7u << 26u) | (slot * 0x4000u), cycles);
+                gpu3d_cmd(0x20u, slot ? 0x03FFu : 0x7FFFu, cycles);
+                gpu3d_cmd(0x29u, (31u << 16u) | (3u << 6u) | (1u << 15u),
+                          cycles);
+                gpu3d_cmd(0x40u, 0u, cycles);
+                const int16_t x = slot ? 0x0600 : -0x0600;
+                for (auto [dx, y] : {std::pair{-0x400, -0x400},
+                                     {0x400, -0x400}, {0, 0x400}}) {
+                    gpu3d_fifo_write(0x23u, cycles);
+                    gpu3d_fifo_write(
+                        pack_i16(static_cast<int16_t>(x + dx),
+                                 static_cast<int16_t>(y)), cycles);
+                    gpu3d_fifo_write(static_cast<uint16_t>(depth), cycles);
+                }
+            }
+            gpu3d_cmd(0x50u, 0u, cycles);
+            gpu3d_run_for(cycles, 32768u);
+        };
+        submit(0);
+        nds_gpu3d_vblank();
+        nds_gpu3d_vcount215();
+        if (late != Late::no) {
+            for (int y = 0; y < 192; ++y)
+                for (int x = 0; x < 256; ++x)
+                    waited &= (nds_gpu3d_line(y)[x] & 0x3F3F3Fu) == 0u;
+            nds_gpu3d_write(0x04000060u, 0u, 2u);
+            nds_gpu3d_write(0x04000340u, 0x1Fu, 2u);
+            nds_gpu3d_write(0x04000350u, 0x00007FFFu, 4u);
+            nds_gpu3d_write(0x04000354u, 0u, 2u);
+            nds_gpu3d_write(0x04000358u, 0x0000001Fu, 4u);
+            for (uint32_t i = 0; i < 64u; i += 4u) {
+                if (i < 16u) nds_gpu3d_write(0x04000330u + i, ~0u, 4u);
+                if (i < 32u) nds_gpu3d_write(0x04000360u + i, 0x7F7F7F7Fu, 4u);
+                nds_gpu3d_write(0x04000380u + i, 0x1234567Fu, 4u);
+            }
+            submit(0x200);
+            if (late == Late::power_off) nds_gpu3d_set_power(0u);
+        }
+        nds_gpu3d_end_texture_wait();
+    nds_gpu3d_start_frame();
+        std::vector<uint32_t> pixels;
+        for (int y = 0; y < 192; ++y) {
+            const uint32_t* line = nds_gpu3d_line(y);
+            pixels.insert(pixels.end(), line, line + 256);
+        }
+        return pixels;
+    };
+    const auto at_215 = frame(Late::no);
+    const auto at_0 = frame(Late::draw);
+    const auto powered_off = frame(Late::power_off);
+    bool ok = expect(std::count_if(at_215.begin(), at_215.end(),
+                         [&](uint32_t p) { return p != at_215[0]; }) > 1000,
+                     "the reference frame shows its textured triangle") &&
+        expect(waited, "the late frame is not drawn at line 215") &&
+        expect(at_0 == at_215,
+               "a frame drawn at line 0 equals the one drawn at line 215") &&
+        expect(powered_off == at_215,
+               "switching 3D off while waiting does not change the frame");
+    nds_gpu3d_reset();
+    nds_gpu3d_set_power((1u << 2u) | (1u << 3u));
+    nds_vram_reset();
+    return ok;
+}
+
 }  // namespace
 
 // A mode-2 scanline may capture into a different LCDC bank. Its worker must
@@ -365,5 +554,7 @@ int main() {
     ok &= gpu3d_device_roundtrip();
     ok &= gpu3d_multiple_polygons_roundtrip();
     ok &= gpu3d_rendered_projection_flag_follows_submitted_geometry();
+    ok &= gpu3d_frame_waits_for_textures();
+    ok &= gpu3d_late_frame_equals_frame_at_215();
     return ok ? 0 : 1;
 }
