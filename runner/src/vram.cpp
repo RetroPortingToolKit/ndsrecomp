@@ -10,6 +10,7 @@
 #include <string>
 
 #include "gpu2d.h"
+#include "gpu3d.h"
 #include "io.h"
 #include "savestate.h"
 
@@ -306,6 +307,15 @@ void nds_vram_copy_texpal(uint8_t* dst) {
 
 uint64_t nds_vram_texture_generation() { return g_texture_generation; }
 
+uint16_t nds_vram_texture_slots() {
+    uint16_t slots = 0;
+    for (unsigned i = 0; i < 4u; ++i)
+        if (g_texture[i]) slots |= static_cast<uint16_t>(1u << i);
+    for (unsigned i = 0; i < 8u; ++i)
+        if (g_texpal[i]) slots |= static_cast<uint16_t>(0x10u << i);
+    return slots;
+}
+
 bool vram_savestate_export(NdsVramSaveState* out) {
     if (!out) return false;
     // A completed capture line is guest memory even if its worker produced it
@@ -403,6 +413,11 @@ void nds_vram_map(unsigned bank, uint8_t value) {
         event = {g_remap_total++, nds_io_display_frame(), nds_io_vcount(),
                  static_cast<uint8_t>(bank), g_cnt[bank], next};
     }
+    const uint16_t bit = static_cast<uint16_t>(1u << bank);
+    const auto holds = [bit](uint16_t mask) { return (mask & bit) != 0; };
+    if (std::any_of(g_texture.begin(), g_texture.end(), holds) ||
+        std::any_of(g_texpal.begin(), g_texpal.end(), holds))
+        nds_gpu3d_texture_bank_leaving();
     // A remap rebuilds the flattened renderer views a worker dereferences.
     nds_gpu2d_memory_fence(NDS_GPU2D_FENCE_VRAMCNT);
     apply_map(bank, g_cnt[bank], false);
@@ -410,6 +425,7 @@ void nds_vram_map(unsigned bank, uint8_t value) {
     apply_map(bank, next, true);
     ++g_texture_generation;
     refresh_renderer_views();
+    nds_gpu3d_texture_banks_changed();
 }
 uint8_t nds_vramcnt(unsigned bank) { return bank < 9 ? g_cnt[bank] : 0; }
 uint8_t nds_vramstat() {

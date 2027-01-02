@@ -107,3 +107,7 @@ void nds_vram_note_capture_write();
 // remapped back — every content change is therefore a remap. A caller that
 // cached the flat views may skip refreshing while the generation is stable.
 uint64_t nds_vram_texture_generation();
+
+// The 3D engine's slots that have a bank: bits 0-3 are the 128 KiB texture
+// slots, bits 4-11 the 16 KiB texture-palette slots.
+uint16_t nds_vram_texture_slots();

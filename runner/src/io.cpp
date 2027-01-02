@@ -3639,6 +3639,7 @@ void nds_tick_display(unsigned long long cyc) {
         if (physical_line == 0u) {
             // melonDS GPU::StartFrame: an aborted 3D frame restarts its
             // renderer before scanline 0 of the new frame.
+            nds_gpu3d_end_texture_wait();
             nds_title_patches_start_frame();
             nds_gpu2d_start_frame();
             nds_gpu3d_start_frame();
